@@ -17,6 +17,8 @@
   BaseLib|MdePkg/Library/BaseLib/BaseLib.inf
   BaseMemoryLib|MdePkg/Library/BaseMemoryLib/BaseMemoryLib.inf
   PcdLib|MdePkg/Library/BasePcdLibNull/BasePcdLibNull.inf
+  PrintLib|MdePkg/Library/BasePrintLib/BasePrintLib.inf
 
 [Components]
   ToolsFvPkg/NullDxe/NullDxe.inf
+  ToolsFvPkg/MarkerDxe/MarkerDxe.inf
