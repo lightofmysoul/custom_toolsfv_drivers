@@ -42,9 +42,11 @@ STATES = {"disarmed": DISARMED, "armed": ARMED, "consumed": CONSUMED}
 PAYLOAD = "payload.efi"
 RAN = "payload.ran"
 MANAGED = (PAYLOAD, RAN)
-LOG = "toolsfv.log"
+LAST_KMSG = pathlib.Path("/proc/last_kmsg")
+LOG_PREFIX = "toolsfv: "
+BOOT_LOG_START = "Format: Log Type - Time(microsec)"
 MAX_PAYLOAD_SIZE = 4 << 20
-LOG_RESERVE = 64 << 10
+FREE_RESERVE = 64 << 10
 
 LZMA_GUID = uuid.UUID("EE4E5898-3914-4259-9D6E-DC7BD79403CF").bytes_le
 TOOLS_FV_NAME = uuid.UUID("C4BE3B58-1C19-4881-B101-8D02FCE6708B").bytes_le
@@ -609,6 +611,13 @@ def read_state(logfs, param, toolsfv):
                  sha256(toolsfv_image), holds_launcher(toolsfv_image))
 
 
+def launcher_output(text):
+    start = text.rfind(BOOT_LOG_START)
+    if start < 0:
+        return None
+    return [line.strip() for line in text[start:].splitlines() if LOG_PREFIX in line]
+
+
 def show(state):
     log(f"toolsfv: {'launcher' if state.launcher else 'NO launcher'}, sha256 {state.toolsfv_sha256}")
     log(f"logfs free: {state.volume.free() * state.volume.cluster_size} bytes")
@@ -623,11 +632,17 @@ def show(state):
             else f"next boot: quest boot, but there is no {PAYLOAD}")
     else:
         log("next boot: normal")
-    if LOG in state.files:
-        lines = state.volume.read(state.image, state.files[LOG]).decode("latin-1").splitlines()
-        log(f"{LOG} ({state.files[LOG].size} bytes), last lines:")
-        for line in lines[-12:]:
-            log(f"  {line}")
+    try:
+        lines = launcher_output(LAST_KMSG.read_text("latin-1"))
+    except OSError as error:
+        log(f"{LAST_KMSG}: {error.strerror}")
+        return
+    if lines is None:
+        log(f"{LAST_KMSG} holds no firmware log of this boot")
+        return
+    log(f"launcher output this boot ({LAST_KMSG}):" if lines else f"no launcher output this boot ({LAST_KMSG})")
+    for line in lines:
+        log(f"  {line}")
 
 
 def check_param(state):
@@ -682,9 +697,13 @@ def load_backup(path):
         raise Abort(f"{path}/logfs.img does not match SHA256SUMS or is not {LOGFS[1]:#x} bytes")
     volume = Volume(image)
     block = quest_block(volume, entries(image, volume))
-    state = state_name(image[block:block + QUEST_SIZE])
-    if state not in ("disarmed", "consumed"):
-        raise Abort(f"restore never arms: the backup's {QUEST_PARAM} is {state or 'UNKNOWN'}")
+    quest = image[block:block + QUEST_SIZE]
+    state = state_name(quest)
+    if state is None:
+        raise Abort(f"the backup's {QUEST_PARAM} is not a known quest state: {describe(quest)}")
+    if state == "armed":
+        log(f"the backup's {QUEST_PARAM} is armed, restoring it disarmed")
+        image = image[:block] + patch(quest, DISARMED) + image[block + QUEST_SIZE:]
     return image
 
 
@@ -730,9 +749,9 @@ def main():
     action.add_argument("--install", type=pathlib.Path, metavar="EFI",
                         help=f"install EFI as logfs:\\{PAYLOAD} and arm one quest boot")
     action.add_argument("--uninstall", action="store_true", help="remove the payload and disarm")
-    action.add_argument("--status", action="store_true", help=f"show the payload, quest state and {LOG}")
+    action.add_argument("--status", action="store_true", help="show the payload, quest state and this boot's launcher output")
     action.add_argument("--restore", type=pathlib.Path, metavar="BACKUP",
-                        help="write a backup's logfs back (never an armed one)")
+                        help="write a backup's logfs back (an armed one disarmed)")
     parser.add_argument("--dry-run", action="store_true", help="do every check, write nothing")
     parser.add_argument("--backup-dir", type=pathlib.Path,
                         default=pathlib.Path(__file__).resolve().parent / "tefi_backups")
@@ -770,8 +789,8 @@ def main():
         reclaimed = sum(len(state.volume.chain(state.files[name])) for name in MANAGED if name in state.files)
         free_after = (state.volume.free() + reclaimed - -(-len(data) // state.volume.cluster_size)) * \
             state.volume.cluster_size
-        if free_after < LOG_RESERVE:
-            raise Abort(f"only {free_after} bytes would stay free, {LOG} needs {LOG_RESERVE}")
+        if free_after < FREE_RESERVE:
+            raise Abort(f"only {free_after} bytes of logfs would stay free, keep at least {FREE_RESERVE}")
         quest = patch(state.quest, ARMED)
     else:
         quest = patch(state.quest, DISARMED)

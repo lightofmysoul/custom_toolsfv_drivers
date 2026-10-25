@@ -18,11 +18,9 @@
 #define RESET_REASON_REVISION  0x10002
 
 #define LOGFS_LABEL       L"logfs"
-#define LOG_NAME          L"toolsfv.log"
 #define PAYLOAD_NAME      L"payload.efi"
 #define CONSUMED_NAME     L"payload.ran"
 #define MAX_PAYLOAD_SIZE  SIZE_4MB
-#define MAX_EXIT_TEXT     SIZE_16KB
 
 typedef struct _RESET_REASON_PROTOCOL RESET_REASON_PROTOCOL;
 
@@ -155,97 +153,24 @@ OpenLogfsRoot (
 }
 
 STATIC
-EFI_STATUS
-AppendText (
-  IN EFI_FILE_PROTOCOL  *Root,
-  IN CONST CHAR8        *Text,
-  IN UINTN              Size
-  )
-{
-  EFI_FILE_PROTOCOL  *File;
-  UINTN              Written;
-  EFI_STATUS         Status;
-
-  Status = Root->Open (Root, &File, LOG_NAME, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0);
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
-
-  Written = Size;
-  Status  = File->SetPosition (File, MAX_UINT64);
-  if (!EFI_ERROR (Status)) {
-    Status = File->Write (File, &Written, (VOID *)Text);
-  }
-
-  if (!EFI_ERROR (Status) && (Written != Size)) {
-    Status = EFI_VOLUME_FULL;
-  }
-
-  if (!EFI_ERROR (Status)) {
-    Status = File->Flush (File);
-  }
-
-  File->Close (File);
-  return Status;
-}
-
-STATIC
-EFI_STATUS
+VOID
 EFIAPI
-AppendLog (
-  IN EFI_FILE_PROTOCOL  *Root,
-  IN CONST CHAR8        *Format,
+Log (
+  IN CONST CHAR8  *Format,
   ...
   )
 {
   VA_LIST  Marker;
-  CHAR8    Line[256];
-  UINTN    Length;
+  CHAR16   Line[160];
+
+  if (gST->ConOut == NULL) {
+    return;
+  }
 
   VA_START (Marker, Format);
-  Length = AsciiVSPrint (Line, sizeof (Line), Format, Marker);
+  UnicodeVSPrintAsciiFormat (Line, sizeof (Line), Format, Marker);
   VA_END (Marker);
-  return AppendText (Root, Line, Length);
-}
-
-STATIC
-EFI_STATUS
-AppendExitText (
-  IN EFI_FILE_PROTOCOL  *Root,
-  IN CONST CHAR16       *ExitData,
-  IN UINTN              ExitDataSize
-  )
-{
-  CHAR8       *Text;
-  UINTN       Length;
-  UINTN       Index;
-  EFI_STATUS  Status;
-
-  Length = 0;
-  while ((Length < MIN (ExitDataSize / sizeof (CHAR16), MAX_EXIT_TEXT)) && (ExitData[Length] != 0)) {
-    Length++;
-  }
-
-  Status = gBS->AllocatePool (EfiBootServicesData, Length + 2, (VOID **)&Text);
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
-
-  for (Index = 0; Index < Length; Index++) {
-    if ((ExitData[Index] == L'\n') || (ExitData[Index] == L'\r') ||
-        ((ExitData[Index] >= 0x20) && (ExitData[Index] < 0x7F)))
-    {
-      Text[Index] = (CHAR8)ExitData[Index];
-    } else {
-      Text[Index] = '?';
-    }
-  }
-
-  Text[Length]     = '\r';
-  Text[Length + 1] = '\n';
-  Status           = AppendText (Root, Text, Length + 2);
-  gBS->FreePool (Text);
-  return Status;
+  gST->ConOut->OutputString (gST->ConOut, Line);
 }
 
 STATIC
@@ -375,18 +300,19 @@ ConsumePayload (
   *Payload = NULL;
   Status   = Root->Open (Root, &File, PAYLOAD_NAME, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0);
   if (Status == EFI_NOT_FOUND) {
-    return AppendLog (Root, "no %s\n", PAYLOAD_NAME);
+    Log ("toolsfv: no %s\n", PAYLOAD_NAME);
+    return EFI_SUCCESS;
   }
 
   if (EFI_ERROR (Status)) {
-    AppendLog (Root, "%s: open failed (%r), not started\n", PAYLOAD_NAME, Status);
+    Log ("toolsfv: %s: open failed (%r), not started\n", PAYLOAD_NAME, Status);
     return Status;
   }
 
   Status = GetFileInfo (File, &Info);
   if (EFI_ERROR (Status)) {
     File->Close (File);
-    AppendLog (Root, "%s: GetInfo failed (%r), not started\n", PAYLOAD_NAME, Status);
+    Log ("toolsfv: %s: GetInfo failed (%r), not started\n", PAYLOAD_NAME, Status);
     return Status;
   }
 
@@ -394,7 +320,7 @@ ConsumePayload (
   if (EFI_ERROR (Status)) {
     gBS->FreePool (Info);
     File->Close (File);
-    AppendLog (Root, "%s: read failed (%r), not started\n", PAYLOAD_NAME, Status);
+    Log ("toolsfv: %s: read failed (%r), not started\n", PAYLOAD_NAME, Status);
     return Status;
   }
 
@@ -412,7 +338,7 @@ ConsumePayload (
 
   if (EFI_ERROR (Status)) {
     gBS->FreePool (*Payload);
-    AppendLog (Root, "%s: rename to %s failed (%r), not started\n", PAYLOAD_NAME, CONSUMED_NAME, Status);
+    Log ("toolsfv: %s: rename to %s failed (%r), not started\n", PAYLOAD_NAME, CONSUMED_NAME, Status);
   }
 
   return Status;
@@ -440,84 +366,39 @@ LoadPayload (
 
   Crc = 0;
   gBS->CalculateCrc32 (Payload, PayloadSize, &Crc);
-  Status = AppendLog (
-             Root,
-             "%s: %lu bytes, crc32 0x%08x, renamed to %s\n",
-             PAYLOAD_NAME,
-             (UINT64)PayloadSize,
-             Crc,
-             CONSUMED_NAME
-             );
-  if (!EFI_ERROR (Status)) {
-    Status = gBS->LoadImage (FALSE, ImageHandle, NULL, Payload, PayloadSize, PayloadHandle);
-    if (EFI_ERROR (Status)) {
-      if ((Status == EFI_SECURITY_VIOLATION) && (*PayloadHandle != NULL)) {
-        gBS->UnloadImage (*PayloadHandle);
-      }
-
-      *PayloadHandle = NULL;
-      AppendLog (Root, "LoadImage failed (%r), not started\n", Status);
-    }
-  }
-
+  Log (
+    "toolsfv: %s: %lu bytes, crc32 0x%08x, renamed to %s\n",
+    PAYLOAD_NAME,
+    (UINT64)PayloadSize,
+    Crc,
+    CONSUMED_NAME
+    );
+  Status = gBS->LoadImage (FALSE, ImageHandle, NULL, Payload, PayloadSize, PayloadHandle);
   gBS->FreePool (Payload);
   if (EFI_ERROR (Status)) {
+    if ((Status == EFI_SECURITY_VIOLATION) && (*PayloadHandle != NULL)) {
+      gBS->UnloadImage (*PayloadHandle);
+    }
+
+    *PayloadHandle = NULL;
+    Log ("toolsfv: LoadImage failed (%r), not started\n", Status);
     return Status;
   }
 
   *PayloadImage = LoadedImageOf (*PayloadHandle);
   if (*PayloadImage == NULL) {
-    AppendLog (Root, "payload has no LoadedImage, not started\n");
-    Status = EFI_NOT_FOUND;
-  } else {
-    Status = AppendLog (
-               Root,
-               "payload loaded at 0x%p, 0x%lx bytes, starting\n",
-               (*PayloadImage)->ImageBase,
-               (*PayloadImage)->ImageSize
-               );
-  }
-
-  if (EFI_ERROR (Status)) {
     gBS->UnloadImage (*PayloadHandle);
     *PayloadHandle = NULL;
+    Log ("toolsfv: payload has no LoadedImage, not started\n");
+    return EFI_NOT_FOUND;
   }
 
-  return Status;
-}
-
-STATIC
-EFI_STATUS
-LogExit (
-  IN EFI_STATUS  ExitStatus,
-  IN BOOLEAN     EntryRan,
-  IN CHAR16      *ExitData,
-  IN UINTN       ExitDataSize
-  )
-{
-  EFI_FILE_PROTOCOL  *Root;
-  EFI_STATUS         Status;
-
-  Status = OpenLogfsRoot (&Root);
-  if (!EFI_ERROR (Status)) {
-    if (EntryRan) {
-      Status = AppendLog (Root, "payload returned %r, exit data %lu bytes\n", ExitStatus, (UINT64)ExitDataSize);
-    } else {
-      Status = AppendLog (Root, "StartImage failed (%r) before the entry point, payload unloaded\n", ExitStatus);
-    }
-
-    if (!EFI_ERROR (Status) && (ExitData != NULL) && (ExitDataSize != 0)) {
-      Status = AppendExitText (Root, ExitData, ExitDataSize);
-    }
-
-    Root->Close (Root);
-  }
-
-  if (ExitData != NULL) {
-    gBS->FreePool (ExitData);
-  }
-
-  return Status;
+  Log (
+    "toolsfv: payload loaded at 0x%p, 0x%lx bytes, starting\n",
+    (*PayloadImage)->ImageBase,
+    (*PayloadImage)->ImageSize
+    );
+  return EFI_SUCCESS;
 }
 
 EFI_STATUS
@@ -531,40 +412,38 @@ LauncherDxeEntryPoint (
   EFI_LOADED_IMAGE_PROTOCOL  *LoadedImage;
   EFI_LOADED_IMAGE_PROTOCOL  *PayloadImage;
   EFI_HANDLE                 PayloadHandle;
-  EFI_STATUS                 ClearStatus;
   EFI_STATUS                 Status;
   UINT32                     Before;
   UINT32                     After;
-  BOOLEAN                    EntryRan;
   CHAR16                     *ExitData;
   UINTN                      ExitDataSize;
 
   Before      = MAX_UINT32;
   After       = MAX_UINT32;
-  ClearStatus = ClearQuestReason (&Before, &After);
-  if (EFI_ERROR (ClearStatus) && (ClearStatus != EFI_NOT_STARTED)) {
-    return ClearStatus;
+  Status      = ClearQuestReason (&Before, &After);
+  LoadedImage = LoadedImageOf (ImageHandle);
+  Log (
+    "toolsfv: launcher at 0x%p, reset reason 0x%x -> 0x%x (%r)\n",
+    LoadedImage != NULL ? LoadedImage->ImageBase : NULL,
+    Before,
+    After,
+    Status
+    );
+  if (Status == EFI_NOT_STARTED) {
+    return EFI_SUCCESS;
   }
 
-  Status = OpenLogfsRoot (&Root);
   if (EFI_ERROR (Status)) {
     return Status;
   }
 
-  PayloadHandle = NULL;
-  LoadedImage   = LoadedImageOf (ImageHandle);
-  Status        = AppendLog (
-                    Root,
-                    "toolsfv launcher: image 0x%p, reset reason 0x%x -> 0x%x (%r)\n",
-                    LoadedImage != NULL ? LoadedImage->ImageBase : NULL,
-                    Before,
-                    After,
-                    ClearStatus
-                    );
-  if (!EFI_ERROR (Status) && (ClearStatus == EFI_SUCCESS)) {
-    Status = LoadPayload (ImageHandle, Root, &PayloadHandle, &PayloadImage);
+  Status = OpenLogfsRoot (&Root);
+  if (EFI_ERROR (Status)) {
+    Log ("toolsfv: logfs: open failed (%r), not started\n", Status);
+    return Status;
   }
 
+  Status = LoadPayload (ImageHandle, Root, &PayloadHandle, &PayloadImage);
   Root->Close (Root);
   if (PayloadHandle == NULL) {
     return Status;
@@ -573,10 +452,16 @@ LauncherDxeEntryPoint (
   ExitData     = NULL;
   ExitDataSize = 0;
   Status       = gBS->StartImage (PayloadHandle, &ExitDataSize, &ExitData);
-  EntryRan     = !EFI_ERROR (Status) || (LoadedImageOf (PayloadHandle) != PayloadImage);
-  if (!EntryRan) {
+  if (EFI_ERROR (Status) && (LoadedImageOf (PayloadHandle) == PayloadImage)) {
     gBS->UnloadImage (PayloadHandle);
+    Log ("toolsfv: StartImage failed (%r) before the entry point, payload unloaded\n", Status);
+  } else {
+    Log ("toolsfv: payload returned %r\n", Status);
   }
 
-  return LogExit (Status, EntryRan, ExitData, ExitDataSize);
+  if (ExitData != NULL) {
+    gBS->FreePool (ExitData);
+  }
+
+  return EFI_SUCCESS;
 }

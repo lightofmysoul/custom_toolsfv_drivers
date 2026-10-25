@@ -294,9 +294,9 @@ typedef enum {
   INJECT_RENAME_NOOP,
   INJECT_LOADIMAGE,
   INJECT_SECURITY_VIOLATION,
-  INJECT_LOG_WRITE,
   INJECT_START_BEFORE_ENTRY,
   INJECT_RESIDENT,
+  INJECT_NO_CONOUT,
 } INJECT;
 
 typedef struct {
@@ -312,14 +312,14 @@ typedef struct {
   int           RanExists;
   INJECT        Inject;
   EFI_STATUS    InjectStatus;
-  int           InjectAt;
   EFI_STATUS    StartStatus;
   const char    *ExitText;
   EFI_STATUS    ExpectStatus;
   int           ExpectFiles;
+  int           ExpectOpens;
   int           ExpectStarted;
   int           ExpectUnloads;
-  const char    *ExpectLog;
+  const char    *ExpectConsole;
   int           ExpectResident;
 } SCENARIO;
 
@@ -335,7 +335,6 @@ static int             mFileCount;
 static FAKE_HANDLE     mHandles[32];
 static int             mHandleCount;
 static int             mUnflushedCloses;
-static int             mLogWrites;
 static uint8_t         *mPayloadData;
 static size_t          mPayloadSize;
 static uint32_t        mReason;
@@ -353,12 +352,11 @@ static void            *mPayloadBase;
 static uint64_t        mPayloadImageSize;
 static uint8_t         *mPayloadImage;
 static uint64_t        mPayloadEntry;
-static char            mLongText[20000];
 static jmp_buf         mExitJump;
 static EFI_STATUS      mExitStatus;
 static uint64_t        mExitDataSize;
 static CHAR16          *mExitData;
-static char            mConOut[256];
+static char            mConOut[4096];
 static int             mCurrentElReads;
 static RESET_REASON    mResetReason;
 static LOADED_IMAGE    mLauncherImage;
@@ -509,42 +507,10 @@ FileRead (FAKE_HANDLE *This, uint64_t *Size, void *Buffer)
 }
 
 static EFI_STATUS
-FileWrite (FAKE_HANDLE *This, uint64_t *Size, void *Buffer)
+FileUnexpected (void)
 {
-  FAKE_FILE  *File = This->File;
-
-  if ((File == NULL) || !This->Open || !(This->Mode & FILE_MODE_WRITE) || strcmp (File->Name, "toolsfv.log")) {
-    Fail ("Write to something other than an open toolsfv.log");
-  }
-
-  if (IsInject (INJECT_LOG_WRITE) && (++mLogWrites == mScenario->InjectAt)) {
-    return mScenario->InjectStatus;
-  }
-
-  if (This->Position > File->Size) {
-    This->Position = File->Size;
-  }
-
-  File->Data = realloc (File->Data, This->Position + *Size + 1);
-  memcpy (File->Data + This->Position, Buffer, *Size);
-  This->Position += *Size;
-  if (This->Position > File->Size) {
-    File->Size = This->Position;
-  }
-
-  This->Dirty = 1;
-  return EFI_SUCCESS;
-}
-
-static EFI_STATUS
-FileSetPosition (FAKE_HANDLE *This, uint64_t Position)
-{
-  if ((This->File == NULL) || !This->Open) {
-    Fail ("SetPosition on root or closed handle");
-  }
-
-  This->Position = Position == UINT64_MAX ? This->File->Size : Position;
-  return EFI_SUCCESS;
+  Fail ("file protocol call other than Open, Close, Read, GetInfo, SetInfo or Flush");
+  return EFI_UNSUPPORTED;
 }
 
 static EFI_STATUS
@@ -607,6 +573,11 @@ FileSetInfo (FAKE_HANDLE *This, const GUID *Type, uint64_t Size, uint8_t *Buffer
     Fail ("SetInfo would change times, size or attributes");
   }
 
+  ToAscii ((CHAR16 *)(Buffer + FILE_INFO_HEADER), Name, sizeof (Name));
+  if (strcmp (File->Name, "payload.efi") || strcmp (Name, "payload.ran")) {
+    Fail ("SetInfo other than renaming payload.efi to payload.ran");
+  }
+
   if (!(This->Mode & FILE_MODE_WRITE)) {
     return EFI_ACCESS_DENIED;
   }
@@ -615,8 +586,7 @@ FileSetInfo (FAKE_HANDLE *This, const GUID *Type, uint64_t Size, uint8_t *Buffer
     return mScenario->InjectStatus;
   }
 
-  ToAscii ((CHAR16 *)(Buffer + FILE_INFO_HEADER), Name, sizeof (Name));
-  if (strcasecmp (Name, File->Name) && (FindFile (Name) != NULL)) {
+  if (FindFile (Name) != NULL) {
     return EFI_ACCESS_DENIED;
   }
 
@@ -643,6 +613,7 @@ static FAKE_HANDLE *
 NewHandle (FAKE_FILE *File, uint64_t Mode)
 {
   FAKE_HANDLE  *Handle;
+  int          Index;
 
   if (mHandleCount == 32) {
     Fail ("too many handles");
@@ -650,12 +621,14 @@ NewHandle (FAKE_FILE *File, uint64_t Mode)
 
   Handle = &mHandles[mHandleCount++];
   memset (Handle, 0, sizeof (*Handle));
+  for (Index = 0; Index < 14; Index++) {
+    Handle->Fn[Index] = (void *)FileUnexpected;
+  }
+
   Handle->Revision = 0x20000;
   Handle->Fn[0]    = (void *)FileOpen;
   Handle->Fn[1]    = (void *)FileClose;
   Handle->Fn[3]    = (void *)FileRead;
-  Handle->Fn[4]    = (void *)FileWrite;
-  Handle->Fn[6]    = (void *)FileSetPosition;
   Handle->Fn[7]    = (void *)FileGetInfo;
   Handle->Fn[8]    = (void *)FileSetInfo;
   Handle->Fn[9]    = (void *)FileFlush;
@@ -924,9 +897,9 @@ Exit (EFI_HANDLE Handle, EFI_STATUS Status, uint64_t Size, CHAR16 *Data)
 static void
 CheckBeforeStart (void)
 {
-  FAKE_FILE   *Log = FindFile ("toolsfv.log");
-  FAKE_FILE   *Ran = FindFile ("payload.ran");
-  const char  *Tail = "starting\r\n";
+  FAKE_FILE   *Ran   = FindFile ("payload.ran");
+  const char  *Tail  = "starting\r\n";
+  size_t      Length = strlen (mConOut);
 
   mStartChecks++;
   if (FindFile ("payload.efi") != NULL) {
@@ -937,10 +910,8 @@ CheckBeforeStart (void)
     snprintf (mStartProblem, sizeof (mStartProblem), "%d file handles open at StartImage", OpenHandles ());
   } else if (mUnflushedCloses != 0) {
     snprintf (mStartProblem, sizeof (mStartProblem), "unflushed close before StartImage");
-  } else if ((Log == NULL) || (Log->Size < strlen (Tail)) ||
-             memcmp (Log->Data + Log->Size - strlen (Tail), Tail, strlen (Tail)))
-  {
-    snprintf (mStartProblem, sizeof (mStartProblem), "log does not end with the starting line");
+  } else if (!IsInject (INJECT_NO_CONOUT) && ((Length < strlen (Tail)) || strcmp (mConOut + Length - strlen (Tail), Tail))) {
+    snprintf (mStartProblem, sizeof (mStartProblem), "console does not end with the starting line");
   }
 }
 
@@ -1055,10 +1026,6 @@ Expand (const char *Template, char *Out, size_t Size)
     } else if (!strncmp (Template, "{CRC}", 5)) {
       Used     += snprintf (Out + Used, Size - Used, "%08X", Crc);
       Template += 5;
-    } else if (!strncmp (Template, "{LONG}", 6)) {
-      memset (Out + Used, 'x', 16384);
-      Used     += 16384;
-      Template += 6;
     } else {
       Out[Used++] = *Template++;
     }
@@ -1081,7 +1048,6 @@ Reset (const SCENARIO *Scenario)
   mFileCount       = 0;
   mHandleCount     = 0;
   mUnflushedCloses = 0;
-  mLogWrites       = 0;
   mVolumeCount     = 0;
   mOpenVolumes     = 0;
   mGets            = 0;
@@ -1098,6 +1064,7 @@ Reset (const SCENARIO *Scenario)
   mPayloadEntry    = 0;
   mCurrentElReads  = 0;
   mConOut[0]       = 0;
+  *(void **)(mSystemTable + 0x40) = IsInject (INJECT_NO_CONOUT) ? NULL : &mTextOutput;
   mReason          = Scenario->Reason;
   mResetReason.Revision = Scenario->Revision;
   memset (mPool, 0, sizeof (mPool));
@@ -1137,11 +1104,9 @@ RunScenario (const SCENARIO *Scenario, uint64_t Entry)
 {
   EFI_STATUS  (*EntryPoint)(EFI_HANDLE, void *) = (void *)(mLauncher + Entry);
   EFI_STATUS  Status;
-  FAKE_FILE   *Log;
   FAKE_FILE   *Efi;
   FAKE_FILE   *Ran;
   static char Expected[32768];
-  static char Actual[32768];
   int         Files;
   int         Ok;
   char        Why[200];
@@ -1149,15 +1114,10 @@ RunScenario (const SCENARIO *Scenario, uint64_t Entry)
   Reset (Scenario);
   Status = EntryPoint (&mImageHandle, mSystemTable);
 
-  Log = FindFile ("toolsfv.log");
-  Efi = FindFile ("payload.efi");
-  Ran = FindFile ("payload.ran");
+  Efi   = FindFile ("payload.efi");
+  Ran   = FindFile ("payload.ran");
   Files = (Efi != NULL ? HAS_EFI : 0) | (Ran != NULL ? HAS_RAN : 0);
-  snprintf (Actual, sizeof (Actual), "%.*s", Log != NULL ? (int)Log->Size : 0, Log != NULL ? (char *)Log->Data : "");
-  Expected[0] = 0;
-  if (Scenario->ExpectLog != NULL) {
-    Expand (Scenario->ExpectLog, Expected, sizeof (Expected));
-  }
+  Expand (Scenario->ExpectConsole, Expected, sizeof (Expected));
 
   Why[0] = 0;
   if (Status != Scenario->ExpectStatus) {
@@ -1183,14 +1143,12 @@ RunScenario (const SCENARIO *Scenario, uint64_t Entry)
     snprintf (Why, sizeof (Why), "pool leak: %d allocations, %d frees", mAllocations, mFrees);
   } else if ((OpenHandles () != 0) || (mUnflushedCloses != 0)) {
     snprintf (Why, sizeof (Why), "%d handles open, %d unflushed closes", OpenHandles (), mUnflushedCloses);
-  } else if ((Scenario->ExpectLog == NULL) && (mOpenVolumes != 0)) {
-    snprintf (Why, sizeof (Why), "opened logfs %d times, expected no file system access", mOpenVolumes);
-  } else if (strcmp (Actual, Expected)) {
-    snprintf (Why, sizeof (Why), "log differs");
-  } else if ((Scenario->Payload == HELLO_PAYLOAD) && Scenario->ExpectStarted &&
-             (strcmp (mConOut, "toolsfv hello payload: ConOut\r\n") || (mCurrentElReads != 1)))
-  {
-    snprintf (Why, sizeof (Why), "ConOut '%s', CurrentEL reads %d", mConOut, mCurrentElReads);
+  } else if (mOpenVolumes != Scenario->ExpectOpens) {
+    snprintf (Why, sizeof (Why), "opened logfs %d times, expected %d", mOpenVolumes, Scenario->ExpectOpens);
+  } else if (strcmp (mConOut, Expected)) {
+    snprintf (Why, sizeof (Why), "console differs");
+  } else if ((Scenario->Payload == HELLO_PAYLOAD) && Scenario->ExpectStarted && (mCurrentElReads != 1)) {
+    snprintf (Why, sizeof (Why), "CurrentEL reads %d", mCurrentElReads);
   }
 
   Ok = Why[0] == 0;
@@ -1198,7 +1156,7 @@ RunScenario (const SCENARIO *Scenario, uint64_t Entry)
           Ok ? "ok  " : "FAIL", Scenario->Name, (unsigned long long)Status, Files, mLoads, mStarts, mUnloads,
           mFrees, mAllocations, mOpenVolumes, Ok ? "" : " -- ", Why);
   if (!Ok || (Scenario->Payload == HELLO_PAYLOAD)) {
-    printf ("--- log:\n%.2000s--- expected:\n%.2000s---\n", Actual, Expected);
+    printf ("--- console:\n%.2000s--- expected:\n%.2000s---\n", mConOut, Expected);
   }
 
   return Ok;
@@ -1207,45 +1165,43 @@ RunScenario (const SCENARIO *Scenario, uint64_t Entry)
 int
 main (int Argc, char **Argv)
 {
-#define L1(Text)  "toolsfv launcher: image 0x{IMG}, reset reason " Text "\r\n"
-#define RENAMED   "payload.efi: {SIZE} bytes, crc32 0x{CRC}, renamed to payload.ran\r\n"
-#define LOADED    "payload loaded at 0x{PAY} bytes, starting\r\n"
-#define QUEST     L1 ("0x41 -> 0x0 (Success)")
+#define L1(Text)        "toolsfv: launcher at 0x{IMG}, reset reason " Text "\r\n"
+#define QUEST           L1 ("0x41 -> 0x0 (Success)")
+#define RENAMED         "toolsfv: payload.efi: {SIZE} bytes, crc32 0x{CRC}, renamed to payload.ran\r\n"
+#define LOADED          "toolsfv: payload loaded at 0x{PAY} bytes, starting\r\n"
+#define RETURNED(Text)  "toolsfv: payload returned " Text "\r\n"
+#define FAILED(Text)    "toolsfv: payload.efi: " Text ", not started\r\n"
+#define NO_LOGFS        "toolsfv: logfs: open failed (Not Found), not started\r\n"
   static const SCENARIO  Scenarios[] = {
-    { "fake_payload",          1, 0x10002, 0x41, CLEAR_WORKS,        { "-fv", "rlogfs", "nlogfs", "nother" }, FAKE_PAYLOAD,  5000,          0,    0, INJECT_NONE,               0,                      0, EFI_SUCCESS, "done\nline two", EFI_SUCCESS,            HAS_RAN,           1, 1, QUEST RENAMED LOADED "payload returned Success, exit data 28 bytes\r\ndone\nline two\r\n" },
-    { "hello_payload",         1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            HELLO_PAYLOAD, 0,             0,    0, INJECT_NONE,               0,                      0, 0,           NULL,             EFI_SUCCESS,            HAS_RAN,           1, 1, QUEST RENAMED LOADED "payload returned Success, exit data 172 bytes\r\nhello from payload: EL1, firmware Harness 0x00010000, UEFI 0x0002004E, ConOut Success\r\n" },
-    { "no_payload",            1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            NO_PAYLOAD,    0,             0,    0, INJECT_NONE,               0,                      0, 0,           NULL,             EFI_SUCCESS,            0,                 0, 0, QUEST "no payload.efi\r\n" },
-    { "dram_reason",           1, 0x10002, 0x47, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                      0, EFI_ABORTED, NULL,             EFI_SUCCESS,            HAS_RAN,           1, 1, L1 ("0x47 -> 0x0 (Success)") RENAMED LOADED "payload returned Aborted, exit data 0 bytes\r\n" },
-    { "normal_boot",           1, 0x10002, 0x14, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                      0, 0,           NULL,             EFI_SUCCESS,            HAS_EFI,           0, 0, L1 ("0x14 -> 0x14 (Not started)") },
-    { "reason_0x44",           1, 0x10002, 0x44, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                      0, 0,           NULL,             EFI_SUCCESS,            HAS_EFI,           0, 0, L1 ("0x44 -> 0x44 (Not started)") },
-    { "clear_fails",           1, 0x10002, 0x41, CLEAR_FAILS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                      0, 0,           NULL,             EFI_DEVICE_ERROR,       HAS_EFI,           0, 0, NULL },
-    { "clear_keeps_reason",    1, 0x10002, 0x41, CLEAR_KEEPS_REASON, { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                      0, 0,           NULL,             EFI_DEVICE_ERROR,       HAS_EFI,           0, 0, NULL },
-    { "old_revision",          1, 0x10001, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                      0, 0,           NULL,             EFI_UNSUPPORTED,        HAS_EFI,           0, 0, NULL },
-    { "no_protocol",           0, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                      0, 0,           NULL,             EFI_NOT_FOUND,          HAS_EFI,           0, 0, NULL },
-    { "two_logfs",             1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs", "nlogfs" },                  FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                      0, 0,           NULL,             EFI_NOT_FOUND,          HAS_EFI,           0, 0, NULL },
-    { "only_removable",        1, 0x10002, 0x41, CLEAR_WORKS,        { "rlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                      0, 0,           NULL,             EFI_NOT_FOUND,          HAS_EFI,           0, 0, NULL },
-    { "ran_exists",            1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    1, INJECT_NONE,               0,                      0, 0,           NULL,             EFI_ACCESS_DENIED,      HAS_EFI | HAS_RAN, 0, 0, QUEST "payload.efi: rename to payload.ran failed (Access Denied), not started\r\n" },
-    { "read_only_payload",     1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0x21, 0, INJECT_NONE,               0,                      0, 0,           NULL,             EFI_ACCESS_DENIED,      HAS_EFI,           0, 0, QUEST "payload.efi: open failed (Access Denied), not started\r\n" },
-    { "open_fails",            1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_OPEN_PAYLOAD,       EFI_DEVICE_ERROR,       0, 0,           NULL,             EFI_DEVICE_ERROR,       HAS_EFI,           0, 0, QUEST "payload.efi: open failed (Device Error), not started\r\n" },
-    { "getinfo_fails",         1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_GETINFO,            EFI_DEVICE_ERROR,       0, 0,           NULL,             EFI_DEVICE_ERROR,       HAS_EFI,           0, 0, QUEST "payload.efi: GetInfo failed (Device Error), not started\r\n" },
-    { "read_fails",            1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_READ,               EFI_DEVICE_ERROR,       0, 0,           NULL,             EFI_DEVICE_ERROR,       HAS_EFI,           0, 0, QUEST "payload.efi: read failed (Device Error), not started\r\n" },
-    { "short_read",            1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_SHORT_READ,         0,                      0, 0,           NULL,             EFI_END_OF_FILE,        HAS_EFI,           0, 0, QUEST "payload.efi: read failed (End of File), not started\r\n" },
-    { "empty_payload",         1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  0,             0,    0, INJECT_NONE,               0,                      0, 0,           NULL,             EFI_BAD_BUFFER_SIZE,    HAS_EFI,           0, 0, QUEST "payload.efi: read failed (Bad Buffer Size), not started\r\n" },
-    { "too_big_payload",       1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  (4 << 20) + 1, 0,    0, INJECT_NONE,               0,                      0, 0,           NULL,             EFI_BAD_BUFFER_SIZE,    HAS_EFI,           0, 0, QUEST "payload.efi: read failed (Bad Buffer Size), not started\r\n" },
-    { "max_size_payload",      1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  4 << 20,       0,    0, INJECT_NONE,               0,                      0, EFI_SUCCESS, NULL,             EFI_SUCCESS,            HAS_RAN,           1, 1, QUEST RENAMED LOADED "payload returned Success, exit data 0 bytes\r\n" },
-    { "payload_is_directory",  1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0x30, 0, INJECT_NONE,               0,                      0, 0,           NULL,             EFI_BAD_BUFFER_SIZE,    HAS_EFI,           0, 0, QUEST "payload.efi: read failed (Bad Buffer Size), not started\r\n" },
-    { "setinfo_fails",         1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_SETINFO,            EFI_VOLUME_FULL,        0, 0,           NULL,             EFI_VOLUME_FULL,        HAS_EFI,           0, 0, QUEST "payload.efi: rename to payload.ran failed (Volume Full), not started\r\n" },
-    { "rename_noop",           1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_RENAME_NOOP,        0,                      0, 0,           NULL,             EFI_ABORTED,            HAS_EFI,           0, 0, QUEST "payload.efi: rename to payload.ran failed (Aborted), not started\r\n" },
-    { "loadimage_fails",       1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_LOADIMAGE,          EFI_LOAD_ERROR,         0, 0,           NULL,             EFI_LOAD_ERROR,         HAS_RAN,           0, 0, QUEST RENAMED "LoadImage failed (Load Error), not started\r\n" },
-    { "security_violation",    1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_SECURITY_VIOLATION, 0,                      0, 0,           NULL,             EFI_SECURITY_VIOLATION, HAS_RAN,           0, 1, QUEST RENAMED "LoadImage failed (Security Violation), not started\r\n" },
-    { "exit_data_sanitized",   1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                      0, EFI_ABORTED, "a\tb\x01" "c\xff", EFI_SUCCESS,            HAS_RAN,           1, 1, QUEST RENAMED LOADED "payload returned Aborted, exit data 14 bytes\r\na?b?c?\r\n" },
-    { "exit_data_truncated",   1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                      0, EFI_SUCCESS, mLongText,        EFI_SUCCESS,            HAS_RAN,           1, 1, QUEST RENAMED LOADED "payload returned Success, exit data 40000 bytes\r\n{LONG}\r\n" },
-    { "start_before_entry",    1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_START_BEFORE_ENTRY, EFI_OUT_OF_RESOURCES,   0, 0,           NULL,             EFI_SUCCESS,            HAS_RAN,           1, 1, QUEST RENAMED LOADED "StartImage failed (Out of Resources) before the entry point, payload unloaded\r\n" },
-    { "resident_driver",       1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_RESIDENT,           0,                      0, 0,           NULL,             EFI_SUCCESS,            HAS_RAN,           1, 0, QUEST RENAMED LOADED "payload returned Success, exit data 0 bytes\r\n", 1 },
-    { "first_log_write_fails", 1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_LOG_WRITE,          EFI_VOLUME_FULL,        1, 0,           NULL,             EFI_VOLUME_FULL,        HAS_EFI,           0, 0, "" },
-    { "renamed_log_fails",     1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_LOG_WRITE,          EFI_VOLUME_FULL,        2, 0,           NULL,             EFI_VOLUME_FULL,        HAS_RAN,           0, 0, QUEST },
-    { "starting_log_fails",    1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_LOG_WRITE,          EFI_VOLUME_FULL,        3, 0,           NULL,             EFI_VOLUME_FULL,        HAS_RAN,           0, 1, QUEST RENAMED },
-    { "result_log_fails",      1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_LOG_WRITE,          EFI_VOLUME_FULL,        4, EFI_SUCCESS, "lost",           EFI_VOLUME_FULL,        HAS_RAN,           1, 1, QUEST RENAMED LOADED },
+    { "fake_payload",         1, 0x10002, 0x41, CLEAR_WORKS,        { "-fv", "rlogfs", "nlogfs", "nother" }, FAKE_PAYLOAD,  5000,          0,    0, INJECT_NONE,               0,                    EFI_SUCCESS, "done\nline two", EFI_SUCCESS,            HAS_RAN,           1, 1, 1, QUEST RENAMED LOADED RETURNED ("Success") },
+    { "hello_payload",        1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            HELLO_PAYLOAD, 0,             0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_SUCCESS,            HAS_RAN,           1, 1, 1, QUEST RENAMED LOADED "hello from payload: EL1, firmware Harness 0x00010000, UEFI 0x0002004E\r\n" RETURNED ("Success") },
+    { "no_payload",           1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            NO_PAYLOAD,    0,             0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_SUCCESS,            0,                 1, 0, 0, QUEST "toolsfv: no payload.efi\r\n" },
+    { "dram_reason",          1, 0x10002, 0x47, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    EFI_ABORTED, NULL,             EFI_SUCCESS,            HAS_RAN,           1, 1, 1, L1 ("0x47 -> 0x0 (Success)") RENAMED LOADED RETURNED ("Aborted") },
+    { "normal_boot",          1, 0x10002, 0x14, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_SUCCESS,            HAS_EFI,           0, 0, 0, L1 ("0x14 -> 0x14 (Not started)") },
+    { "reason_0x44",          1, 0x10002, 0x44, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_SUCCESS,            HAS_EFI,           0, 0, 0, L1 ("0x44 -> 0x44 (Not started)") },
+    { "clear_fails",          1, 0x10002, 0x41, CLEAR_FAILS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_DEVICE_ERROR,       HAS_EFI,           0, 0, 0, L1 ("0x41 -> 0xFFFFFFFF (Device Error)") },
+    { "clear_keeps_reason",   1, 0x10002, 0x41, CLEAR_KEEPS_REASON, { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_DEVICE_ERROR,       HAS_EFI,           0, 0, 0, L1 ("0x41 -> 0x41 (Device Error)") },
+    { "old_revision",         1, 0x10001, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_UNSUPPORTED,        HAS_EFI,           0, 0, 0, L1 ("0xFFFFFFFF -> 0xFFFFFFFF (Unsupported)") },
+    { "no_protocol",          0, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_NOT_FOUND,          HAS_EFI,           0, 0, 0, L1 ("0xFFFFFFFF -> 0xFFFFFFFF (Not Found)") },
+    { "two_logfs",            1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs", "nlogfs" },                  FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_NOT_FOUND,          HAS_EFI,           0, 0, 0, QUEST NO_LOGFS },
+    { "only_removable",       1, 0x10002, 0x41, CLEAR_WORKS,        { "rlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_NOT_FOUND,          HAS_EFI,           0, 0, 0, QUEST NO_LOGFS },
+    { "ran_exists",           1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    1, INJECT_NONE,               0,                    0,           NULL,             EFI_ACCESS_DENIED,      HAS_EFI | HAS_RAN, 1, 0, 0, QUEST FAILED ("rename to payload.ran failed (Access Denied)") },
+    { "read_only_payload",    1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0x21, 0, INJECT_NONE,               0,                    0,           NULL,             EFI_ACCESS_DENIED,      HAS_EFI,           1, 0, 0, QUEST FAILED ("open failed (Access Denied)") },
+    { "open_fails",           1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_OPEN_PAYLOAD,       EFI_DEVICE_ERROR,     0,           NULL,             EFI_DEVICE_ERROR,       HAS_EFI,           1, 0, 0, QUEST FAILED ("open failed (Device Error)") },
+    { "getinfo_fails",        1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_GETINFO,            EFI_DEVICE_ERROR,     0,           NULL,             EFI_DEVICE_ERROR,       HAS_EFI,           1, 0, 0, QUEST FAILED ("GetInfo failed (Device Error)") },
+    { "read_fails",           1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_READ,               EFI_DEVICE_ERROR,     0,           NULL,             EFI_DEVICE_ERROR,       HAS_EFI,           1, 0, 0, QUEST FAILED ("read failed (Device Error)") },
+    { "short_read",           1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_SHORT_READ,         0,                    0,           NULL,             EFI_END_OF_FILE,        HAS_EFI,           1, 0, 0, QUEST FAILED ("read failed (End of File)") },
+    { "empty_payload",        1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  0,             0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_BAD_BUFFER_SIZE,    HAS_EFI,           1, 0, 0, QUEST FAILED ("read failed (Bad Buffer Size)") },
+    { "too_big_payload",      1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  (4 << 20) + 1, 0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_BAD_BUFFER_SIZE,    HAS_EFI,           1, 0, 0, QUEST FAILED ("read failed (Bad Buffer Size)") },
+    { "max_size_payload",     1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  4 << 20,       0,    0, INJECT_NONE,               0,                    EFI_SUCCESS, NULL,             EFI_SUCCESS,            HAS_RAN,           1, 1, 1, QUEST RENAMED LOADED RETURNED ("Success") },
+    { "payload_is_directory", 1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0x30, 0, INJECT_NONE,               0,                    0,           NULL,             EFI_BAD_BUFFER_SIZE,    HAS_EFI,           1, 0, 0, QUEST FAILED ("read failed (Bad Buffer Size)") },
+    { "setinfo_fails",        1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_SETINFO,            EFI_VOLUME_FULL,      0,           NULL,             EFI_VOLUME_FULL,        HAS_EFI,           1, 0, 0, QUEST FAILED ("rename to payload.ran failed (Volume Full)") },
+    { "rename_noop",          1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_RENAME_NOOP,        0,                    0,           NULL,             EFI_ABORTED,            HAS_EFI,           1, 0, 0, QUEST FAILED ("rename to payload.ran failed (Aborted)") },
+    { "loadimage_fails",      1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_LOADIMAGE,          EFI_LOAD_ERROR,       0,           NULL,             EFI_LOAD_ERROR,         HAS_RAN,           1, 0, 0, QUEST RENAMED "toolsfv: LoadImage failed (Load Error), not started\r\n" },
+    { "security_violation",   1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_SECURITY_VIOLATION, 0,                    0,           NULL,             EFI_SECURITY_VIOLATION, HAS_RAN,           1, 0, 1, QUEST RENAMED "toolsfv: LoadImage failed (Security Violation), not started\r\n" },
+    { "start_before_entry",   1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_START_BEFORE_ENTRY, EFI_OUT_OF_RESOURCES, 0,           NULL,             EFI_SUCCESS,            HAS_RAN,           1, 1, 1, QUEST RENAMED LOADED "toolsfv: StartImage failed (Out of Resources) before the entry point, payload unloaded\r\n" },
+    { "resident_driver",      1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_RESIDENT,           0,                    0,           NULL,             EFI_SUCCESS,            HAS_RAN,           1, 1, 0, QUEST RENAMED LOADED RETURNED ("Success"), 1 },
+    { "no_conout",            1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NO_CONOUT,          0,                    EFI_SUCCESS, "exit data",      EFI_SUCCESS,            HAS_RAN,           1, 1, 1, "" },
   };
   uint8_t          *Data;
   size_t           Size;
@@ -1288,10 +1244,7 @@ main (int Argc, char **Argv)
   *(uint32_t *)(mSystemTable + 0x08)      = 0x2004E;
   *(const CHAR16 **)(mSystemTable + 0x18) = mVendor;
   *(uint32_t *)(mSystemTable + 0x20)      = 0x10000;
-  *(void **)(mSystemTable + 0x40)         = &mTextOutput;
   *(void **)(mSystemTable + 0x60)         = mBootServices;
-
-  memset (mLongText, 'x', sizeof (mLongText) - 1);
 
   Failed = 0;
   for (Index = 0; Index < sizeof (Scenarios) / sizeof (Scenarios[0]); Index++) {

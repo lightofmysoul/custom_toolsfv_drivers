@@ -47,6 +47,24 @@ All on 2026-10-25, each stage flashed and verified on the headset.
    `build/headset_logs/last_kmsg_quest_hello_run1.txt`, not in git)
    and was rebooted from the Android shell; run 2 handed over
    normally. Cause unknown.
+5. Console log (image `9935a8ad…`, `ToolsFvLauncherDxe.efi`
+   `2ecf86ef…`, `HelloPayload.efi` `34da2eb4…`): the launcher prints
+   to ConOut instead of writing `toolsfv.log`, Hello prints its own
+   line. Quest run: between `SetResetReason` and `UEFI Total`
+   (1567 ms), `/proc/last_kmsg` has
+
+   ```
+   toolsfv: launcher at 0xBC55B000, reset reason 0x41 -> 0x0 (Success)
+   toolsfv: payload.efi: 16384 bytes, crc32 0x86DB17D2, renamed to payload.ran
+   toolsfv: payload loaded at 0xBEBA0000, 0x4000 bytes, starting
+   hello from payload: EL1, firmware Qualcomm Technologies, Inc. 0x60260330, UEFI 0x00020046
+   toolsfv: payload returned Success
+   ```
+
+   ABL `BootReason: 0x0`, Ubuntu up
+   (`build/headset_logs/last_kmsg_console_hello_run5.txt`). The
+   leftover `toolsfv.log` and `toolsfv_marker.txt` were then removed
+   from logfs.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -167,8 +185,8 @@ toolsfv (raw, <= 2 MiB)
             └ UI
 ```
 
-Reading the mount line in `/proc/last_kmsg` (it holds the current
-boot's UEFI log):
+Reading the mount line in `/proc/last_kmsg` (this boot's part starts
+at its last `Format: Log Type - Time(microsec)` line):
 - `Invalid Parameter`: outer FV rejected.
 - `Unknown section type - 14`, then `Not Found`: inner FV mounted and
   parsed. `FvParserGetFileInfo` prints this for the marker's VERSION
@@ -301,29 +319,31 @@ despite the count. ABL keys can't help before ABL.
    reg (value >> 1), `ClearResetReason` (+0x10) writes 0 under mask
    0xFE. Requires Revision >= 0x10002 (as ABL) and both pointers.
    Clears only quest reasons 0x41/42/43/45/47, then reads back and
-   requires 0. Any failure: return at once, no filesystem work (ABL
-   clears it).
+   requires 0. Print image base, reason before/after and the clear
+   status. Another reason or any failure: return, no filesystem work
+   (ABL clears it).
 2. Open logfs: the single non-removable SimpleFS handle whose
    `gEfiPartitionRecordGuid` (`FE2555BE-D716-4686-B9D0-79DB5921B70D`)
-   entry is named `logfs`, as in QcomBds `OpenFile` 0x38a8. Append
-   to `logfs:\toolsfv.log`: image base, reason before/after, clear
-   status (PrintLib writes CRLF). Not a quest reason: stop here.
+   entry is named `logfs`, as in QcomBds `OpenFile` 0x38a8.
 3. `logfs:\payload.efi`: open read/write, 1..4 MiB, read whole,
    rename to `payload.ran` (`SetInfo` with zero times, which keep the
-   old ones), flush, `payload.efi` must be gone. Log size and CRC32.
-   Any failure is logged and nothing starts. A leftover `payload.ran`
-   makes the rename fail (Access Denied), so `tefi.py` removes it.
-4. `LoadImage` from the buffer with no device path, log base, size
-   and `starting`, close logfs, `StartImage`. If that log line can't
-   be written, the image is unloaded instead.
-5. Log the payload's status and exit data, then return. If
+   old ones), flush, `payload.efi` must be gone. Print size and
+   CRC32. Any failure is printed and nothing starts. A leftover
+   `payload.ran` makes the rename fail (Access Denied), so `tefi.py`
+   removes it.
+4. `LoadImage` from the buffer with no device path, print base, size
+   and `starting`, close logfs, `StartImage`.
+5. Print the payload's status, free its exit data, return. If
    `StartImage` fails and the payload still has the same LoadedImage,
    its entry point never ran (DxeCore unloads a payload that ran and
    failed; `CoreValidateHandle` rejects the stale handle): unload it
-   and log `StartImage failed (...) before the entry point`.
+   and print `StartImage failed (...) before the entry point`.
 
-Each log line is written, flushed and closed before the next step.
-The FAT driver (stock EDK2 EnhancedFat) flushes its cache and calls
+The launcher writes no files except the rename. Lines prefixed
+`toolsfv: ` go to `gST->ConOut` (skipped if NULL; PrintLib turns
+`\n` into CRLF) and land in the RAM log, i.e. `/proc/last_kmsg` of
+the following Linux boot; the quest boot's `UefiLog_QUEFI.txt` has
+no room (see UEFI logs). The FAT driver (stock EDK2 EnhancedFat) flushes its cache and calls
 `BlockIo->FlushBlocks` after every Flush and SetInfo
 (`FatCleanupVolume` → `FatVolumeFlushCache`); UFSDxe `UFSFlushBlocks`
 0x166C sends SYNCHRONIZE CACHE(10) (opcode 0x35) and returns Device
@@ -360,13 +380,13 @@ LBA 0 of toolsfv (BlockIo handle with `gEfiPartitionTypeGuid`
 
 `scripts/test_launcher_dxe.c` runs the built launcher natively on the
 headset (AArch64 Linux) with fake Boot Services, ResetReason,
-SimpleFS/File (EDK2 FAT rename rules) and LoadImage/StartImage:
-34 scenarios, including the real `HelloPayload.efi` (its
-`mrs CurrentEL` is emulated as EL1, `Exit` copies the exit data like
-`CoreExit`), StartImage failing before the entry point and a resident
-driver. At StartImage it checks that the payload is renamed, every
-write flushed, `starting` logged and all handles closed; no pool,
-image or handle leaks.
+SimpleFS/File (EDK2 FAT rename rules; any write, delete or seek
+fails), ConOut and LoadImage/StartImage: 30 scenarios, including the
+real `HelloPayload.efi` (its `mrs CurrentEL` is emulated as EL1),
+StartImage failing before the entry point, a resident driver and no
+ConOut. It compares the console output; at StartImage it checks that
+the payload is renamed and flushed, `starting` printed and all
+handles closed; no pool, image or handle leaks.
 
 ## tefi.py internals
 
@@ -395,7 +415,8 @@ image or handle leaks.
   these states. The param copy must be one of them too, with Version
   1 and ParamImportRequest 0 (else it would override logfs); it may
   differ from logfs (stale armed copy after a quest boot).
-- At least 64 KiB of logfs must stay free for `toolsfv.log`.
+- At least 64 KiB of logfs stays free (headroom: the firmware writes
+  its own logs there).
 - Backup before writing: the whole logfs partition, both quest_param
   copies and the payload files, fsynced and read back, every new
   directory fsynced into its parent. Backup directories are created
@@ -416,8 +437,9 @@ image or handle leaks.
   mount; param copy untouched. Any failure from the write on says
   logfs WAS WRITTEN and prints the `--restore` command.
 - `--restore` writes a backup's whole partition back after checking
-  it against its SHA256SUMS, never a backup whose quest_param is
-  armed, and backs up the current content first.
+  it against its SHA256SUMS and backs up the current content first.
+  It never arms: an armed backup is written back disarmed, so the
+  command printed after a failed write over an armed payload works.
 - `fsck.fat -n` always exits 1 on logfs: dirty bit set (boot sector
   0x25) and the label only in the root directory. Exactly these notes
   are accepted. Linux leaves an already-dirty flag alone.
@@ -425,14 +447,15 @@ image or handle leaks.
   EDK2's rename writes `payload.ran` as one 8.3 entry with lowercase
   case flags. Both forms are handled.
 
-`scripts/test_tefi.py` runs 45 checks on loop devices over a copy of
+`scripts/test_tefi.py` runs 49 checks on loop devices over a copy of
 logfs (normalized to disarmed), a param image and the launcher image:
 14 malformed PE images, missing launcher, dry run, install, replace,
 install after a simulated run (consumed state, stale param copy,
 both `payload.ran` forms), uninstall, the free-space reserve, a
 mounted device, ParamImportRequest and unknown quest states, the
-partition diff on tampered images, a failure after the write,
-restore, backups in the same second.
+partition diff on tampered images, a failure after a write over an
+armed payload and its suggested restore, restore, backups in the
+same second, launcher lines of this boot only.
 
 ## UEFI logs in logfs
 
@@ -462,8 +485,11 @@ restore, backups in the same second.
   writes the 16 KiB FAT12 template `fv2:\logfs_ufs_8mb.bin` (the same
   5 MiB geometry) over its start: every file is gone, quest_param
   falls back to the param copy.
-- `/proc/last_kmsg` holds the previous kernel's log followed by the
-  current boot's XBL/UEFI/ABL log.
+- `/proc/last_kmsg` (2 MiB) holds the tail of the previous boot's
+  firmware log, the previous kernel's log, then this boot's
+  XBL/UEFI/ABL log, which starts at its last `Format: Log Type -
+  Time(microsec)` line (XBL's first line). `tefi.py --status` only
+  looks after it.
 
 ## Risks
 

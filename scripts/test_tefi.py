@@ -3,6 +3,7 @@ import contextlib
 import io
 import os
 import pathlib
+import re
 import struct
 import subprocess
 import sys
@@ -113,6 +114,15 @@ def main():
     try:
         code, out = cli("--status")
         expect("status", code == 0 and "toolsfv: launcher," in out and "quest_param: disarmed" in out, out)
+
+        header = tefi.BOOT_LOG_START + " - Message - Optional Info\n"
+        old_run = "toolsfv: payload returned Success\r\n"
+        expect("launcher output of older boots ignored",
+               tefi.launcher_output(old_run + "<5>[    0.000000] Linux version\n" + header + "UEFI Total\n") == [])
+        expect("launcher output of this boot shown",
+               tefi.launcher_output(header + old_run + header + "toolsfv: launcher at 0x1\r\n") ==
+               ["toolsfv: launcher at 0x1"])
+        expect("no firmware log of this boot", tefi.launcher_output(old_run) is None)
 
         pe = struct.unpack_from("<I", hello, 0x3C)[0]
         optional = pe + 24
@@ -261,18 +271,29 @@ def main():
         def failing_verify(*args):
             raise tefi.Abort("simulated failure after the write")
 
+        code, out = install(hello, "hello.efi")
+        armed_image = image()
         tefi.verify = failing_verify
-        (work / "hello.efi").write_bytes(hello)
         sys.argv = ["tefi.py", "--install", str(work / "hello.efi"), *arguments()]
+        suggested = None
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 tefi.main()
-            expect("failure after write is reported", False)
+            expect("failure after write over an armed payload is reported", False)
         except tefi.Abort as error:
-            expect("failure after write is reported",
-                   "WAS WRITTEN" in str(error) and "--restore" in str(error) and quest(image()) == "armed", str(error))
+            suggested = re.search(r"--restore (\S+)\)", str(error))
+            expect("failure after write over an armed payload is reported",
+                   "WAS WRITTEN" in str(error) and suggested is not None and quest(image()) == "armed", str(error))
         finally:
             tefi.verify = real_verify
+
+        if suggested is not None:
+            code, out = cli("--restore", suggested[1])
+            expected = bytearray(armed_image)
+            expected[block:block + tefi.QUEST_SIZE] = tefi.patch(armed_image[block:block + tefi.QUEST_SIZE],
+                                                                 tefi.DISARMED)
+            expect("the suggested --restore works and disarms",
+                   code == 0 and "restoring it disarmed" in out and image() == bytes(expected), out)
 
         code, out = cli("--restore", str(install_backup))
         expect("restore writes the backup back", code == 0 and image() == original, out)
@@ -284,7 +305,8 @@ def main():
         (armed_dir / "logfs.img").write_bytes(armed)
         (armed_dir / "SHA256SUMS").write_text(f"{tefi.sha256(bytes(armed))}  logfs.img\n")
         code, out = cli("--restore", str(armed_dir))
-        expect("restore of an armed backup refused", code == 1 and "never arms" in out and image() == original, out)
+        expect("restore of an armed backup disarms it",
+               code == 0 and "restoring it disarmed" in out and "already equals" in out and image() == original, out)
         (armed_dir / "SHA256SUMS").write_text(f"{'0' * 64}  logfs.img\n")
         code, out = cli("--restore", str(armed_dir))
         expect("restore of a damaged backup refused", code == 1 and "SHA256SUMS" in out and image() == original, out)

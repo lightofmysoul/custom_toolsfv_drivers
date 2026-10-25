@@ -50,7 +50,10 @@ def main():
     finally:
         os.close(fd)
 
-    check = sha256(tefi.pread(device, 0, size))
+    try:
+        check = sha256(tefi.pread(device, 0, size))
+    except (tefi.Abort, OSError) as error:
+        raise tefi.Abort(f"{error}\n!!! {device} WAS WRITTEN, content unknown. Do not reboot.")
     if written != sha256(image) or check != sha256(image):
         raise tefi.Abort(f"read-back {written} / {check} != image {sha256(image)}\n"
                        f"!!! {device} WAS WRITTEN with a mismatch. Do not reboot.")
