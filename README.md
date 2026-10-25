@@ -30,8 +30,10 @@ resetreason 0x41`, ABL `BootReason: 0x0`, `Token not exist`, normal
 boot to Linux (UEFI 1566 ms). `logfs:\toolsfv_marker.txt`:
 `toolsfv marker: image 0xBC55A000, reset reason 0x41 -> 0x0
 (Success)`. `UefiLog_QUEFI.txt` created empty (`Unable to write
-complete log ... Written:0x00000000`). quest_param consumed, param
-copy still armed until the next boot. Our driver ran from toolsfv.
+complete log ... Written:0x00000000`; fsck still clean, no lost
+clusters). Our driver ran from toolsfv. quest_param was consumed,
+then disarmed (backup `20261025-190757-disarm`); the param copy
+keeps Quefi 1 until the next boot syncs it from logfs.
 
 `toolsfv` and `logfs` is a mechanism for QUEST tooling, so it runs
 without verification of these partitions, but they can be written/updated
