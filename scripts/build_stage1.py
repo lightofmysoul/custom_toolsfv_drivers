@@ -52,18 +52,18 @@ def genfv(out, name_guid, ffs_files):
     return out
 
 
-def build(work):
+def marker(work):
     marker_raw = work / "marker.raw"
     marker_raw.write_bytes(b"galaxy_xr toolsfv stage1 marker\n")
-    marker = genffs(work / "marker.ffs", "EFI_FV_FILETYPE_FREEFORM", MARKER_FILE, [
+    return genffs(work / "marker.ffs", "EFI_FV_FILETYPE_FREEFORM", MARKER_FILE, [
         gensec(work / "marker_raw.sec", [marker_raw], "-s", "EFI_SECTION_RAW"),
         gensec(work / "marker_version.sec", [], "-s", "EFI_SECTION_VERSION", "-j", "1", "-n", "stage1"),
         gensec(work / "marker_ui.sec", [], "-s", "EFI_SECTION_USER_INTERFACE",
                "-n", "ToolsFvStage1Marker"),
     ])
 
-    inner_fv = genfv(work / "inner.fv", INNER_FV_NAME, [marker])
 
+def package(work, inner_fv):
     fv_section = gensec(work / "inner_fv.sec", [inner_fv], "-s", "EFI_SECTION_FIRMWARE_VOLUME_IMAGE")
     payload = gensec(work / "payload.sec", [fv_section], "--sectionalign", "8")
     compressed = work / "payload.lzma"
@@ -76,22 +76,32 @@ def build(work):
     return genfv(work / "outer.fv", OUTER_FV_NAME, [fv_image])
 
 
+def build(work):
+    return package(work, genfv(work / "inner.fv", INNER_FV_NAME, [marker(work)]))
+
+
+def work_dir(out):
+    work = out / "work"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    return work
+
+
+def write_image(outer_fv, image):
+    outer = outer_fv.read_bytes()
+    if len(outer) > PARTITION_SIZE:
+        raise SystemExit(f"FV is {len(outer):#x} bytes, partition is {PARTITION_SIZE:#x}")
+
+    image.write_bytes(outer + bytes(PARTITION_SIZE - len(outer)))
+    print(f"{image}: FV {len(outer):#x} bytes, padded to {PARTITION_SIZE:#x}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Build the stage-1 (mount-only) toolsfv image")
     parser.add_argument("--out", type=pathlib.Path, default=ROOT / "build/stage1")
     args = parser.parse_args()
 
-    work = args.out / "work"
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
-
-    outer = build(work).read_bytes()
-    if len(outer) > PARTITION_SIZE:
-        raise SystemExit(f"FV is {len(outer):#x} bytes, partition is {PARTITION_SIZE:#x}")
-
-    image = args.out / "toolsfv_stage1.img"
-    image.write_bytes(outer + bytes(PARTITION_SIZE - len(outer)))
-    print(f"{image}: FV {len(outer):#x} bytes, padded to {PARTITION_SIZE:#x}")
+    write_image(build(work_dir(args.out)), args.out / "toolsfv_stage1.img")
 
 
 if __name__ == "__main__":

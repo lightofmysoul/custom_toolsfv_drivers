@@ -10,6 +10,14 @@ with no warnings; `uefiextract` output matches stock FVs. Flashed
 `Unknown section type - 14`, then `Not Found`, so the inner FV is
 mounted and parsed. UEFI boot time is unchanged.
 
+Stage 1.5 image built by `scripts/build_stage1_5.py` →
+`build/stage1_5/toolsfv_stage1_5.img`: the stage-1 marker plus the
+idle null driver `ToolsFvPkg/NullDxe`, inner FV named `C4BE3B58-…`.
+Passes the checker with no warnings. Flashed 2026-10-25 (sha256
+`f5baec18…`): `Unknown section type - 14`, then `Success`, so
+DxeCore installed FV2 on our FV with the driver inside.
+`qet_loaded = "1"`, UEFI boot time unchanged.
+
 `toolsfv` and `logfs` is a mechanism for QUEST tooling, so it runs
 without verification of these partitions, but they can be written/updated
 only from the running system (from Linux). So, updates of the partitions
@@ -88,10 +96,15 @@ block, leftover bytes from flashing; no FV), `original_logfs.img`.
   stock `uefi.fv` has. Keep it < 16 MiB (4-byte section headers).
 - Inner FV: FFS2 `8C8CE578-…`, `1 << (Attributes >> 16)` ≤ 0x1000
   (page-aligned buffer). Stock inner FV uses 0x0003FEFF.
-- Do not name the inner FV `C4BE3B58-1C19-4881-B101-8D02FCE6708B`
-  (tools FV name). Only that name makes `QuestFVFlashed` = 1
-  (see QuestFVFlashed below).
-- Driver: FFS type 0x07 (DRIVER), DEPEX TRUE, PE32 AArch64.
+- Inner FV name `C4BE3B58-1C19-4881-B101-8D02FCE6708B` (tools FV
+  name): `IsFvMounted` only looks at FV2 handles, so the mount log
+  says `Success` only if DxeCore installed FV2 on our FV. Side
+  effect: `QuestFVFlashed` = 1 (see QuestFVFlashed below).
+- Driver: FFS type 0x07 (DRIVER), DEPEX TRUE, PE32 AArch64 with
+  `RELOCS_STRIPPED` clear. DxeCore's PE/COFF loader is EDK2
+  BasePeCoffLib from SEC (`BuildPeCoffLoaderHob` in `uefi.elf`): it
+  loads at any address unless that flag is set; an empty relocation
+  directory is fine.
 
 ```
 toolsfv (raw, <= 2 MiB)
@@ -170,11 +183,13 @@ apriori file.
 - Prints the tree, the expected QcomBds log lines and findings:
   BRICK (assert or hang at mount), ERROR, WARN.
 
-`scripts/test_check_toolsfv.py`: 23 images (2 good, 21 broken), each
-broken one must be caught. Run it after changing the checker.
+`scripts/test_check_toolsfv.py`: 24 images (3 good, 21 broken). Each
+broken one must be caught, each good one must predict its mount line
+(`Not Found` or `Success`). Run it after changing the checker.
 
 Reversing: `firmware/azci/UEFI/modules/DxeCore.efi.i64`,
-`FvSimpleFileSystem.efi.i64`.
+`FvSimpleFileSystem.efi.i64`, `firmware/azci/UEFI/uefi.elf.i64`
+(PE/COFF loader).
 
 ## Trigger: `logfs:\quest_param`
 
@@ -265,12 +280,16 @@ make -C tools/edk2/BaseTools
   the same LLVM version: RELEASE uses LTO, older lld can't read newer
   bitcode ("Invalid record").
 
+- Our drivers live in `ToolsFvPkg` (`ToolsFvPkg.dsc`, output in
+  `build/edk2`). `scripts/build_stage1_5.py` runs this build itself.
+  By hand, from the project root:
+
 ```
-cd tools/edk2
-export WORKSPACE=$PWD EDK_TOOLS_PATH=$PWD/BaseTools
+export WORKSPACE=$PWD PACKAGES_PATH=$PWD:$PWD/tools/edk2
+export EDK_TOOLS_PATH=$PWD/tools/edk2/BaseTools CONF_PATH=$PWD/tools/edk2/Conf
 export CLANGDWARF_BIN=/usr/lib/llvm/23/bin/
-source ./edksetup.sh BaseTools
-build -a AARCH64 -t CLANGDWARF -b RELEASE -p <dsc>
+source tools/edk2/edksetup.sh
+build -a AARCH64 -t CLANGDWARF -b RELEASE -p ToolsFvPkg/ToolsFvPkg.dsc
 ```
 
 ## Plan
@@ -292,6 +311,16 @@ build -a AARCH64 -t CLANGDWARF -b RELEASE -p <dsc>
    - `Not Found` alone: the inner FV was not parsed by QcomBds.
    - `Success`: only when the inner FV is named `C4BE3B58-…`. This
      also sets `QuestFVFlashed` = 1.
+
+1.5 Idle driver: stage 1 plus a null DXE driver (DEPEX TRUE, entry
+returns `EFI_SUCCESS`), inner FV named `C4BE3B58-…`, quest_param
+untouched. Nothing dispatches on a normal boot (QcomBds only in
+quest mode, ABL uses `gDS` only for memory space), so this tests
+what every mount does with a driver inside: QcomBds parsing PE32 and
+DEPEX, DxeCore discovery (DEPEX read), FvSimpleFileSystem listing.
+Expect `Unknown section type - 14`, then `Success`: DxeCore
+installed FV2 on our FV. Image auth and LoadImage are not tested.
+
 2. Dispatch: add the driver, arm quest_param, expect one quest boot
    (marker + log dump in logfs), then a normal boot.
 3. Real drivers.

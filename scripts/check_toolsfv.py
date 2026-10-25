@@ -38,7 +38,6 @@ PAD_NAME = "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"
 GUID_RE = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
 
 RESERVED = {
-    TOOLS_FV: "tools FV name, sets QuestFVFlashed = 1",
     "DB708324-2C6B-4925-92E8-CCDE88DC7B62": "QcomBds TargetFvGuid, its data is parsed as an FV",
     "97745ABA-135A-44C3-9ADC-05616173C24C": "toolsfv partition type",
     "FC510EE7-FFDC-11D4-BD41-0080C73C8881": "DXE apriori file",
@@ -336,8 +335,8 @@ def check_pe32(data):
         return f"subsystem {u16(data, optional + 0x44):#x} is not EFI_BOOT_SERVICE_DRIVER"
     if not 0 < u32(data, optional + 0x10) < u32(data, optional + 0x38):
         return "entry point outside the image"
-    if u32(data, optional + 0x6C) <= 5 or not u32(data, optional + 0x70 + 5 * 8 + 4):
-        return "no base relocations"
+    if u16(data, pe + 0x16) & 1:
+        return "relocations stripped: LoadImage only accepts the link address"
     table = optional + u16(data, pe + 0x14)
     for index in range(u16(data, pe + 6)):
         raw_size, raw_offset = u32(data, table + index * 40 + 16), u32(data, table + index * 40 + 20)

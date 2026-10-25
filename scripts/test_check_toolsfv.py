@@ -108,6 +108,13 @@ def driver_guided(work):
     return wrap(work, inner_fv(work, [driver(work, [section(check.SEC_DEPEX, b"\x06\x08"), unknown_guided(pe32)])]))
 
 
+def relocs_stripped(work):
+    pe32 = bytearray(STOCK_DRIVER.read_bytes())
+    pe32[struct.unpack_from("<I", pe32, 0x3C)[0] + 0x16] |= 1
+    return wrap(work, inner_fv(work, [driver(work, [section(check.SEC_DEPEX, b"\x06\x08"),
+                                                    section(check.SEC_PE32, bytes(pe32))])]))
+
+
 def depex_after(work):
     depex = section(check.SEC_DEPEX, b"\x06\x01" + bytes(16) + b"\x08")
     pe32 = section(check.SEC_PE32, STOCK_DRIVER.read_bytes())
@@ -197,9 +204,10 @@ def elf(work):
 
 
 CASES = [
-    (stage1, None, ""),
-    (with_driver, None, ""),
-    (tools_fv_name, check.ERROR, "reserved: tools FV name"),
+    (stage1, None, "returned Not Found"),
+    (with_driver, None, "returned Not Found"),
+    (tools_fv_name, None, "returned Success"),
+    (relocs_stripped, check.ERROR, "relocations stripped"),
     (ui_wide_char, check.BRICK, "SafeString.c:2749"),
     (ui_unterminated, check.BRICK, "NUL-terminated"),
     (driver_guided, check.BRICK, "no encapsulation"),
@@ -233,7 +241,7 @@ def main():
         checker.check_image(image, build.PARTITION_SIZE)
         bad = [(lvl, msg) for lvl, _, msg in checker.findings if lvl != check.WARN]
         if level is None:
-            ok = not bad
+            ok = not bad and any(text in line for line in checker.log)
         else:
             ok = any(lvl == level and text in msg for lvl, msg in bad)
         failed += not ok

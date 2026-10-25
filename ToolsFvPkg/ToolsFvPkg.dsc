@@ -1,0 +1,22 @@
+[Defines]
+  PLATFORM_NAME           = ToolsFvPkg
+  PLATFORM_GUID           = 4C9135D8-F51F-416F-BF36-641BA0D83937
+  PLATFORM_VERSION        = 0.1
+  DSC_SPECIFICATION       = 0x00010005
+  OUTPUT_DIRECTORY        = build/edk2
+  SUPPORTED_ARCHITECTURES = AARCH64
+  BUILD_TARGETS           = RELEASE
+  SKUID_IDENTIFIER        = DEFAULT
+
+!include MdePkg/MdeLibs.dsc.inc
+
+[LibraryClasses]
+  UefiDriverEntryPoint|MdePkg/Library/UefiDriverEntryPoint/UefiDriverEntryPoint.inf
+  UefiBootServicesTableLib|MdePkg/Library/UefiBootServicesTableLib/UefiBootServicesTableLib.inf
+  DebugLib|MdePkg/Library/BaseDebugLibNull/BaseDebugLibNull.inf
+  BaseLib|MdePkg/Library/BaseLib/BaseLib.inf
+  BaseMemoryLib|MdePkg/Library/BaseMemoryLib/BaseMemoryLib.inf
+  PcdLib|MdePkg/Library/BasePcdLibNull/BasePcdLibNull.inf
+
+[Components]
+  ToolsFvPkg/NullDxe/NullDxe.inf
