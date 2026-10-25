@@ -11,7 +11,7 @@ import sys
 import tempfile
 import uuid
 
-import pe_check
+import tefi
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = ROOT / "tools/edk2/BaseTools/Source/C/bin"
@@ -324,8 +324,8 @@ def check_depex(data):
 
 def check_pe32(data):
     try:
-        pe_check.check(data, {pe_check.BOOT_SERVICE_DRIVER}, pe_check.MAX_IMAGE_SIZE)
-    except pe_check.PeError as error:
+        tefi.check_pe(data, {tefi.BOOT_SERVICE_DRIVER}, tefi.MAX_IMAGE_SIZE)
+    except tefi.PeError as error:
         return str(error)
     return None
 
