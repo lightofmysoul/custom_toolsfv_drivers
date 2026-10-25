@@ -86,8 +86,8 @@ block, leftover bytes from flashing; no FV), `original_logfs.img`.
 - Inner FV: FFS2 `8C8CE578-…`, `1 << (Attributes >> 16)` ≤ 0x1000
   (page-aligned buffer). Stock inner FV uses 0x0003FEFF.
 - Do not name the inner FV `C4BE3B58-1C19-4881-B101-8D02FCE6708B`
-  (tools FV name). Only that name makes `QuestFVFlashed` = 1,
-  which ABL reads.
+  (tools FV name). Only that name makes `QuestFVFlashed` = 1
+  (see QuestFVFlashed below).
 - Driver: FFS type 0x07 (DRIVER), DEPEX TRUE, PE32 AArch64.
 
 ```
@@ -287,14 +287,23 @@ build -a AARCH64 -t CLANGDWARF -b RELEASE -p <dsc>
    - `Decompress ... Failed`: outer LZMA rejected.
    - `Not Found` alone: the inner FV was not parsed by QcomBds.
    - `Success`: only when the inner FV is named `C4BE3B58-…`. This
-     also sets `QuestFVFlashed` = 1, so check LinuxLoader first.
+     also sets `QuestFVFlashed` = 1.
 2. Dispatch: add the driver, arm quest_param, expect one quest boot
    (marker + log dump in logfs), then a normal boot.
 3. Real drivers.
+
+## QuestFVFlashed
+
+NV+BS variable (`gQcomTokenSpaceGuid`), set by QcomBds every boot
+to `MountDesiredFVFromPartition == Success`. Its only reader is ABL
+`QuestGetVariableForFVflashed` (LinuxLoader 0x513d0), which only
+appends `androidboot.qet_loaded=%d` to bootconfig. On Android,
+`ro.boot.qet_loaded` is read only by `DeviceTest.apk`
+(`AtQuestchk`), which answers the factory `AT+QUESTCHK` command
+with it. It has no effect on boot. Retail: `qet_loaded = "0"`.
 
 ## Open questions
 
 - Does ABL turn `reboot user_quefi_quest` (0x51) /
   `user_suefi_quest` (0x52) into a quest_param schedule? QcomBds
   ignores 0x51/0x52. This would remove the need to edit logfs.
-- What ABL does with `QuestFVFlashed`.
