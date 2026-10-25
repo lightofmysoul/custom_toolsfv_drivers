@@ -11,6 +11,8 @@ import sys
 import tempfile
 import uuid
 
+import pe_check
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = ROOT / "tools/edk2/BaseTools/Source/C/bin"
 UEFI_DIR = ROOT.parent / "firmware/azci/UEFI"
@@ -321,27 +323,10 @@ def check_depex(data):
 
 
 def check_pe32(data):
-    if data[:2] != b"MZ":
-        return "no MZ header"
-    pe = u32(data, 0x3C)
-    if data[pe:pe + 4] != b"PE\0\0":
-        return "no PE signature"
-    if u16(data, pe + 4) != 0xAA64:
-        return f"machine {u16(data, pe + 4):#x} is not AArch64"
-    optional = pe + 0x18
-    if u16(data, optional) != 0x20B:
-        return "not PE32+"
-    if u16(data, optional + 0x44) != 0x0B:
-        return f"subsystem {u16(data, optional + 0x44):#x} is not EFI_BOOT_SERVICE_DRIVER"
-    if not 0 < u32(data, optional + 0x10) < u32(data, optional + 0x38):
-        return "entry point outside the image"
-    if u16(data, pe + 0x16) & 1:
-        return "relocations stripped: LoadImage only accepts the link address"
-    table = optional + u16(data, pe + 0x14)
-    for index in range(u16(data, pe + 6)):
-        raw_size, raw_offset = u32(data, table + index * 40 + 16), u32(data, table + index * 40 + 20)
-        if raw_size and raw_offset + raw_size > len(data):
-            return f"PE section {index} runs past the PE32 section"
+    try:
+        pe_check.check(data, {pe_check.BOOT_SERVICE_DRIVER}, pe_check.MAX_IMAGE_SIZE)
+    except pe_check.PeError as error:
+        return str(error)
     return None
 
 
@@ -612,10 +597,7 @@ class Checker:
                 elif data != b"\x06\x08":
                     self.add(WARN, where, f"DEPEX is not TRUE: {data.hex()}")
             if section.type == SEC_PE32:
-                try:
-                    problem = check_pe32(data)
-                except Malformed as error:
-                    problem = str(error)
+                problem = check_pe32(data)
                 if problem:
                     self.add(ERROR, where, f"PE32: {problem}")
 

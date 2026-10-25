@@ -10,13 +10,13 @@ import build_stage1 as stage1
 ROOT = stage1.ROOT
 EDK2 = ROOT / "tools/edk2"
 EDK2_OUT = ROOT / "build/edk2/RELEASE_CLANGDWARF/AARCH64"
-DRIVER_EFI = EDK2_OUT / "ToolsFvNullDxe.efi"
-DRIVER_FILE = "91AA04F5-73E6-45B2-BE09-ABE3F32AF9BB"
+DRIVER_EFI = EDK2_OUT / "ToolsFvLauncherDxe.efi"
+DRIVER_FILE = "5CB166DE-B0E1-4448-B043-7A0D34AB99B8"
 TOOLS_FV_NAME = "C4BE3B58-1C19-4881-B101-8D02FCE6708B"
 DEPEX_TRUE = b"\x06\x08"
 
 
-def build_drivers():
+def build_edk2():
     env = dict(os.environ, WORKSPACE=str(ROOT), PACKAGES_PATH=f"{ROOT}:{EDK2}",
                EDK_TOOLS_PATH=str(EDK2 / "BaseTools"), CONF_PATH=str(EDK2 / "Conf"))
     env.setdefault("CLANGDWARF_BIN", "/usr/lib/llvm/23/bin/")
@@ -35,22 +35,19 @@ def driver_ffs(work, driver_efi, file_guid, ui_name):
     ])
 
 
-def tools_fv(work, driver):
+def build(work, driver_efi):
+    driver = driver_ffs(work, driver_efi, DRIVER_FILE, "ToolsFvLauncherDxe")
     inner_fv = stage1.genfv(work / "inner.fv", TOOLS_FV_NAME, [stage1.marker(work), driver])
     return stage1.package(work, inner_fv)
 
 
-def build(work, driver_efi):
-    return tools_fv(work, driver_ffs(work, driver_efi, DRIVER_FILE, "ToolsFvNullDxe"))
-
-
 def main():
-    parser = argparse.ArgumentParser(description="Build the stage-1.5 toolsfv image: marker + idle null driver")
-    parser.add_argument("--out", type=pathlib.Path, default=ROOT / "build/stage1_5")
+    parser = argparse.ArgumentParser(description="Build ToolsFvPkg and the toolsfv image: marker + payload launcher")
+    parser.add_argument("--out", type=pathlib.Path, default=ROOT / "build/launcher")
     args = parser.parse_args()
 
-    build_drivers()
-    stage1.write_image(build(stage1.work_dir(args.out), DRIVER_EFI), args.out / "toolsfv_stage1_5.img")
+    build_edk2()
+    stage1.write_image(build(stage1.work_dir(args.out), DRIVER_EFI), args.out / "toolsfv_launcher.img")
 
 
 if __name__ == "__main__":

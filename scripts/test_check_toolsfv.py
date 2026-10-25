@@ -115,6 +115,23 @@ def relocs_stripped(work):
                                                     section(check.SEC_PE32, bytes(pe32))])]))
 
 
+def patched_driver(work, offset, fmt, *values):
+    pe32 = bytearray(STOCK_DRIVER.read_bytes())
+    optional = struct.unpack_from("<I", pe32, 0x3C)[0] + 24
+    struct.pack_into(fmt, pe32, optional + offset, *(value(pe32, optional) if callable(value) else value
+                                                     for value in values))
+    return wrap(work, inner_fv(work, [driver(work, [section(check.SEC_DEPEX, b"\x06\x08"),
+                                                    section(check.SEC_PE32, bytes(pe32))])]))
+
+
+def pe_entry_outside(work):
+    return patched_driver(work, 16, "<I", lambda pe32, optional: struct.unpack_from("<I", pe32, optional + 56)[0])
+
+
+def pe_imports(work):
+    return patched_driver(work, 120, "<II", 0x1000, 0x28)
+
+
 def depex_after(work):
     depex = section(check.SEC_DEPEX, b"\x06\x01" + bytes(16) + b"\x08")
     pe32 = section(check.SEC_PE32, STOCK_DRIVER.read_bytes())
@@ -208,6 +225,8 @@ CASES = [
     (with_driver, None, "returned Not Found"),
     (tools_fv_name, None, "returned Success"),
     (relocs_stripped, check.ERROR, "relocations stripped"),
+    (pe_entry_outside, check.ERROR, "entry point"),
+    (pe_imports, check.ERROR, "imports"),
     (ui_wide_char, check.BRICK, "SafeString.c:2749"),
     (ui_unterminated, check.BRICK, "NUL-terminated"),
     (driver_guided, check.BRICK, "no encapsulation"),

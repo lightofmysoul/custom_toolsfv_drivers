@@ -1,0 +1,19 @@
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = HelloPayload
+  FILE_GUID      = EED5E7ED-B813-4D33-BED9-E936D1C35520
+  MODULE_TYPE    = UEFI_APPLICATION
+  VERSION_STRING = 0.1
+  ENTRY_POINT    = HelloEntryPoint
+
+[Sources]
+  Hello.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  PrintLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib

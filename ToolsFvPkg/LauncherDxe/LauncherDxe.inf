@@ -1,22 +1,26 @@
 [Defines]
   INF_VERSION    = 0x00010005
-  BASE_NAME      = ToolsFvMarkerDxe
-  FILE_GUID      = 6B2349EC-AFE2-400B-BA2A-693FBC7B3B80
+  BASE_NAME      = ToolsFvLauncherDxe
+  FILE_GUID      = 5CB166DE-B0E1-4448-B043-7A0D34AB99B8
   MODULE_TYPE    = DXE_DRIVER
   VERSION_STRING = 0.1
-  ENTRY_POINT    = MarkerDxeEntryPoint
+  ENTRY_POINT    = LauncherDxeEntryPoint
 
 [Sources]
-  MarkerDxe.c
+  LauncherDxe.c
 
 [Packages]
   MdePkg/MdePkg.dec
 
 [LibraryClasses]
   BaseLib
+  BaseMemoryLib
   PrintLib
   UefiBootServicesTableLib
   UefiDriverEntryPoint
+
+[Guids]
+  gEfiFileInfoGuid
 
 [Protocols]
   gEfiBlockIoProtocolGuid

@@ -4,6 +4,7 @@ import contextlib
 import datetime
 import fcntl
 import hashlib
+import itertools
 import os
 import pathlib
 import re
@@ -289,13 +290,21 @@ def make_dirs_durable(path):
 
 
 def backup(directory, action, files):
-    path = directory / f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{action}"
+    stamp = f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{action}"
     files = dict(files, SHA256SUMS="".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n"
                                            for name, data in files.items()).encode())
+    path = directory / stamp
     try:
-        make_dirs_durable(path)
+        make_dirs_durable(directory)
+        for index in itertools.count(2):
+            try:
+                path.mkdir()
+                break
+            except FileExistsError:
+                path = directory / f"{stamp}-{index}"
+        fsync_dir(directory)
         for name, data in files.items():
-            with open(path / name, "wb") as file:
+            with open(path / name, "xb") as file:
                 file.write(data)
                 file.flush()
                 os.fsync(file.fileno())
@@ -378,8 +387,8 @@ def main():
         raise Abort("param copy must have Version 1 and ParamImportRequest 0, else it overrides logfs")
 
     if args.action == "arm":
-        if state != "disarmed":
-            raise Abort(f"arm needs the disarmed state, found {state or describe(old)}")
+        if state not in ("disarmed", "consumed"):
+            raise Abort(f"arm needs the disarmed or consumed state, found {state or describe(old)}")
         if old != param_data:
             raise Abort("logfs and param copies differ; QcomBds keeps them identical, investigate first")
         new = patch(old, ARMED)

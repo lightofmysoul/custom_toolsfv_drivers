@@ -12,6 +12,7 @@
 
 [LibraryClasses]
   UefiDriverEntryPoint|MdePkg/Library/UefiDriverEntryPoint/UefiDriverEntryPoint.inf
+  UefiApplicationEntryPoint|MdePkg/Library/UefiApplicationEntryPoint/UefiApplicationEntryPoint.inf
   UefiBootServicesTableLib|MdePkg/Library/UefiBootServicesTableLib/UefiBootServicesTableLib.inf
   DebugLib|MdePkg/Library/BaseDebugLibNull/BaseDebugLibNull.inf
   BaseLib|MdePkg/Library/BaseLib/BaseLib.inf
@@ -20,5 +21,5 @@
   PrintLib|MdePkg/Library/BasePrintLib/BasePrintLib.inf
 
 [Components]
-  ToolsFvPkg/NullDxe/NullDxe.inf
-  ToolsFvPkg/MarkerDxe/MarkerDxe.inf
+  ToolsFvPkg/LauncherDxe/LauncherDxe.inf
+  ToolsFvPkg/Payloads/Hello/Hello.inf

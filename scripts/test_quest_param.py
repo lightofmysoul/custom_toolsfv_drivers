@@ -35,9 +35,12 @@ def main():
     subprocess.run(["dd", f"if={sys.argv[1] if len(sys.argv) > 1 else '/dev/disk/by-partlabel/logfs'}",
                     f"of={logfs_image}", "bs=1M", "status=none"], check=True)
     param_image = bytearray(qp.PARAM[1])
-    original = qp.pread(str(logfs_image), 0, qp.LOGFS[1])
+    original = bytearray(qp.pread(str(logfs_image), 0, qp.LOGFS[1]))
     root, _, _ = qp.fat_layout(original)
     entry, block = qp.quest_param_location(original)
+    original[block:block + qp.SIZE] = qp.patch(original[block:block + qp.SIZE], qp.DISARMED)
+    original = bytes(original)
+    logfs_image.write_bytes(original)
     param_image[qp.PARAM_COPY_OFFSET:qp.PARAM_COPY_OFFSET + qp.SIZE] = original[block:block + qp.SIZE]
     (work / "param.img").write_bytes(param_image)
     toolsfv = bytes(range(256)) * (qp.TOOLSFV[1] // 256)
@@ -76,7 +79,7 @@ def main():
                and (arm_backup / "logfs.img").read_bytes() == original)
 
         code, out = cli(devices, "arm", "--toolsfv-sha256", sha)
-        expect("second arm refused", code == 1 and "disarmed state" in out, out)
+        expect("second arm refused", code == 1 and "arm needs" in out, out)
 
         code, out = cli(devices, "restore", "--from", str(arm_backup))
         expect("restore from backup", code == 0 and quest_state(logfs) == "disarmed", out)
@@ -139,6 +142,23 @@ def main():
         finally:
             qp.fsck = real_fsck
         expect("state after that failure is armed", quest_state(logfs) == "armed")
+
+        same = [qp.backup(work / "same_second", "arm", {"data": bytes([index])}) for index in range(3)]
+        expect("backups in the same second get their own directories",
+               len(set(same)) == 3 and all((path / "data").read_bytes() == bytes([index])
+                                           for index, path in enumerate(same)), str(same))
+
+        armed = qp.read_logfs(logfs)
+        consumed = qp.patch(armed, qp.CONSUMED)
+        qp.write_logfs(logfs, armed, consumed)
+        param_image[qp.PARAM_COPY_OFFSET:qp.PARAM_COPY_OFFSET + qp.SIZE] = consumed
+        with open(loops[1], "r+b") as device:
+            device.write(param_image)
+            device.flush()
+            os.fsync(device.fileno())
+        code, out = cli(devices, "arm", "--toolsfv-sha256", sha)
+        expect("arm from consumed (both copies)", code == 0 and quest_state(logfs) == "armed"
+               and "bytes 0x34 change" in out, out)
 
         cli(devices, "disarm")
         struct.pack_into("<I", param_image, qp.PARAM_COPY_OFFSET + 0xE8, 1)
