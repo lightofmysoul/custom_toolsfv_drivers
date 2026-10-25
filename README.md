@@ -105,9 +105,6 @@ and list new modules in `ToolsFvPkg/ToolsFvPkg.dsc`.
 - A crash resets into a normal boot; a hang needs a forced power-off.
   It never runs twice.
 
-After a quest boot, Android once didn't hand over to Ubuntu; a reboot
-from the Android shell fixed it.
-
 ## Tests
 
 `scripts/test_check_toolsfv.py` on the build host. On the headset
