@@ -5,7 +5,10 @@ the QUEST path in QcomBds, once.
 
 Status: stage-1 (mount-only) image built by `scripts/build_stage1.py`
 → `build/stage1/toolsfv_stage1.img`. Passes `scripts/check_toolsfv.py`
-with no warnings; `uefiextract` output matches stock FVs. Not flashed.
+with no warnings; `uefiextract` output matches stock FVs. Flashed
+2026-10-25 (sha256 `f6f6a43b…`): the boot log shows
+`Unknown section type - 14`, then `Not Found`, so the inner FV is
+mounted and parsed. UEFI boot time is unchanged.
 
 `toolsfv` and `logfs` is a mechanism for QUEST tooling, so it runs
 without verification of these partitions, but they can be written/updated
@@ -279,7 +282,8 @@ build -a AARCH64 -t CLANGDWARF -b RELEASE -p <dsc>
    - Checker: done, see above.
 1. Mount only: inner FV with one FREEFORM marker file (RAW + VERSION
    + UI), no driver, quest_param untouched. Boot normally, read the
-   next `UefiLog*.txt`:
+   next `UefiLog*.txt` or `/proc/last_kmsg` (it holds the current
+   boot's UEFI log):
    - `Invalid Parameter`: outer FV rejected.
    - `Unknown section type - 14`, then `Not Found`: inner FV mounted
      and parsed. `FvParserGetFileInfo` prints this for the marker's
