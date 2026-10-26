@@ -252,6 +252,15 @@ def kernel_arguments(dtb, append):
     return " ".join([*bootargs, LOG_BUF_LEN, *append])
 
 
+def shell_entries(work, busybox, musl_cc, blocked):
+    return [("bin", 0o040755, b"", (0, 0)), ("bin/busybox", 0o100755, busybox.read_bytes(), (0, 0)),
+            ("etc", 0o040755, b"", (0, 0)), ("etc/inittab", 0o100644, (INIT_DIR / "inittab").read_bytes(), (0, 0)),
+            ("toolsfv/rc", 0o100644, (INIT_DIR / "rc").read_bytes(), (0, 0)),
+            ("bin/map_super", 0o100755, build_tool(work, musl_cc, "map_super", "dm.c"), (0, 0)),
+            ("bin/panels_off", 0o100755, build_tool(work, musl_cc, "panels_off"), (0, 0)),
+            ("toolsfv/blocklist", 0o100644, "".join(f"{name}\n" for name in sorted(blocked)).encode(), (0, 0))]
+
+
 def initrd_entries(init, modules):
     return [("dev", 0o040755, b"", (0, 0)), ("dev/console", 0o020600, b"", (5, 1)),
             ("dev/kmsg", 0o020644, b"", (1, 11)), ("dev/null", 0o020666, b"", (1, 3)),
@@ -369,11 +378,6 @@ def main():
     load_list = "modules.load.recovery" if args.recovery_modules else "modules.load"
     vendor, modules, blocked = vendor_ramdisk(args.vendor_ramdisk, load_list)
     keymaster = keymaster_root(args.vbmeta, args.vbmeta_digest)
-    shell = []
-    if args.busybox:
-        shell = [("bin", 0o040755, b"", (0, 0)), ("bin/busybox", 0o100755, args.busybox.read_bytes(), (0, 0)),
-                 ("etc", 0o040755, b"", (0, 0)), ("etc/inittab", 0o100644, (INIT_DIR / "inittab").read_bytes(), (0, 0)),
-                 ("toolsfv/rc", 0o100644, (INIT_DIR / "rc").read_bytes(), (0, 0))]
     if args.qsee_module and not args.busybox:
         raise SystemExit("--qsee-module needs --busybox")
     if args.ubuntu and not args.qsee_module:
@@ -382,10 +386,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         init = build_init(work)
-        if args.busybox:
-            shell += [("bin/map_super", 0o100755, build_tool(work, args.musl_cc, "map_super", "dm.c"), (0, 0)),
-                      ("bin/panels_off", 0o100755, build_tool(work, args.musl_cc, "panels_off"), (0, 0)),
-                      ("toolsfv/blocklist", 0o100644, "".join(f"{name}\n" for name in sorted(blocked)).encode(), (0, 0))]
+        shell = shell_entries(work, args.busybox, args.musl_cc, blocked) if args.busybox else []
         if args.qsee_module:
             shell += [("bin/unlock_data", 0o100755, build_tool(work, args.musl_cc, "unlock_data", "dm.c"), (0, 0)),
                       ("toolsfv/user_qsee.ko", 0o100644, stripped_module(work, args.qsee_module), (0, 0)),

@@ -4,7 +4,7 @@ One boot of the stock kernel with the vendor modules and busybox, no ABL,
 Android or Ubuntu: a root shell over the USB cable about 30 s after
 `reboot`, handy for looking around the hardware. `reboot` in the shell
 goes back to the normal system. Nothing outside RAM is written except
-logfs (the application and `linuxboot.log`). The same boot can also
+logfs (the application). The same boot can also
 start [Ubuntu](#ubuntu) from `/data`.
 
 ## Needs
@@ -88,16 +88,15 @@ normal system by itself (so a boot without USB doesn't leave it stuck).
   (`/dev/mapper/userdata`), mounts f2fs and adds the system key, so
   `/data/local/tmp` is readable. Its steps are in `dmesg` as
   `toolsfv rc:` lines.
-- `dmesg` has the whole boot; `/init` also saved it to
-  `logfs:\linuxboot.log` (`mount -t vfat /dev/sde16 /mnt`).
+- `dmesg` has the whole boot.
 - Writes to partitions are real, the same care as anywhere else.
 
 ## Leave
 
 `reboot`: a warm reset into the normal system, and this session's
 kernel log ends up in its `/proc/last_kmsg`. If 10.66.0.2 never answers,
-the headset reboots after 5 minutes; then look at `linuxboot.log` and
-`/proc/last_kmsg` there. A hang needs a forced power-off.
+the headset reboots after 5 minutes; then look at `/proc/last_kmsg`
+there. A hang needs a forced power-off.
 
 ## Ubuntu
 
@@ -145,7 +144,7 @@ writes to `/data`: the image and f2fs's own metadata.
 The LinuxBoot application loads the kernel from `boot` and does ABL's
 pre-boot steps, then starts it with our initramfs: `/init`, busybox,
 `/toolsfv/rc`, `/etc/inittab` and the `vendor_boot` ramdisk. `/init`
-loads the modules, writes `linuxboot.log` and starts busybox init.
+loads the modules and starts busybox init.
 `rc` mounts, runs `mdev -s`, sets up an NCM gadget (04e8:6860) and
 10.66.0.2; `inittab` starts the three shell servers. Details in
 [RESEARCH.md](RESEARCH.md).

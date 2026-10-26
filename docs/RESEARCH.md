@@ -277,7 +277,7 @@ Inputs:
   tail if it must cut), then reboots. With these modules a reboot is
   warm, so the log is also in the next boot's `/proc/last_kmsg`.
 - With `/bin/busybox` in the initramfs it execs `busybox init`
-  instead (fds 0-2 are closed, "unable to open an initial console",
+  instead, without waiting for logfs (fds 0-2 are closed, "unable to open an initial console",
   hence `/dev/null` in the cpio); `rc` and `inittab` set up the USB
   shell ([SHELL.md](SHELL.md)).
 
@@ -480,6 +480,11 @@ then cnss defers the driver for cold boot calibration (Android's
   payload's UEFI lines. The only warnings: Samsung's factory sensor
   drivers (`ak09970`, `adsp_factory`) create sysfs `name` attributes
   writable without a store function.
+- Run 4, the USB shell (`build_efi_stub.py --recovery-modules
+  --busybox`): the kernel's builds of the stock recovery list (335,
+  `msm_drm` left out so the panels stay off) load without a failure by
+  4.2 s, `rc` brings up NCM on `a600000.dwc3` and mounts `vendor` and
+  `vendor_dlkm`; the shell answers about 20 s after `reboot`.
 
 ## Evidence
 

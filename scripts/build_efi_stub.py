@@ -4,12 +4,14 @@ import pathlib
 import subprocess
 import tempfile
 
+import build_busybox
 import build_linuxboot as linuxboot
 import build_stage1 as stage1
 
 KERNEL_TREE = stage1.ROOT.parent / "opensource_drops/samsung_kernel"
 EFI_ARGUMENTS = "efi=noruntime,novamap"
 FAT_CAPACITY = 7795 * 4096
+DISPLAY_MODULES = {"msm_drm"}
 
 
 def kernel_modules(tree, out, work):
@@ -32,7 +34,17 @@ def main():
     parser.add_argument("--dtb", type=pathlib.Path, default=linuxboot.LINUX / "abl.dtb",
                         help="device tree captured from /sys/firmware/fdt")
     parser.add_argument("--vendor-ramdisk", type=pathlib.Path, default=linuxboot.LINUX / "vendor_ramdisk.bin",
-                        help="the device's vendor_boot ramdisk: its first stage module list is loaded")
+                        help="the device's vendor_boot ramdisk: the kernel's builds of its modules are loaded")
+    parser.add_argument("--recovery-modules", action="store_true",
+                        help="load modules.load.recovery as recovery does (USB among them), not modules.load")
+    parser.add_argument("--display", action="store_true",
+                        help="also load msm_drm and the modules that need it; booted through the stub the panels "
+                             "are off, without them they stay off")
+    parser.add_argument("--busybox", type=pathlib.Path,
+                        help="static aarch64 busybox: /init then starts busybox init with the USB network shell "
+                             "and mounts vendor and vendor_dlkm")
+    parser.add_argument("--musl-cc", type=pathlib.Path, default=build_busybox.KEXEC / "aarch64-musl-clang",
+                        help="aarch64 musl compiler wrapper for map_super and panels_off")
     parser.add_argument("--output", type=pathlib.Path, default=linuxboot.LINUX / "efi_stub")
     parser.add_argument("--append", action="append", default=[], metavar="ARG", help="extra kernel argument")
     args = parser.parse_args()
@@ -40,17 +52,21 @@ def main():
 
     _, stock = linuxboot.ramdisk_files(args.vendor_ramdisk)
     blocked = linuxboot.blocked_modules(stock)
-    wanted = stock[linuxboot.MODULE_DIR + "modules.load"].decode().split()
+    left_out = blocked if args.display else blocked | DISPLAY_MODULES
+    load_list = "modules.load.recovery" if args.recovery_modules else "modules.load"
+    wanted = stock[linuxboot.MODULE_DIR + load_list].decode().split()
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         files, builtin = kernel_modules(args.kernel_tree, out, work)
         known = {linuxboot.canonical(line.partition(":")[0])
                  for line in files[linuxboot.MODULE_DIR + "modules.dep"].decode().splitlines()}
         missing = [name for name in wanted if linuxboot.canonical(name) not in known | builtin]
-        files[linuxboot.MODULE_DIR + "modules.load"] = "\n".join(
+        files[linuxboot.MODULE_DIR + load_list] = "\n".join(
             name for name in wanted if linuxboot.canonical(name) in known).encode()
-        modules = linuxboot.module_order(files, "modules.load", blocked)
-        initrd = linuxboot.cpio([*linuxboot.initrd_entries(linuxboot.build_init(work), modules),
+        modules = linuxboot.module_order(files, load_list, left_out)
+        display = sorted(set(linuxboot.module_order(files, load_list, blocked)) - set(modules))
+        shell = linuxboot.shell_entries(work, args.busybox, args.musl_cc, blocked) if args.busybox else []
+        initrd = linuxboot.cpio([*linuxboot.initrd_entries(linuxboot.build_init(work), modules), *shell,
                                  ("lib", 0o040755, b"", (0, 0)), ("lib/modules", 0o040755, b"", (0, 0)),
                                  *((linuxboot.MODULE_DIR + name, 0o100644, files[linuxboot.MODULE_DIR + name], (0, 0))
                                    for name in modules)])
@@ -71,8 +87,10 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     for name, data in files.items():
         (args.output / name).write_bytes(data)
-    print(f"{len(modules)} modules, initrd {len(initrd)} -> {len(packed_initrd)}, kernel -> {len(kernel)}, "
-          f"{used} of {FAT_CAPACITY} bytes in {args.output}")
+    print(f"{len(modules)} modules from {load_list}, initrd {len(initrd)} -> {len(packed_initrd)}, "
+          f"kernel -> {len(kernel)}, {used} of {FAT_CAPACITY} bytes in {args.output}")
+    if display:
+        print(f"left out without --display: {' '.join(display)}")
     if missing:
         print(f"not built: {' '.join(missing)}")
 

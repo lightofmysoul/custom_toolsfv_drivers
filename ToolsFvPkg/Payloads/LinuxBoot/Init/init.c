@@ -551,6 +551,7 @@ _start (void)
 {
   unsigned long  device = 0;
   long           matches;
+  long           busybox;
 
   kmsg = open_file ("/dev/kmsg", O_WRONLY, 0);
   report ("started at second", "", seconds ());
@@ -559,10 +560,15 @@ _start (void)
   report ("kernel command line bytes", "", read_file (KERNEL_CMDLINE, command_line, sizeof (command_line)));
   sys (SYS_UMOUNT2, (long)"/proc", 0, 0, 0, 0);
   load_modules ();
-  matches = wait_for_partition (LOG_PARTITION, &device);
-  report (LOG_PARTITION " partitions", "", matches);
-  if (matches == 1) {
-    save_log (device);
+  busybox = open_file (BUSYBOX, O_RDONLY, 0);
+  if (busybox >= 0) {
+    close_file (busybox);
+  } else {
+    matches = wait_for_partition (LOG_PARTITION, &device);
+    report (LOG_PARTITION " partitions", "", matches);
+    if (matches == 1) {
+      save_log (device);
+    }
   }
 
   sys (SYS_SYNC, 0, 0, 0, 0, 0);

@@ -130,8 +130,8 @@ def main():
            ["module options a.ko 1", f"module a.ko {EPERM}", f"module missing.ko {ENOENT}", "module options b-c.ko 2",
             f"module b-c.ko {EPERM}", "modules loaded 0", "modules failed 3", "logfs partitions 1",
             f"logfs mount {EPERM}"], cmdline=len(cmdline))
-    expect("busybox: started as init with PATH", run(init, {**modules, **disks, **logfs, "bin/busybox": stub}, "stub "),
-           [*loaded, "logfs partitions 1", f"logfs mount {EPERM}"], ["stub init PATH=/bin"])
+    expect("busybox: started as init with PATH, no log on logfs",
+           run(init, {**modules, **disks, **logfs, "bin/busybox": stub}, "stub "), loaded, ["stub init PATH=/bin"])
     print("all passed" if not failed else f"{failed} failed")
     raise SystemExit(failed != 0)
 
