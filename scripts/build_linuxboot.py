@@ -90,11 +90,14 @@ def canonical(name):
     return (name[:-3] if name.endswith(".ko") else name).replace("-", "_")
 
 
-def module_order(files, load_list):
+def blocked_modules(files):
+    lines = files.get(MODULE_DIR + "modules.blocklist", b"").decode().splitlines()
+    return {canonical(words[1]) for words in map(str.split, lines) if words[:1] == ["blocklist"] and len(words) > 1} | \
+        set(CRASHING_MODULES)
+
+
+def module_order(files, load_list, blocked):
     paths, deps, softdeps = {}, {}, {}
-    blocked = {canonical(words[1]) for words in map(str.split, files.get(MODULE_DIR + "modules.blocklist", b"").decode()
-                                                    .splitlines()) if words[:1] == ["blocklist"] and len(words) > 1}
-    blocked.update(CRASHING_MODULES)
     for line in files[MODULE_DIR + "modules.dep"].decode().splitlines():
         module, _, rest = line.partition(":")
         if module:
@@ -144,8 +147,9 @@ def vendor_ramdisk(path, load_list):
         if start + size > len(data):
             raise SystemExit(f"{path}: the vendor ramdisk ends past the end of the file")
         data = data[start:start + size]
-    unpacked = subprocess.run(["lz4", "-dc"], input=data, capture_output=True, check=True).stdout
-    return data, module_order(cpio_files(unpacked), load_list)
+    files = cpio_files(subprocess.run(["lz4", "-dc"], input=data, capture_output=True, check=True).stdout)
+    blocked = blocked_modules(files)
+    return data, module_order(files, load_list, blocked), blocked
 
 
 def vbmeta_contents(path):
@@ -197,9 +201,9 @@ def keymint_configuration(vbmeta_path):
             f"-V {vendor_year * 10000 + vendor_month * 100 + vendor_day}\n").encode()
 
 
-def build_unlock_data(work, cc):
-    out = work / "unlock_data"
-    stage1.run(cc, "-O2", "-static", "-Wall", "-Wextra", "-Werror", "-o", out, INIT_DIR / "unlock_data.c")
+def build_tool(work, cc, name):
+    out = work / name
+    stage1.run(cc, "-O2", "-static", "-Wall", "-Wextra", "-Werror", "-o", out, INIT_DIR / f"{name}.c", INIT_DIR / "dm.c")
     stage1.run(LLVM / "llvm-strip", out)
     return out.read_bytes()
 
@@ -318,20 +322,21 @@ def main():
     parser.add_argument("--recovery-modules", action="store_true",
                         help="load modules.load.recovery as recovery does (USB among them), not modules.load")
     parser.add_argument("--busybox", type=pathlib.Path,
-                        help="static aarch64 busybox: /init then starts busybox init with a USB network shell")
+                        help="static aarch64 busybox: /init then starts busybox init with a USB network shell "
+                             "and mounts vendor and vendor_dlkm")
     parser.add_argument("--qsee-module", type=pathlib.Path,
                         help="user_qsee.ko (../dev/qsee_cli): the shell then unlocks and mounts /data read-only")
     parser.add_argument("--ubuntu", nargs="?", const=UBUNTU_IMAGE, metavar="IMAGE",
                         help=f"boot this ext4 image on /data with systemd (default {UBUNTU_IMAGE}); "
                              "/data is then read-write")
     parser.add_argument("--musl-cc", type=pathlib.Path, default=build_busybox.KEXEC / "aarch64-musl-clang",
-                        help="aarch64 musl compiler wrapper for unlock_data")
+                        help="aarch64 musl compiler wrapper for map_super and unlock_data")
     parser.add_argument("--output", type=pathlib.Path, default=LINUX / "LinuxBootPayload.efi")
     parser.add_argument("--append", action="append", default=[], metavar="ARG", help="extra kernel argument")
     args = parser.parse_args()
 
     load_list = "modules.load.recovery" if args.recovery_modules else "modules.load"
-    vendor, modules = vendor_ramdisk(args.vendor_ramdisk, load_list)
+    vendor, modules, blocked = vendor_ramdisk(args.vendor_ramdisk, load_list)
     keymaster = keymaster_root(args.vbmeta, args.vbmeta_digest)
     shell = []
     if args.busybox:
@@ -346,8 +351,11 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         init = build_init(work)
+        if args.busybox:
+            shell += [("bin/map_super", 0o100755, build_tool(work, args.musl_cc, "map_super"), (0, 0)),
+                      ("toolsfv/blocklist", 0o100644, "".join(f"{name}\n" for name in sorted(blocked)).encode(), (0, 0))]
         if args.qsee_module:
-            shell += [("bin/unlock_data", 0o100755, build_unlock_data(work, args.musl_cc), (0, 0)),
+            shell += [("bin/unlock_data", 0o100755, build_tool(work, args.musl_cc, "unlock_data"), (0, 0)),
                       ("toolsfv/user_qsee.ko", 0o100644, stripped_module(work, args.qsee_module), (0, 0)),
                       ("toolsfv/keymint", 0o100644, keymint_configuration(args.vbmeta), (0, 0))]
         if args.ubuntu:

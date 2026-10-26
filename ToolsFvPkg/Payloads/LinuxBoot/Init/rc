@@ -69,12 +69,42 @@ run_logged() {
 	return $status
 }
 
+serve_firmware() {
+	for loading in /sys/class/firmware/*/loading; do
+		[ -e "$loading" ] || continue
+		request=${loading%/loading}
+		name=$(basename "$request" | tr '!' /)
+		echo 1 > "$loading"
+		if cat "/vendor/firmware_mnt/image/$name" > "$request/data" 2>/dev/null ||
+			cat "/vendor/firmware/$name" > "$request/data" 2>/dev/null; then
+			echo 0 > "$loading"
+			log "firmware: $name"
+		else
+			echo -1 > "$loading"
+			log "firmware: no $name"
+		fi
+	done
+}
+
+mount_vendor() {
+	mkdir -p /vendor /vendor_dlkm /dev/mapper
+	misc device-mapper /dev/mapper/control &&
+		run_logged map_super /dev/$(part super) vendor vendor_dlkm &&
+		mount -t ext4 -o ro /dev/mapper/vendor /vendor &&
+		mount -t ext4 -o ro /dev/mapper/vendor_dlkm /vendor_dlkm
+	mkdir -p /vendor/firmware_mnt
+	mount -t vfat -o ro,shortname=lower /dev/$(part apnhlos) /vendor/firmware_mnt
+	ln -s /vendor/firmware /lib/firmware
+	echo 1 > /proc/sys/kernel/firmware_config/ignore_sysfs_fallback
+	serve_firmware
+	log "vendor:$(grep -o ' /vendor[^ ]*' /proc/mounts | tr -d '\n')"
+}
+
 mount_data() {
 	options=$1 mapping=$2
-	mkdir -p /vendor/firmware_mnt /metadata /data /dev/mapper
+	mkdir -p /metadata /data
 	keymint=$(cat /toolsfv/keymint)
-	insmod /toolsfv/user_qsee.ko && misc qsee /dev/qsee && misc device-mapper /dev/mapper/control &&
-		mount -t vfat -o ro,shortname=lower /dev/$(part apnhlos) /vendor/firmware_mnt &&
+	insmod /toolsfv/user_qsee.ko && misc qsee /dev/qsee &&
 		mount -t ext4 -o ro,noload /dev/$(part metadata) /metadata &&
 		run_logged unlock_data $keymint $mapping metadata /metadata/vold/metadata_encryption/key \
 			/dev/$(part userdata) userdata &&
@@ -85,6 +115,19 @@ mount_data() {
 	return $status
 }
 
+kernel_files() {
+	release=$(uname -r)
+	firmware=/newroot/usr/lib/firmware/$release
+	modules=/newroot/usr/lib/modules/$release
+	mkdir -p /newroot/usr/lib/firmware $modules &&
+		{ [ -L $firmware ] || [ -e $firmware ] || ln -s /vendor/firmware $firmware; } &&
+		mount -t tmpfs -o mode=755 modules $modules && mkdir $modules/vendor_dlkm &&
+		ln -s /vendor_dlkm/lib/modules/*.ko $modules/vendor_dlkm/ || return
+	for name in $(cat /toolsfv/blocklist); do
+		rm -f $modules/vendor_dlkm/$name.ko $modules/vendor_dlkm/${name//_/-}.ko
+	done
+}
+
 ubuntu() {
 	image=$(realpath "$(cat /toolsfv/ubuntu)") || return
 	log "ubuntu: e2fsck $image"
@@ -92,15 +135,17 @@ ubuntu() {
 	[ $(($? & ~3)) -eq 0 ] || return
 	loop=$(losetup -f) && losetup "$loop" "$image" && mkdir -p /newroot &&
 		mount -t ext4 -o noatime "$loop" /newroot && [ -x /newroot/usr/lib/systemd/systemd ] &&
-		umount /metadata || return
-	for target in /proc /sys /dev /data /vendor/firmware_mnt; do
+		umount /metadata && kernel_files || return
+	for target in /sys /dev /data /vendor /vendor_dlkm /proc; do
 		mkdir -p /newroot$target && mount --move $target /newroot$target || return
 	done
+	run_logged chroot /newroot /usr/sbin/depmod "$release"
 	log "ubuntu: $loop on /newroot, switching to systemd"
 	touch /tmp/switch_root
 	kill -QUIT 1
 }
 
+mount_vendor
 if [ -e /toolsfv/ubuntu ]; then
 	(mount_data rw,noatime && ubuntu || log "ubuntu: not started, staying in the shell") &
 elif [ -e /toolsfv/user_qsee.ko ]; then

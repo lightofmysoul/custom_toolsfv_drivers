@@ -72,10 +72,16 @@ normal system by itself (so a boot without USB doesn't leave it stuck).
   `grep -l PARTNAME=logfs /sys/class/block/*/uevent` → `sde16`.
 - The 336 modules recovery loads (`lsmod`), without `msm_drm`, which
   crashes here. So no display driver: the panel keeps showing what UEFI
-  drew. No Wi-Fi (no firmware), no Android services.
-- `/data`, read-only, about 5 s into the boot: the startup script
-  loads `user_qsee.ko`, mounts `apnhlos` at `/vendor/firmware_mnt` and
-  `metadata` at `/metadata`, has `unlock_data` decrypt vold's metadata
+  drew. No Android services.
+- `/vendor` and `/vendor_dlkm` (read-only, mapped from `super` by
+  `map_super`) and `apnhlos` at `/vendor/firmware_mnt`, about 5 s into
+  the boot. The startup script then answers the firmware requests that
+  drivers made before that from these two directories, as Android's
+  ueventd would, and turns the sysfs fallback off; later loads find
+  `/vendor/firmware` through `/lib/firmware`.
+- `/data`, read-only, right after: the startup script loads
+  `user_qsee.ko`, mounts `metadata` at `/metadata`, has `unlock_data`
+  decrypt vold's metadata
   key with KeyMint and map `userdata` read-only
   (`/dev/mapper/userdata`), mounts f2fs and adds the system key, so
   `/data/local/tmp` is readable. Its steps are in `dmesg` as
@@ -109,10 +115,21 @@ normal system. If a step fails before the switch, the shell stays
 (`toolsfv rc: ubuntu:` lines in `dmesg`).
 
 Ubuntu gets all of the RAM, the USB network with a default route via
-10.66.0.1, `/data` (at `/data`, not `/.oldroot/data`) and
-`/vendor/firmware_mnt`. Not yet: the display, Wi-Fi, Bluetooth, GPU
-firmware and audio. This boot writes to `/data`: the image and
-f2fs's own metadata.
+10.66.0.1, `/data`, `/vendor` (with `/vendor/firmware_mnt`) and
+`/vendor_dlkm`, nothing else of Android. For the kernel:
+
+- firmware: `firmware_class.path` is `/vendor/firmware_mnt/image` (the
+  kernel command line, as on Android), then the standard
+  `/lib/firmware/$(uname -r)`, a symlink to `/vendor/firmware` that the
+  boot adds to the image;
+- modules: `/lib/modules/$(uname -r)` is a tmpfs with links to the
+  `vendor_dlkm` modules, without Android's blocklist and `msm_drm`,
+  indexed by the image's `depmod`. `modprobe` works and udev loads
+  what matches the hardware (the audio stack, camera, video, EVA).
+
+Not yet: the display, Wi-Fi (the driver loads but waits for cold boot
+calibration), Bluetooth and sound. This boot writes to `/data`: the
+image and f2fs's own metadata.
 
 ## How it works
 

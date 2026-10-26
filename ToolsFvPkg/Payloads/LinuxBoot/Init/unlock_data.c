@@ -9,9 +9,10 @@
 #include <sys/sysmacros.h>
 #include <time.h>
 #include <unistd.h>
-#include <linux/dm-ioctl.h>
 #include <linux/fs.h>
 #include <linux/fscrypt.h>
+
+#include "dm.h"
 
 #define QSEE_DEVICE        "/dev/qsee"
 #define TA_NAME            "skeymast"
@@ -20,7 +21,6 @@
 #define GCM_NONCE          12
 #define GCM_TAG            16
 #define SECDISCARDABLE     "Android secdiscardable SHA512"
-#define DM_CONTROL         "/dev/mapper/control"
 #define DM_OPTIONS         "3 allow_discards sector_size:4096 iv_large_sectors"
 #define MAX_FILE           (64 * 1024)
 #define NUMBER(tag, value)       { (tag), (value), NULL, 0 }
@@ -652,30 +652,17 @@ decrypt_key (const char *dir, unsigned char *key)
   }
 }
 
-static int
-dm_ioctl (int control, unsigned long request, struct dm_ioctl *io)
-{
-  io->version[0] = DM_VERSION_MAJOR;
-  io->version[1] = 0;
-  io->version[2] = 0;
-  return ioctl (control, request, io);
-}
-
 static void
 create_mapping (const char *device, const char *name, const unsigned char *key)
 {
-  union {
-    struct dm_ioctl    io;
-    unsigned char      raw[sizeof (struct dm_ioctl) + sizeof (struct dm_target_spec) + 512];
-  }                  request;
-  struct dm_target_spec  *target;
-  char               *params;
-  char               mapper[256];
-  struct stat        info;
-  uint64_t           bytes;
-  int                control;
-  int                block;
-  int                index;
+  struct dm_target  target = { 0, 0, "default-key", NULL };
+  char              params[256];
+  struct stat       info;
+  uint64_t          bytes;
+  dev_t             mapping;
+  int               block;
+  int               index;
+  int               result;
 
   block = open (device, O_RDONLY | O_CLOEXEC);
   if ((block < 0) || (ioctl (block, BLKGETSIZE64, &bytes) != 0) || (fstat (block, &info) != 0)) {
@@ -683,61 +670,22 @@ create_mapping (const char *device, const char *name, const unsigned char *key)
   }
 
   close (block);
-  mkdir ("/dev/mapper", 0755);
-  control = open (DM_CONTROL, O_RDWR | O_CLOEXEC);
-  if (control < 0) {
-    fail ("open " DM_CONTROL " (mknod it from /proc/misc device-mapper)");
-  }
-
-  memset (&request, 0, sizeof (request));
-  request.io.data_size = sizeof (struct dm_ioctl);
-  snprintf (request.io.name, sizeof (request.io.name), "%s", name);
-  if (dm_ioctl (control, DM_DEV_CREATE, &request.io) != 0) {
-    fprintf (stderr, "unlock_data: DM_DEV_CREATE %s: %s\n", name, strerror (errno));
-    exit (1);
-  }
-
-  memset (&request, 0, sizeof (request));
-  request.io.data_size    = sizeof (request);
-  request.io.data_start   = sizeof (struct dm_ioctl);
-  request.io.target_count = 1;
-  request.io.flags        = read_only ? DM_READONLY_FLAG : 0;
-  snprintf (request.io.name, sizeof (request.io.name), "%s", name);
-  target         = (struct dm_target_spec *)(request.raw + sizeof (struct dm_ioctl));
-  target->length = bytes / 512;
-  snprintf (target->target_type, sizeof (target->target_type), "default-key");
-  params = (char *)(target + 1);
-  index  = sprintf (params, "aes-xts-plain64 ");
+  index = sprintf (params, "aes-xts-plain64 ");
   for (int i = 0; i < KEY_SIZE; i++) {
     index += sprintf (params + index, "%02x", key[i]);
   }
 
   sprintf (params + index, " 0 %u:%u 0 " DM_OPTIONS, major (info.st_rdev), minor (info.st_rdev));
-  target->next = sizeof (struct dm_target_spec) + ((strlen (params) + 8) & ~(size_t)7);
-  index        = dm_ioctl (control, DM_TABLE_LOAD, &request.io);
-  explicit_bzero (&request, sizeof (request));
-  if (index != 0) {
-    fprintf (stderr, "unlock_data: DM_TABLE_LOAD %s: %s\n", name, strerror (errno));
+  target.sectors = bytes / 512;
+  target.params  = params;
+  result         = dm_create (name, &target, 1, read_only, &mapping);
+  explicit_bzero (params, sizeof (params));
+  if (result != 0) {
     exit (1);
   }
 
-  memset (&request, 0, sizeof (request));
-  request.io.data_size = sizeof (struct dm_ioctl);
-  snprintf (request.io.name, sizeof (request.io.name), "%s", name);
-  if (dm_ioctl (control, DM_DEV_SUSPEND, &request.io) != 0) {
-    fprintf (stderr, "unlock_data: resume %s: %s\n", name, strerror (errno));
-    exit (1);
-  }
-
-  snprintf (mapper, sizeof (mapper), "/dev/mapper/%s", name);
-  unlink (mapper);
-  if (mknod (mapper, S_IFBLK | 0600, request.io.dev) != 0) {
-    fail ("mknod the mapping");
-  }
-
-  close (control);
-  printf ("%s %u:%u, %llu sectors\n", mapper, major (request.io.dev), minor (request.io.dev),
-          (unsigned long long)(bytes / 512));
+  printf ("/dev/mapper/%s %u:%u, %llu sectors\n", name, major (mapping), minor (mapping),
+          (unsigned long long)target.sectors);
 }
 
 static void

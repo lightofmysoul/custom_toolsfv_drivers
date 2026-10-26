@@ -133,6 +133,10 @@ All on 2026-10-25, each stage flashed and verified on the headset.
      e2fsck clean at 6.3 s, systemd at 7.4 s, sshd on 10.66.0.2
      about 18 s after `reboot`, no failed units. `reboot` from Ubuntu,
      then Android mounted `/data` and started its Ubuntu as usual.
+   - Run 14 (`819e194e…`): `vendor` and `vendor_dlkm` mapped and
+     mounted at 4.9 s, systemd `running`, `modprobe` from
+     `/lib/modules/$(uname -r)`, no firmware load failures after
+     `/vendor` was mounted.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -338,9 +342,9 @@ systemd as PID 1 straight from `rc`, without Android:
   point: `rc` mounts a tmpfs on `/dev` before `mdev -s`, so it can be
   moved into the image with its nodes and `/dev/pts`.
 - `pivot_root` refuses the initramfs (rootfs has no parent mount).
-  `rc` moves `/proc`, `/sys` (with configfs and the gadget), `/dev`,
-  `/data` and `/vendor/firmware_mnt` into the image and sends SIGQUIT
-  to busybox init. Its restart action, run as PID 1, is
+  `rc` moves `/sys` (with configfs and the gadget), `/dev`, `/data`,
+  `/vendor` (with `/vendor/firmware_mnt`), `/vendor_dlkm` and `/proc`
+  into the image and sends SIGQUIT to busybox init. Its restart action, run as PID 1, is
   `switch_root /newroot /usr/lib/systemd/systemd`. The restart first
   runs the shutdown action, so `rc stop` skips `umount -a -r` when
   `/tmp/switch_root` exists.
@@ -358,9 +362,38 @@ systemd as PID 1 straight from `rc`, without Android:
   too.
 - The image's own services still expect new_world's `/.oldroot`:
   `qca-bt-bridge` reads `/.oldroot/vendor/firmware` and the BT
-  address in `/.oldroot/mnt/vendor/efs`. Missing here: `/vendor`
-  (in `super`), the display (`msm_drm`), Wi-Fi (no WLAN driver,
-  `cnss2` only), GPU firmware, the remote processors (offline).
+  address in `/.oldroot/mnt/vendor/efs`. Not provided: only
+  `/vendor`, `/vendor_dlkm` and `/data`.
+- Still missing: the display (`msm_drm`), Wi-Fi, sound, the remote
+  processors (offline; Android boots ADSP through
+  `/sys/kernel/boot_adsp/boot`).
+
+`super` (`sda29`) is non-A/B: LP metadata 10.0 at 12 KiB, slot 0,
+`odm`, `product`, `system`, `system_ext`, `vendor` and `vendor_dlkm`,
+each one linear extent, all ext4. Android stacks dm-verity on top;
+`Init/map_super.c` maps them read-only without it.
+
+Firmware: Android's ueventd looks in `/etc/firmware`, `/odm/firmware`,
+`/vendor/firmware`, `/firmware/image` and `/vendor/firmware_mnt/image`;
+only the two vendor ones exist. They share `a740v3_zap.*`, and
+`firmware_class.path` makes the `apnhlos` copy win, also on Android.
+Drivers that load firmware at probe (`/init`'s module pass) fail
+before `/vendor` is mounted unless the kernel parks the request in the
+sysfs fallback: the touch key and USB-C PD firmware update checks
+fail, the rest (GPU, Wi-Fi chip, amplifiers, CVP) asks later, when it
+is there.
+
+Modules: `vendor_dlkm` has 262, its `modules.dep` names them
+`/vendor/lib/modules/…` (a symlink in `vendor`). 221 are also in the
+vendor_boot set that `/init` loads; the rest is the audio stack,
+`camera`, `msm_video`, `msm-eva`, `hdmi_dlkm`, `mmrm_test_module`,
+`stub_dlkm` and the Wi-Fi drivers (`qca_cld3_kiwi_v2`,
+`qca_cld3_qca6490`). `msm_drm` is in both. Android's `modules.blocklist`
+is the same in both (64 names; present here: `llcc_perfmon`,
+`mmrm_test_module`). In run 14 udev loaded 14 of them, without errors;
+`msm_video` booted its firmware. `modprobe qca_cld3_kiwi_v2` loads,
+then cnss defers the driver for cold boot calibration (Android's
+`cnss-daemon` and the Wi-Fi HAL writing `ON` to `/dev/wlan`).
 
 ## Evidence
 
