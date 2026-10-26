@@ -72,8 +72,9 @@ normal system by itself (so a boot without USB doesn't leave it stuck).
   `grep -l PARTNAME=logfs /sys/class/block/*/uevent` → `sde16`.
 - The 337 modules recovery loads (`lsmod`), with the options from the
   kernel command line, as on Android. The display driver takes over
-  UEFI's splash (`/dev/dri/card0`, `card1`); nothing draws on the
-  panels after that. No Android services.
+  UEFI's splash (`/dev/dri/card0`, `card1`), then the startup script
+  switches both panels off (`panels_off`): the OLEDs stay black instead
+  of burning in the splash. No Android services.
 - `/vendor` and `/vendor_dlkm` (read-only, mapped from `super` by
   `map_super`) and `apnhlos` at `/vendor/firmware_mnt`, about 5 s into
   the boot. The startup script then answers the firmware requests that
@@ -134,8 +135,9 @@ kernel:
 Wi-Fi comes up as on Android: `rc` gives cnss the MAC from efs, loads
 `qca_cld3_kiwi_v2` and starts the cold boot calibration (about 7 s);
 the image's NetworkManager connects about 25 s after `reboot`. The
-two panels are DRM connectors (DSI-1 on `card0`, DSI-2 on `card1`);
-the desktop doesn't use them. Not yet: Bluetooth and sound. This boot
+two panels are DRM connectors (DSI-1 on `card0`, DSI-2 on `card1`),
+switched off before the handover; the desktop leaves them off. Not
+yet: Bluetooth and sound. This boot
 writes to `/data`: the image and f2fs's own metadata.
 
 ## How it works

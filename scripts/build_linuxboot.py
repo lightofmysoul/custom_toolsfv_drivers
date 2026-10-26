@@ -199,9 +199,10 @@ def keymint_configuration(vbmeta_path):
             f"-V {vendor_year * 10000 + vendor_month * 100 + vendor_day}\n").encode()
 
 
-def build_tool(work, cc, name):
+def build_tool(work, cc, name, *sources):
     out = work / name
-    stage1.run(cc, "-O2", "-static", "-Wall", "-Wextra", "-Werror", "-o", out, INIT_DIR / f"{name}.c", INIT_DIR / "dm.c")
+    stage1.run(cc, "-O2", "-static", "-Wall", "-Wextra", "-Werror", "-o", out, INIT_DIR / f"{name}.c",
+               *(INIT_DIR / source for source in sources))
     stage1.run(LLVM / "llvm-strip", out)
     return out.read_bytes()
 
@@ -350,10 +351,11 @@ def main():
         work = pathlib.Path(tmp)
         init = build_init(work)
         if args.busybox:
-            shell += [("bin/map_super", 0o100755, build_tool(work, args.musl_cc, "map_super"), (0, 0)),
+            shell += [("bin/map_super", 0o100755, build_tool(work, args.musl_cc, "map_super", "dm.c"), (0, 0)),
+                      ("bin/panels_off", 0o100755, build_tool(work, args.musl_cc, "panels_off"), (0, 0)),
                       ("toolsfv/blocklist", 0o100644, "".join(f"{name}\n" for name in sorted(blocked)).encode(), (0, 0))]
         if args.qsee_module:
-            shell += [("bin/unlock_data", 0o100755, build_tool(work, args.musl_cc, "unlock_data"), (0, 0)),
+            shell += [("bin/unlock_data", 0o100755, build_tool(work, args.musl_cc, "unlock_data", "dm.c"), (0, 0)),
                       ("toolsfv/user_qsee.ko", 0o100644, stripped_module(work, args.qsee_module), (0, 0)),
                       ("toolsfv/keymint", 0o100644, keymint_configuration(args.vbmeta), (0, 0))]
         if args.ubuntu:

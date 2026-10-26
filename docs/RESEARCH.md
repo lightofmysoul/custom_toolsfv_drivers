@@ -145,6 +145,8 @@ All on 2026-10-25, each stage flashed and verified on the headset.
    - Run 18 (`60d48799…`): module options from the command line;
      `msm_drm` loads at 4.9 s with the boot panels, 337 modules, none
      failed. `sec_efs` and `persist` mounted.
+   - Run 19 (`39efddf1…`): both panels off at 5.07 s and still off with
+     the desktop running.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -400,9 +402,12 @@ systemd as PID 1 straight from `rc`, without Android:
   `sec_efs` at `/efs` (IPD, amplifiers) and `persist` at
   `/mnt/vendor/persist` (the sensors registry with the IMU factory
   calibration).
-- The image's Plasma session runs KWin's DRM backend on `card0`; it
-  leaves the DSI panels alone (still the splash's planes on
-  `crtc-0`).
+- The panels are high-brightness OLEDs, so nothing static may stay on
+  them. `rc` switches every active CRTC off at 5.1 s (`panels_off`:
+  the first opener is DRM master, legacy `SETCRTC` without fb and
+  mode). `msm_drm`'s last close doesn't: with the splash still up it
+  only flushes and returns. The image's KWin then takes both cards and
+  leaves the panels off; new_world's Ubuntu finds them off too.
 - Still missing: sound, Bluetooth, the remote processors (offline;
   Android boots ADSP through `/sys/kernel/boot_adsp/boot`).
 

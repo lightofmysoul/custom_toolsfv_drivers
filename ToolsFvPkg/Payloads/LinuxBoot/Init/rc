@@ -158,6 +158,7 @@ ubuntu() {
 	kill -QUIT 1
 }
 
+run_logged panels_off /dev/dri/card*
 mount_vendor
 if [ -e /toolsfv/ubuntu ]; then
 	(mount_data rw,noatime && ubuntu || log "ubuntu: not started, staying in the shell") &
