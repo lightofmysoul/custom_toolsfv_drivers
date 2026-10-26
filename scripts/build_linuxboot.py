@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import zlib
 
+import build_busybox
 import build_launcher
 import build_stage1 as stage1
 import tefi
@@ -26,6 +27,9 @@ BUNDLE_VERSION = 4
 AVB_HEADER_SIZE = 256
 AVB_PROPERTY_TAG = 0
 SECURITY_PATCH = "com.android.build.boot.security_patch"
+OS_VERSION = "com.android.build.system.os_version"
+SYSTEM_PATCH = "com.android.build.system.security_patch"
+VENDOR_PATCH = "com.android.build.vendor.security_patch"
 SECTION_NAME = b".bundle"
 SECTION_FLAGS = 0x40000040
 FDT_MAGIC = 0xD00DFEED
@@ -143,30 +147,66 @@ def vendor_ramdisk(path, load_list):
     return data, module_order(cpio_files(unpacked), load_list)
 
 
-def keymaster_root(vbmeta_path, digest_path):
-    vbmeta = vbmeta_path.read_bytes()
+def vbmeta_contents(path):
+    vbmeta = path.read_bytes()
     if vbmeta[:4] != b"AVB0":
-        raise SystemExit(f"{vbmeta_path}: not a vbmeta image")
+        raise SystemExit(f"{path}: not a vbmeta image")
     auth_size, aux_size = struct.unpack_from(">QQ", vbmeta, 12)
     key_offset, key_size = struct.unpack_from(">QQ", vbmeta, 64)
     descriptors_offset, descriptors_size = struct.unpack_from(">QQ", vbmeta, 96)
     aux = vbmeta[AVB_HEADER_SIZE + auth_size:AVB_HEADER_SIZE + auth_size + aux_size]
     key = aux[key_offset:key_offset + key_size]
-    offset, patch = descriptors_offset, 0
+    offset, properties = descriptors_offset, {}
     while offset < descriptors_offset + descriptors_size:
         tag, size = struct.unpack_from(">QQ", aux, offset)
         if tag == AVB_PROPERTY_TAG:
             name_size, value_size = struct.unpack_from(">QQ", aux, offset + 16)
             name = aux[offset + 32:offset + 32 + name_size].decode()
-            value = aux[offset + 33 + name_size:offset + 33 + name_size + value_size].decode()
-            if name == SECURITY_PATCH and len(value) == 10:
-                year, month, day = (int(part) for part in value.split("-"))
-                patch = (16 * year - 32000) | (day << 11) | month
+            properties[name] = aux[offset + 33 + name_size:offset + 33 + name_size + value_size].decode()
         offset += 16 + size
+    if len(key) != key_size or not key:
+        raise SystemExit(f"{path}: no public key")
+    return key, properties
+
+
+def date_parts(properties, name):
+    try:
+        year, month, day = (int(part) for part in properties[name].split("-"))
+    except (KeyError, ValueError):
+        raise SystemExit(f"vbmeta: no YYYY-MM-DD {name}")
+    return year, month, day
+
+
+def keymaster_root(vbmeta_path, digest_path):
+    key, properties = vbmeta_contents(vbmeta_path)
+    year, month, day = date_parts(properties, SECURITY_PATCH)
     vbh = bytes.fromhex(digest_path.read_text().strip())
-    if len(key) != key_size or not key or len(vbh) != 32:
-        raise SystemExit(f"{vbmeta_path} / {digest_path}: no public key or no 32-byte digest")
+    if len(vbh) != 32:
+        raise SystemExit(f"{digest_path}: not a 32-byte digest")
+    patch = (16 * year - 32000) | (day << 11) | month
     return patch, hashlib.sha256(key + b"\0").digest(), hashlib.sha256(key).digest(), vbh
+
+
+def keymint_configuration(vbmeta_path):
+    _, properties = vbmeta_contents(vbmeta_path)
+    version = [int(part) for part in properties.get(OS_VERSION, "0").split(".")[:3]] + [0, 0]
+    year, month, _ = date_parts(properties, SYSTEM_PATCH)
+    vendor_year, vendor_month, vendor_day = date_parts(properties, VENDOR_PATCH)
+    return (f"-v {version[0] * 10000 + version[1] * 100 + version[2]} -p {year * 100 + month} "
+            f"-V {vendor_year * 10000 + vendor_month * 100 + vendor_day}\n").encode()
+
+
+def build_unlock_data(work, cc):
+    out = work / "unlock_data"
+    stage1.run(cc, "-O2", "-static", "-Wall", "-Wextra", "-Werror", "-o", out, INIT_DIR / "unlock_data.c")
+    stage1.run(LLVM / "llvm-strip", out)
+    return out.read_bytes()
+
+
+def stripped_module(work, module):
+    out = work / module.name
+    stage1.run(LLVM / "llvm-strip", "--strip-debug", "-o", out, module)
+    return out.read_bytes()
 
 
 def fdt_properties(dtb):
@@ -278,6 +318,10 @@ def main():
                         help="load modules.load.recovery as recovery does (USB among them), not modules.load")
     parser.add_argument("--busybox", type=pathlib.Path,
                         help="static aarch64 busybox: /init then starts busybox init with a USB network shell")
+    parser.add_argument("--qsee-module", type=pathlib.Path,
+                        help="user_qsee.ko (../dev/qsee_cli): the shell then unlocks and mounts /data read-only")
+    parser.add_argument("--musl-cc", type=pathlib.Path, default=build_busybox.KEXEC / "aarch64-musl-clang",
+                        help="aarch64 musl compiler wrapper for unlock_data")
     parser.add_argument("--output", type=pathlib.Path, default=LINUX / "LinuxBootPayload.efi")
     parser.add_argument("--append", action="append", default=[], metavar="ARG", help="extra kernel argument")
     args = parser.parse_args()
@@ -290,10 +334,16 @@ def main():
         shell = [("bin", 0o040755, b"", (0, 0)), ("bin/busybox", 0o100755, args.busybox.read_bytes(), (0, 0)),
                  ("etc", 0o040755, b"", (0, 0)), ("etc/inittab", 0o100644, (INIT_DIR / "inittab").read_bytes(), (0, 0)),
                  ("toolsfv/rc", 0o100644, (INIT_DIR / "rc").read_bytes(), (0, 0))]
+    if args.qsee_module and not args.busybox:
+        raise SystemExit("--qsee-module needs --busybox")
     build_launcher.build_edk2()
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         init = build_init(work)
+        if args.qsee_module:
+            shell += [("bin/unlock_data", 0o100755, build_unlock_data(work, args.musl_cc), (0, 0)),
+                      ("toolsfv/user_qsee.ko", 0o100644, stripped_module(work, args.qsee_module), (0, 0)),
+                      ("toolsfv/keymint", 0o100644, keymint_configuration(args.vbmeta), (0, 0))]
         initrd = cpio([("dev", 0o040755, b"", (0, 0)), ("dev/console", 0o020600, b"", (5, 1)),
                        ("dev/kmsg", 0o020644, b"", (1, 11)), ("dev/null", 0o020666, b"", (1, 3)),
                        ("mnt", 0o040755, b"", (0, 0)),

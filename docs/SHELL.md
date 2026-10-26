@@ -22,20 +22,25 @@ logfs (the application and `linuxboot.log`).
   sudo grep -o 'androidboot.vbmeta.digest = "[0-9a-f]*"' /proc/bootconfig | cut -d'"' -f2 > vbmeta.digest
   ```
 
-- An aarch64 musl toolchain for busybox. `build_busybox.py` defaults to
-  the busybox checkout and `aarch64-musl-clang` wrapper of
+- An aarch64 musl toolchain for busybox and `unlock_data`.
+  `build_busybox.py` and `build_linuxboot.py` default to the busybox
+  checkout and `aarch64-musl-clang` wrapper of
   `/mnt/more_data/sm-i610/kernel_kexec_project/busybox_and_stuff`
-  (`--source`, `--cc` to change).
+  (`--source`, `--cc`, `--musl-cc` to change).
+- For `/data`: `../dev/qsee_cli/user_qsee_patched.ko`, built by its
+  `build.sh` (the `user_smc` kernel tree setup).
 
 ## Build and launch
 
 ```
 scripts/build_busybox.py
 scripts/build_linuxboot.py --recovery-modules --busybox build/busybox/busybox \
-    --vendor-ramdisk build/linux/vendor_boot.img
+    --vendor-ramdisk build/linux/vendor_boot.img \
+    --qsee-module ../dev/qsee_cli/user_qsee_patched.ko
 ```
 
-Copy `build/linux/LinuxBootPayload.efi` (about 340 KB; logfs has about
+Leave out `--qsee-module` for a boot that doesn't touch `/data`. Copy
+`build/linux/LinuxBootPayload.efi` (about 350 KB; logfs has about
 700 KB free) to the headset and, next to `tefi.py`:
 
 ```
@@ -66,8 +71,14 @@ normal system by itself (so a boot without USB doesn't leave it stuck).
   `grep -l PARTNAME=logfs /sys/class/block/*/uevent` → `sde16`.
 - The 336 modules recovery loads (`lsmod`), without `msm_drm`, which
   crashes here. So no display driver: the panel keeps showing what UEFI
-  drew. No Wi-Fi (no firmware), no Android services, and `/data` is
-  encrypted.
+  drew. No Wi-Fi (no firmware), no Android services.
+- `/data`, read-only, about 5 s into the boot: the startup script
+  loads `user_qsee.ko`, mounts `apnhlos` at `/vendor/firmware_mnt` and
+  `metadata` at `/metadata`, has `unlock_data` decrypt vold's metadata
+  key with KeyMint and map `userdata` read-only
+  (`/dev/mapper/userdata`), mounts f2fs and adds the system key, so
+  `/data/local/tmp` is readable. Its steps are in `dmesg` as
+  `toolsfv rc:` lines.
 - `dmesg` has the whole boot; `/init` also saved it to
   `logfs:\linuxboot.log` (`mount -t vfat /dev/sde16 /mnt`).
 - Writes to partitions are real, the same care as anywhere else.

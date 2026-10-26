@@ -122,6 +122,13 @@ All on 2026-10-25, each stage flashed and verified on the headset.
      trust as after ABL and
      decrypts vold's metadata key; the key decrypts `userdata` block 0
      to an f2fs superblock.
+   - Run 11 (`dc7b3a2a…`, `user_qsee.ko` and `unlock_data` in the
+     initramfs): no `/data`. `mdev -s` had already made
+     `/dev/mapper/control` (device-mapper's node name), so the
+     startup script's `mknod` failed and ended the chain; by hand the
+     rest worked.
+   - Run 12 (`13617b61…`): `/data` mapped, mounted read-only and the
+     system key added 5.1 s into the boot, `/data/local/tmp` readable.
 
 The null and marker drivers were removed after stage 3 (git history).
 
