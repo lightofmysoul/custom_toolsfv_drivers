@@ -103,6 +103,18 @@ All on 2026-10-25, each stage flashed and verified on the headset.
      in `/proc/last_kmsg`) and a normal boot. The timeline of an ABL
      boot; no new errors, and none of ABL's `x1-x3 nonzero` and
      `Kernel image misaligned` warnings.
+   - Run 8 (`8f09f32b…`, `--recovery-modules --busybox`): all 337
+     modules of `modules.load.recovery` and `linuxboot.log`, then at
+     4.94 s a `BUG` in `msm_drm`: `list_add double add` in
+     `ss_panel_init`, reached from the firmware request callback
+     (`dsi_display_firmware_display` → `dsi_display_bind` →
+     `dsi_panel_drv_init`) while another worker set up the continuous
+     splash. Panic, gh-watchdog bite, warm reset, normal boot.
+   - Run 9 (`4097b7c6…`, without `msm_drm`): 336 modules in 4.4 s,
+     busybox init, the NCM gadget bound, and the shell answered on
+     10.66.0.2 26 s after `reboot` (uptime 16 s). The same kernel
+     warnings as a normal boot (10 `device_create_file`, cnss2
+     `enable_irq`, `kdp_put_cred_rcu`).
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -208,6 +220,15 @@ Inputs:
   kernel log to `linuxboot.log`, at most free space - 128 KiB (the
   tail if it must cut), then reboots. With these modules a reboot is
   warm, so the log is also in the next boot's `/proc/last_kmsg`.
+- With `/bin/busybox` in the initramfs it execs `busybox init`
+  instead (fds 0-2 are closed, "unable to open an initial console",
+  hence `/dev/null` in the cpio); `rc` and `inittab` set up the USB
+  shell ([SHELL.md](SHELL.md)).
+
+`--recovery-modules` loads `modules.load.recovery` like recovery does,
+which adds USB (`dwc3-msm`, the PHYs, the Type-C/PD stack) and much
+more. The blocklist (`llcc_perfmon`) and `msm_drm` (run 8) are left
+out.
 
 ## Evidence
 

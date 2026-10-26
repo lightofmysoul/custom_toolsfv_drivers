@@ -1,0 +1,88 @@
+# Linux shell over USB
+
+One boot of the stock kernel with the vendor modules and busybox, no ABL,
+Android or Ubuntu: a root shell over the USB cable about 30 s after
+`reboot`, handy for looking around the hardware. `reboot` in the shell
+goes back to the normal system. Nothing outside RAM is written except
+logfs (the application and `linuxboot.log`).
+
+## Needs
+
+- The launcher in `toolsfv` (see the [README](../README.md)).
+- This machine: a NetworkManager profile for the headset's USB network,
+  10.66.0.1/24 (the headset takes 10.66.0.2, the same link and MACs as
+  the Ubuntu setup), and `socat` or OpenBSD `nc`.
+- Two files from this headset's normal system in `build/linux/` (not
+  in git, the device tree holds identifiers):
+
+  ```
+  sudo cat /sys/firmware/fdt > abl.dtb
+  sudo dd if=/dev/disk/by-partlabel/vendor_boot of=vendor_boot.img
+  ```
+
+- An aarch64 musl toolchain for busybox. `build_busybox.py` defaults to
+  the busybox checkout and `aarch64-musl-clang` wrapper of
+  `/mnt/more_data/sm-i610/kernel_kexec_project/busybox_and_stuff`
+  (`--source`, `--cc` to change).
+
+## Build and launch
+
+```
+scripts/build_busybox.py
+scripts/build_linuxboot.py --recovery-modules --busybox build/busybox/busybox \
+    --vendor-ramdisk build/linux/vendor_boot.img
+```
+
+Copy `build/linux/LinuxBootPayload.efi` (about 340 KB; logfs has about
+700 KB free) to the headset and, next to `tefi.py`:
+
+```
+sudo ./tefi.py --install LinuxBootPayload.efi
+sudo reboot
+```
+
+It runs once, on the next boot. If `vendor_boot` changed since the
+build, it boots normally instead.
+
+## Connect
+
+```
+socat -,raw,echo=0 tcp:10.66.0.2:2324      # interactive, with a terminal
+nc -N 10.66.0.2 2323 <<< 'dmesg | tail'    # one command, no terminal
+telnet 10.66.0.2                           # port 23
+```
+
+Run `touch /tmp/stay` within 5 minutes, or the headset reboots into the
+normal system by itself (so a boot without USB doesn't leave it stuck).
+
+## Inside
+
+- A busybox root shell (`busybox --list`, 110 applets). PID 1 is
+  busybox init, the root filesystem is the initramfs in RAM.
+- `/sys`, `/proc`, `/tmp` and `/dev` from `mdev -s` (no udev, no
+  `/dev/disk/by-*`). UFS is `/dev/sda`…`sdf`; to find a partition:
+  `grep -l PARTNAME=logfs /sys/class/block/*/uevent` → `sde16`.
+- The 336 modules recovery loads (`lsmod`), without `msm_drm`, which
+  crashes here. So no display driver: the panel keeps showing what UEFI
+  drew. No Wi-Fi (no firmware), no Android services, and `/data` is
+  encrypted.
+- `dmesg` has the whole boot; `/init` also saved it to
+  `logfs:\linuxboot.log` (`mount -t vfat /dev/sde16 /mnt`).
+- Writes to partitions are real, the same care as anywhere else.
+
+## Leave
+
+`reboot`: a warm reset into the normal system, and this session's
+kernel log ends up in its `/proc/last_kmsg`. If 10.66.0.2 never answers,
+the headset reboots after 5 minutes; then look at `linuxboot.log` and
+`/proc/last_kmsg` there. A hang needs a forced power-off.
+
+## How it works
+
+The LinuxBoot application loads the kernel from `boot` and does ABL's
+pre-boot steps, then starts it with our initramfs: `/init`, busybox,
+`/toolsfv/rc`, `/etc/inittab` and the `vendor_boot` ramdisk. `/init`
+loads the modules, writes `linuxboot.log` and starts busybox init.
+`rc` mounts, runs `mdev -s`, sets up an NCM gadget (04e8:6860) and
+10.66.0.2; `inittab` starts the three shell servers. Details in
+[RESEARCH.md](RESEARCH.md).

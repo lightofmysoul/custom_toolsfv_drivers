@@ -14,12 +14,14 @@
 #define SYS_SYSLOG         116
 #define SYS_SCHED_YIELD    124
 #define SYS_REBOOT         142
+#define SYS_EXECVE         221
 #define SYS_FINIT_MODULE   273
 #elif defined (__x86_64__)
 #define SYS_READ           0
 #define SYS_WRITE          1
 #define SYS_CLOSE          3
 #define SYS_SCHED_YIELD    24
+#define SYS_EXECVE         59
 #define SYS_FSYNC          74
 #define SYS_FSTATFS        138
 #define SYS_SYSLOG         103
@@ -55,6 +57,7 @@
 #define MODULE_LIST        "/toolsfv/modules"
 #define MODULE_DIR         "/lib/modules/"
 #define BLOCK_CLASS        "/sys/class/block/"
+#define BUSYBOX            "/bin/busybox"
 
 #ifndef LOGFS_WAIT_SECONDS
 #define LOGFS_WAIT_SECONDS  30
@@ -88,9 +91,11 @@ struct dirent64 {
   char              d_name[];
 };
 
-static long  kmsg = -1;
-static char  module_list[16384];
-static char  log_text[4 << 20];
+static char *const  init_argv[] = { "init", 0 };
+static char *const  init_envp[] = { "PATH=/bin", 0 };
+static long         kmsg = -1;
+static char         module_list[16384];
+static char         log_text[4 << 20];
 
 static long
 sys (long number, long a, long b, long c, long d, long e)
@@ -487,6 +492,7 @@ _start (void)
   }
 
   sys (SYS_SYNC, 0, 0, 0, 0, 0);
+  report ("busybox init", "", sys (SYS_EXECVE, (long)BUSYBOX, (long)init_argv, (long)init_envp, 0, 0));
   report ("rebooting at second", "", seconds ());
   sys (SYS_REBOOT, REBOOT_MAGIC1, REBOOT_MAGIC2, REBOOT_RESTART, 0, 0);
   for ( ; ; ) {

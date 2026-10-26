@@ -10,15 +10,57 @@ import build_linuxboot
 
 DONE = "rebooting at second"
 EPERM, ENOENT = -1, -2
+STUB = r"""
+static long
+sys3 (long number, long a, long b, long c)
+{
+  long  result;
+
+  __asm__ volatile ("syscall" : "=a" (result) : "a" (number), "D" (a), "S" (b), "d" (c) : "rcx", "r11", "memory");
+  return result;
+}
+
+void
+stub_main (long *stack)
+{
+  char        **argv = (char **)(stack + 1);
+  char        **envp = argv + stack[0] + 1;
+  const char  *parts[] = { "stub ", argv[0], " ", envp[0] != 0 ? envp[0] : "-", "\n" };
+  long        fd = sys3 (257, -100, (long)"/dev/kmsg", 02001);
+  int         index;
+
+  for (index = 0; index < 5; index++) {
+    unsigned long  size = 0;
+
+    while (parts[index][size] != 0) {
+      size++;
+    }
+
+    sys3 (1, fd, (long)parts[index], size);
+  }
+
+  sys3 (231, 0, 0, 0);
+}
+
+__attribute__ ((naked)) void
+_start (void)
+{
+  __asm__ ("mov %rsp, %rdi\n and $-16, %rsp\n call stub_main\n");
+}
+"""
+
+
+def compile_x86(source, out, *extra):
+    subprocess.run([build_linuxboot.LLVM / "clang", "--target=x86_64-linux-gnu", "-O2", "-static", "-nostdlib",
+                    "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-mstackrealign", "-fuse-ld=lld",
+                    "-Wl,-e,_start", *extra, "-o", out, source], check=True)
+    return out.read_bytes()
 
 
 def build(work):
-    out = work / "init"
-    subprocess.run([build_linuxboot.LLVM / "clang", "--target=x86_64-linux-gnu", "-O2", "-static",
-                    "-nostdlib", "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-mstackrealign",
-                    "-fuse-ld=lld", "-Wl,-e,_start", "-DLOGFS_WAIT_SECONDS=1", "-o", out,
-                    build_linuxboot.INIT_SOURCE], check=True)
-    return out.read_bytes()
+    (work / "stub.c").write_text(STUB)
+    return (compile_x86(build_linuxboot.INIT_SOURCE, work / "init", "-DLOGFS_WAIT_SECONDS=1"),
+            compile_x86(work / "stub.c", work / "stub"))
 
 
 def uevent(name, major, minor, partname=None):
@@ -26,17 +68,19 @@ def uevent(name, major, minor, partname=None):
     return (text + (f"PARTN={minor}\nPARTNAME={partname}\n" if partname else "")).encode()
 
 
-def run(init, files, timeout=10):
+def run(init, files, done=DONE, timeout=10):
     root = pathlib.Path(tempfile.mkdtemp(prefix="init_test."))
     try:
         for path, data in {**files, "init": init, "dev/kmsg": b"", "mnt/.keep": b"", "sys/.keep": b""}.items():
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             (root / path).write_bytes(data)
-        (root / "init").chmod(0o755)
+        for path in ("init", "bin/busybox"):
+            if (root / path).exists():
+                (root / path).chmod(0o755)
         kmsg = root / "dev/kmsg"
         process = subprocess.Popen(["unshare", "--user", "--map-root-user", "--mount", "chroot", root, "/init"])
         deadline = time.monotonic() + timeout
-        while DONE not in kmsg.read_text() and process.poll() is None and time.monotonic() < deadline:
+        while done not in kmsg.read_text() and process.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
         process.kill()
         process.wait()
@@ -49,14 +93,14 @@ def run(init, files, timeout=10):
 def main():
     work = pathlib.Path(tempfile.mkdtemp(prefix="init_build."))
     try:
-        init = build(work)
+        init, stub = build(work)
     finally:
         shutil.rmtree(work)
     failed = 0
 
-    def expect(name, lines, wanted):
+    def expect(name, lines, wanted, end=(f"busybox init {ENOENT}", "rebooting at second N")):
         nonlocal failed
-        ok = lines == ["started at second N", f"sysfs mount {EPERM}", *wanted, "rebooting at second N"]
+        ok = lines == ["started at second N", f"sysfs mount {EPERM}", *wanted, *end]
         failed += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {name}{'' if ok else ': ' + repr(lines)}")
 
@@ -78,6 +122,8 @@ def main():
     expect("no module list", run(init, {**disks, **logfs}),
            [f"module list {ENOENT}", "logfs partitions 1", f"logfs mount {EPERM}"])
     expect("no sysfs", run(init, modules), [*loaded, f"logfs partitions {ENOENT}"])
+    expect("busybox: started as init with PATH", run(init, {**modules, **disks, **logfs, "bin/busybox": stub}, "stub "),
+           [*loaded, "logfs partitions 1", f"logfs mount {EPERM}"], ["stub init PATH=/bin"])
     print("all passed" if not failed else f"{failed} failed")
     raise SystemExit(failed != 0)
 

@@ -1,0 +1,45 @@
+/bin/busybox --install -s /bin
+export PATH=/bin
+
+log() {
+	echo "<2>toolsfv rc: $*" > /dev/kmsg
+}
+
+mkdir -p /proc /tmp /dev/pts
+mount -t proc proc /proc
+mount -t tmpfs tmpfs /tmp
+mount -t devpts devpts /dev/pts
+mount -t configfs configfs /sys/kernel/config
+mdev -s
+hostname toolsfv
+
+gadget=/sys/kernel/config/usb_gadget/toolsfv
+config=$gadget/configs/c.1
+ncm=$gadget/functions/ncm.usb0
+mkdir $gadget $gadget/strings/0x409 $config $config/strings/0x409 $ncm
+echo 0x04e8 > $gadget/idVendor
+echo 0x6860 > $gadget/idProduct
+echo SAMSUNG > $gadget/strings/0x409/manufacturer
+echo toolsfv > $gadget/strings/0x409/product
+echo toolsfv > $gadget/strings/0x409/serialnumber
+echo NCM > $config/strings/0x409/configuration
+echo 02:66:10:00:00:02 > $ncm/dev_addr
+echo 02:66:10:00:00:01 > $ncm/host_addr
+ln -s $ncm $config/
+
+for second in $(seq 60); do
+	udc=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+	[ -n "$udc" ] && break
+	sleep 1
+done
+echo "$udc" > $gadget/UDC
+ifname=$(cat $ncm/ifname)
+ifconfig "$ifname" 10.66.0.2 netmask 255.255.255.0 up
+log "UDC '$udc', $ifname: $(ifconfig "$ifname" | tr -s ' \n' ' ')"
+
+(
+	sleep 300
+	[ -e /tmp/stay ] && exit
+	log "no /tmp/stay after 300 s, rebooting"
+	reboot
+) &

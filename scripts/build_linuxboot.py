@@ -15,7 +15,8 @@ import tefi
 ROOT = stage1.ROOT
 LINUX = ROOT / "build/linux"
 PAYLOAD_EFI = build_launcher.EDK2_OUT / "LinuxBootPayload.efi"
-INIT_SOURCE = ROOT / "ToolsFvPkg/Payloads/LinuxBoot/Init/init.c"
+INIT_DIR = ROOT / "ToolsFvPkg/Payloads/LinuxBoot/Init"
+INIT_SOURCE = INIT_DIR / "init.c"
 LLVM = pathlib.Path(os.environ.get("CLANGDWARF_BIN", "/usr/lib/llvm/23/bin/"))
 
 BUNDLE_HEADER = struct.Struct("<4s10I")
@@ -30,6 +31,7 @@ UH_GUEST_REGION = "/reserved-memory/uh_guest_region"
 LOG_BUF_LEN = "log_buf_len=4M"
 MODULE_DIR = "lib/modules/"
 MODULE_LIST = "toolsfv/modules"
+CRASHING_MODULES = ("msm_drm",)
 
 
 def align(value, alignment):
@@ -79,8 +81,11 @@ def canonical(name):
     return (name[:-3] if name.endswith(".ko") else name).replace("-", "_")
 
 
-def module_order(files):
+def module_order(files, load_list):
     paths, deps, softdeps = {}, {}, {}
+    blocked = {canonical(words[1]) for words in map(str.split, files.get(MODULE_DIR + "modules.blocklist", b"").decode()
+                                                    .splitlines()) if words[:1] == ["blocklist"] and len(words) > 1}
+    blocked.update(CRASHING_MODULES)
     for line in files[MODULE_DIR + "modules.dep"].decode().splitlines():
         module, _, rest = line.partition(":")
         if module:
@@ -97,21 +102,24 @@ def module_order(files):
     order = []
 
     def load(name, strict):
+        if name in blocked:
+            return False
         if name not in paths:
             if strict:
                 raise SystemExit(f"vendor ramdisk: {name} is not in modules.dep")
-            return
+            return False
         if paths[name] in order:
-            return
-        for dep in reversed(deps[name]):
-            load(dep, True)
+            return True
+        if not all([load(dep, True) for dep in reversed(deps[name])]):
+            return False
         for dep in softdeps.get((name, "pre:"), []):
             load(dep, False)
         order.append(paths[name])
         for dep in softdeps.get((name, "post:"), []):
             load(dep, False)
+        return True
 
-    for name in files[MODULE_DIR + "modules.load"].decode().split():
+    for name in files[MODULE_DIR + load_list].decode().split():
         load(canonical(name), True)
     missing = [name for name in order if MODULE_DIR + name not in files]
     if missing:
@@ -119,10 +127,16 @@ def module_order(files):
     return order
 
 
-def vendor_ramdisk(path):
+def vendor_ramdisk(path, load_list):
     data = path.read_bytes()
+    if data[:8] == b"VNDRBOOT":
+        page_size, size = struct.unpack_from("<I", data, 12)[0], struct.unpack_from("<I", data, 24)[0]
+        start = align(struct.unpack_from("<I", data, 2096)[0], page_size)
+        if start + size > len(data):
+            raise SystemExit(f"{path}: the vendor ramdisk ends past the end of the file")
+        data = data[start:start + size]
     unpacked = subprocess.run(["lz4", "-dc"], input=data, capture_output=True, check=True).stdout
-    return data, module_order(cpio_files(unpacked))
+    return data, module_order(cpio_files(unpacked), load_list)
 
 
 def fdt_properties(dtb):
@@ -225,21 +239,32 @@ def main():
     parser.add_argument("--dtb", type=pathlib.Path, default=LINUX / "abl.dtb",
                         help="device tree captured from /sys/firmware/fdt")
     parser.add_argument("--vendor-ramdisk", type=pathlib.Path, default=LINUX / "vendor_ramdisk.bin",
-                        help="the vendor_boot ramdisk the device has, the payload refuses any other")
+                        help="the device's vendor_boot partition or just its ramdisk; the payload refuses any other")
+    parser.add_argument("--recovery-modules", action="store_true",
+                        help="load modules.load.recovery as recovery does (USB among them), not modules.load")
+    parser.add_argument("--busybox", type=pathlib.Path,
+                        help="static aarch64 busybox: /init then starts busybox init with a USB network shell")
     parser.add_argument("--output", type=pathlib.Path, default=LINUX / "LinuxBootPayload.efi")
     parser.add_argument("--append", action="append", default=[], metavar="ARG", help="extra kernel argument")
     args = parser.parse_args()
 
-    vendor, modules = vendor_ramdisk(args.vendor_ramdisk)
+    load_list = "modules.load.recovery" if args.recovery_modules else "modules.load"
+    vendor, modules = vendor_ramdisk(args.vendor_ramdisk, load_list)
+    shell = []
+    if args.busybox:
+        shell = [("bin", 0o040755, b"", (0, 0)), ("bin/busybox", 0o100755, args.busybox.read_bytes(), (0, 0)),
+                 ("etc", 0o040755, b"", (0, 0)), ("etc/inittab", 0o100644, (INIT_DIR / "inittab").read_bytes(), (0, 0)),
+                 ("toolsfv/rc", 0o100644, (INIT_DIR / "rc").read_bytes(), (0, 0))]
     build_launcher.build_edk2()
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         init = build_init(work)
         initrd = cpio([("dev", 0o040755, b"", (0, 0)), ("dev/console", 0o020600, b"", (5, 1)),
-                       ("dev/kmsg", 0o020644, b"", (1, 11)), ("mnt", 0o040755, b"", (0, 0)),
+                       ("dev/kmsg", 0o020644, b"", (1, 11)), ("dev/null", 0o020666, b"", (1, 3)),
+                       ("mnt", 0o040755, b"", (0, 0)),
                        ("sys", 0o040755, b"", (0, 0)), ("toolsfv", 0o040755, b"", (0, 0)),
                        (MODULE_LIST, 0o100644, "".join(f"{name}\n" for name in modules).encode(), (0, 0)),
-                       ("init", 0o100755, init, (0, 0))])
+                       ("init", 0o100755, init, (0, 0)), *shell])
         dtb, offsets = prepare_dtb(args.dtb, work, args.append)
         bundle = make_bundle(dtb, initrd, offsets, vendor)
         packed = compress(work, bundle)
@@ -247,7 +272,7 @@ def main():
     kind = tefi.check_payload(image)
     args.output.write_bytes(image)
     print(f"init {len(init)}, initrd {len(initrd)}, dtb {len(dtb)}, bundle {len(bundle)} -> {len(packed)} bytes, "
-          f"{len(modules)} modules, vendor ramdisk {len(vendor)} bytes crc32 {zlib.crc32(vendor):#010x}")
+          f"{len(modules)} modules from {load_list}, vendor ramdisk {len(vendor)} bytes crc32 {zlib.crc32(vendor):#010x}")
     print(tefi.describe_file(str(args.output), image) + f", {kind}")
 
 

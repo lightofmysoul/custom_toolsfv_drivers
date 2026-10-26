@@ -87,13 +87,14 @@ nothing. If a write fails, `tefi.py` says `WAS WRITTEN` and prints the
 `ToolsFvPkg/Payloads/LinuxBoot` starts the kernel from `boot` with a
 captured device tree, its own `/init` and the `vendor_boot` ramdisk.
 `/init` loads the first-stage modules, writes the kernel log to
-`logfs:\linuxboot.log` and reboots. The build needs two files from
-this headset in `build/linux/` (not in git): `abl.dtb`
-(`/sys/firmware/fdt`) and `vendor_ramdisk.bin` (the
-`vendor_ramdisk_size` bytes after the first 4 KiB of `vendor_boot`).
+`logfs:\linuxboot.log` and reboots; with busybox it gives a shell over
+USB instead, see [docs/SHELL.md](docs/SHELL.md). The build needs two
+files from this headset in `build/linux/` (not in git): `abl.dtb`
+(`/sys/firmware/fdt`) and the `vendor_boot` partition or just its
+ramdisk.
 
 ```
-scripts/build_linuxboot.py
+scripts/build_linuxboot.py --vendor-ramdisk build/linux/vendor_boot.img
 sudo ./tefi.py --install LinuxBootPayload.efi
 sudo reboot
 ```
