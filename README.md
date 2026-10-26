@@ -88,7 +88,8 @@ nothing. If a write fails, `tefi.py` says `WAS WRITTEN` and prints the
 captured device tree, its own `/init` and the `vendor_boot` ramdisk.
 `/init` loads the first-stage modules, writes the kernel log to
 `logfs:\linuxboot.log` and reboots; with busybox it gives a shell over
-USB instead, see [docs/SHELL.md](docs/SHELL.md). The build needs four
+USB instead, or boots Ubuntu from `/data`, see
+[docs/SHELL.md](docs/SHELL.md). The build needs four
 files from this headset in `build/linux/` (not in git): `abl.dtb`
 (`/sys/firmware/fdt`), the `vendor_boot` partition (or just its
 ramdisk), the `vbmeta` partition as `vbmeta.img` and

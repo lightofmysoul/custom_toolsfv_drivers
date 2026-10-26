@@ -129,6 +129,10 @@ All on 2026-10-25, each stage flashed and verified on the headset.
      rest worked.
    - Run 12 (`13617b61…`): `/data` mapped, mounted read-only and the
      system key added 5.1 s into the boot, `/data/local/tmp` readable.
+   - Run 13 (`ed6f272a…`, `--ubuntu`): `/data` read-write at 5.2 s,
+     e2fsck clean at 6.3 s, systemd at 7.4 s, sshd on 10.66.0.2
+     about 18 s after `reboot`, no failed units. `reboot` from Ubuntu,
+     then Android mounted `/data` and started its Ubuntu as usual.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -324,6 +328,39 @@ NAME` creates `/dev/mapper/NAME` (`-r` read-only), `fbe KEYDIR
 MOUNTPOINT` adds the key with `FS_IOC_ADD_ENCRYPTION_KEY` and prints
 its identifier. Run 10's boot: identifier equal to vold's `ref`,
 `/data/local/tmp` readable, the Ubuntu images' ext4 magic intact.
+
+## Ubuntu from our boot
+
+The new_world image (`../dev/galaxy_xr_new_world`) boots with
+systemd as PID 1 straight from `rc`, without Android:
+
+- No devtmpfs in this kernel, and systemd needs `/dev` to be a mount
+  point: `rc` mounts a tmpfs on `/dev` before `mdev -s`, so it can be
+  moved into the image with its nodes and `/dev/pts`.
+- `pivot_root` refuses the initramfs (rootfs has no parent mount).
+  `rc` moves `/proc`, `/sys` (with configfs and the gadget), `/dev`,
+  `/data` and `/vendor/firmware_mnt` into the image and sends SIGQUIT
+  to busybox init. Its restart action, run as PID 1, is
+  `switch_root /newroot /usr/lib/systemd/systemd`. The restart first
+  runs the shutdown action, so `rc stop` skips `umount -a -r` when
+  `/tmp/switch_root` exists.
+- Kernel threads share PID 1's root (`CLONE_FS`), so after the switch
+  firmware loads resolve in the image: `firmware_class.path` is
+  `/vendor/firmware_mnt/image`, which is why `apnhlos` moves along.
+- `/dev/watchdog` is the built-in softdog; the image's systemd pets
+  it (`RuntimeWatchdogSec=10s`).
+- f2fs mounts read-write with `noatime,inlinecrypt` and the defaults
+  otherwise (not Android's `fsync_mode=nobarrier`, `reserve_root`).
+- On shutdown systemd can't remount `/data` read-only (the loop
+  device's file is open; its `/run/shutdown/mounts` bind is already
+  gone, ENOENT) and only syncs. Android mounts it fine afterwards.
+  Android logs `F2FS-fs: Node block address is NULL` on normal boots
+  too.
+- The image's own services still expect new_world's `/.oldroot`:
+  `qca-bt-bridge` reads `/.oldroot/vendor/firmware` and the BT
+  address in `/.oldroot/mnt/vendor/efs`. Missing here: `/vendor`
+  (in `super`), the display (`msm_drm`), Wi-Fi (no WLAN driver,
+  `cnss2` only), GPU firmware, the remote processors (offline).
 
 ## Evidence
 

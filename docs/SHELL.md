@@ -4,7 +4,8 @@ One boot of the stock kernel with the vendor modules and busybox, no ABL,
 Android or Ubuntu: a root shell over the USB cable about 30 s after
 `reboot`, handy for looking around the hardware. `reboot` in the shell
 goes back to the normal system. Nothing outside RAM is written except
-logfs (the application and `linuxboot.log`).
+logfs (the application and `linuxboot.log`). The same boot can also
+start [Ubuntu](#ubuntu) from `/data`.
 
 ## Needs
 
@@ -89,6 +90,29 @@ normal system by itself (so a boot without USB doesn't leave it stuck).
 kernel log ends up in its `/proc/last_kmsg`. If 10.66.0.2 never answers,
 the headset reboots after 5 minutes; then look at `linuxboot.log` and
 `/proc/last_kmsg` there. A hang needs a forced power-off.
+
+## Ubuntu
+
+`--ubuntu` boots the [new_world](../../dev/galaxy_xr_new_world)
+Ubuntu image instead of staying in the shell:
+
+```
+scripts/build_linuxboot.py --recovery-modules --busybox build/busybox/busybox \
+    --qsee-module ../dev/qsee_cli/user_qsee_patched.ko --ubuntu
+```
+
+`rc` maps and mounts `/data` read-write, runs new_world's `e2fsck -f
+-y` on `/data/local/tmp/new-world/default.ext4` (or `--ubuntu
+IMAGE`), mounts it and hands over to its systemd. sshd answers on
+10.66.0.2 about 20 s after `reboot`; `reboot` there goes back to the
+normal system. If a step fails before the switch, the shell stays
+(`toolsfv rc: ubuntu:` lines in `dmesg`).
+
+Ubuntu gets all of the RAM, the USB network with a default route via
+10.66.0.1, `/data` (at `/data`, not `/.oldroot/data`) and
+`/vendor/firmware_mnt`. Not yet: the display, Wi-Fi, Bluetooth, GPU
+firmware and audio. This boot writes to `/data`: the image and
+f2fs's own metadata.
 
 ## How it works
 

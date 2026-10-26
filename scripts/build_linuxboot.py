@@ -40,6 +40,7 @@ LOG_BUF_LEN = "log_buf_len=4M"
 MODULE_DIR = "lib/modules/"
 MODULE_LIST = "toolsfv/modules"
 CRASHING_MODULES = ("msm_drm",)
+UBUNTU_IMAGE = "/data/local/tmp/new-world/default.ext4"
 
 
 def align(value, alignment):
@@ -320,6 +321,9 @@ def main():
                         help="static aarch64 busybox: /init then starts busybox init with a USB network shell")
     parser.add_argument("--qsee-module", type=pathlib.Path,
                         help="user_qsee.ko (../dev/qsee_cli): the shell then unlocks and mounts /data read-only")
+    parser.add_argument("--ubuntu", nargs="?", const=UBUNTU_IMAGE, metavar="IMAGE",
+                        help=f"boot this ext4 image on /data with systemd (default {UBUNTU_IMAGE}); "
+                             "/data is then read-write")
     parser.add_argument("--musl-cc", type=pathlib.Path, default=build_busybox.KEXEC / "aarch64-musl-clang",
                         help="aarch64 musl compiler wrapper for unlock_data")
     parser.add_argument("--output", type=pathlib.Path, default=LINUX / "LinuxBootPayload.efi")
@@ -336,6 +340,8 @@ def main():
                  ("toolsfv/rc", 0o100644, (INIT_DIR / "rc").read_bytes(), (0, 0))]
     if args.qsee_module and not args.busybox:
         raise SystemExit("--qsee-module needs --busybox")
+    if args.ubuntu and not args.qsee_module:
+        raise SystemExit("--ubuntu needs --qsee-module")
     build_launcher.build_edk2()
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
@@ -344,6 +350,8 @@ def main():
             shell += [("bin/unlock_data", 0o100755, build_unlock_data(work, args.musl_cc), (0, 0)),
                       ("toolsfv/user_qsee.ko", 0o100644, stripped_module(work, args.qsee_module), (0, 0)),
                       ("toolsfv/keymint", 0o100644, keymint_configuration(args.vbmeta), (0, 0))]
+        if args.ubuntu:
+            shell += [("toolsfv/ubuntu", 0o100644, f"{args.ubuntu}\n".encode(), (0, 0))]
         initrd = cpio([("dev", 0o040755, b"", (0, 0)), ("dev/console", 0o020600, b"", (5, 1)),
                        ("dev/kmsg", 0o020644, b"", (1, 11)), ("dev/null", 0o020666, b"", (1, 3)),
                        ("mnt", 0o040755, b"", (0, 0)),
