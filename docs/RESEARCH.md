@@ -65,6 +65,23 @@ All on 2026-10-25, each stage flashed and verified on the headset.
    (`build/headset_logs/last_kmsg_console_hello_run5.txt`). The
    leftover `toolsfv.log` and `toolsfv_marker.txt` were then removed
    from logfs.
+6. Failure paths, same launcher. `Payloads/Crash` (`b44606e9…`)
+   checks address 0 with `AT S1E1W` (`PAR_EL1 0x80F`: level 3
+   translation fault, page 0 unmapped as in `uefiplat.cfg`) and
+   writes to it: `data fault … FAR 0x0, iss 0x47`, register and stack
+   dump, page-table walk, `panic … die`, then TZ
+   `TZBSP_ERR_FATAL_NON_SECURE_WDT` and `XBL(…, warm reset, valid
+   magic)`: debug level LOW, `ForceUploadFlag : 0`, dump summary, no
+   upload mode. The next boot is normal (UEFI 1250 ms), ABL
+   `BootReason: 0x1F` (`PON_RESTART_REASON_WTSR`, no case in
+   `ConvertParamFlagToBootMode`), Ubuntu up 107 s after the reboot
+   (97 s for a clean quest run). The crashed boot's whole log stays in
+   `/proc/last_kmsg` (`build/headset_logs/last_kmsg_after_crash_run.txt`).
+   `Payloads/Hang` (`7249a9cb…`) prints a line and spins with
+   interrupts on: no recovery for 4 minutes until power was cut, then
+   a normal boot (UEFI 1239 ms, `BootReason: 0x0`); the hung boot's
+   log is lost. Both left `payload.ran` and consumed quest_param;
+   neither ran twice.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -360,9 +377,10 @@ entry point). `CoreExit` copies the exit data into a new pool buffer
 
 Run once: quest_param is consumed before Dispatch, the reason is
 cleared before the payload runs, and the file is renamed before it
-is loaded. A payload crash → ArmCpuDxe `DefaultExceptionHandler`
-dump → `DebugAssert` → `WDogForceBite` → reset → normal boot. A hang
-needs a forced power-off (UEFI watchdog off in quest mode). Neither
+is loaded. A payload crash → the scheduler's fault handler (dump,
+`panic … die`) → watchdog bite → warm reset → normal boot. A hang
+needs a power cut (UEFI watchdog off in quest mode). Both verified
+(history 6). Neither
 runs the payload again, even if a stale param copy (Quefi 1)
 re-armed quest: that boot only finds `payload.ran`.
 
@@ -489,7 +507,9 @@ same second, launcher lines of this boot only.
   firmware log, the previous kernel's log, then this boot's
   XBL/UEFI/ABL log, which starts at its last `Format: Log Type -
   Time(microsec)` line (XBL's first line). `tefi.py --status` only
-  looks after it.
+  looks after it. After a crash it also holds the crashed boot's
+  firmware log and the warm-reset XBL log before this boot's; a
+  boot ended by a power cut leaves nothing.
 
 ## Risks
 

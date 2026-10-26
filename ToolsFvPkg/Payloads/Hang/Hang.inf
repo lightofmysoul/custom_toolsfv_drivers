@@ -1,0 +1,16 @@
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = HangPayload
+  FILE_GUID      = 25DBD1A7-08B8-4BA3-AFD1-0F5A09255FAC
+  MODULE_TYPE    = UEFI_APPLICATION
+  VERSION_STRING = 0.1
+  ENTRY_POINT    = HangEntryPoint
+
+[Sources]
+  Hang.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  UefiApplicationEntryPoint

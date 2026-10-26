@@ -1,0 +1,17 @@
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = CrashPayload
+  FILE_GUID      = DBE15042-61F6-4BBE-90E8-830A66D8C74E
+  MODULE_TYPE    = UEFI_APPLICATION
+  VERSION_STRING = 0.1
+  ENTRY_POINT    = CrashEntryPoint
+
+[Sources]
+  Crash.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  PrintLib
+  UefiApplicationEntryPoint

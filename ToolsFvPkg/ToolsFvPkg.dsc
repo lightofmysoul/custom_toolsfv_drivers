@@ -23,3 +23,5 @@
 [Components]
   ToolsFvPkg/LauncherDxe/LauncherDxe.inf
   ToolsFvPkg/Payloads/Hello/Hello.inf
+  ToolsFvPkg/Payloads/Crash/Crash.inf
+  ToolsFvPkg/Payloads/Hang/Hang.inf
