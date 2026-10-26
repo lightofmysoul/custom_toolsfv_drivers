@@ -115,6 +115,13 @@ All on 2026-10-25, each stage flashed and verified on the headset.
      10.66.0.2 26 s after `reboot` (uptime 16 s). The same kernel
      warnings as a normal boot (10 `device_create_file`, cnss2
      `enable_irq`, `kdp_put_cred_rcu`).
+   - Run 10 (`3e2a9c67…`, then `8e7553db…` logging the values sent):
+     ABL's KeyMint calls replayed, every one answered 0. In that boot
+     Samsung's `skeymast` TA (loaded through `user_qsee.ko` from
+     `../dev/qsee_cli`, outside this repo) reports the same root of
+     trust as after ABL and
+     decrypts vold's metadata key; the key decrypts `userdata` block 0
+     to an f2fs superblock.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -191,12 +198,31 @@ payload does:
   `7AB77467-16CC-4B13-A983-38D1E3072DA1`. DisplayDxe then keeps the
   panel on at ExitBootServices (`normal_uefi_exit (1)`, otherwise
   `(0)` and the panel is switched off).
+- KeyMint, in `LoadImageAndAuth` before `BootLinux`, only if
+  VerifiedBoot protocol (`8E5EFF91-21B6-47D3-AF2B-C15A01E020EC`)
+  `VBIsKeymasterEnabled` (+0x50) says so (`androidboot.keymaster=1`):
+  QSEECOM protocol (`A74862CE-680F-4FE1-A311-DF41F4030391`) starts app
+  `keymaster` (`KeyMasterStartApp` 0x7b70, `GET_VERSION` 0x200, major
+  > 1), then `GET_DATE_SUPPORT` 0x215, `SET_ROT` 0x201 {SHA-256 of
+  the vbmeta public key (1032 bytes, = ABL's `OEMPublicKey`) ‖
+  unlocked byte} and `SET_BOOT_STATE` 0x208 {unlocked 0, SHA-256 of
+  the key, green 0, os_version >> 11, patch level}
+  (`KeyMasterSetRotAndBootState` 0x7d5c), `SET_VBH` 0x211 {SHA-256 of
+  all vbmeta images = `androidboot.vbmeta.digest`}
+  (`SetVerifiedBootHash`), and at the end `VBSendMilestone` (+0x20).
+  os_version comes from the `boot` header (+16); the patch level, with
+  date support, from vbmeta's `com.android.build.boot.security_patch`
+  ((Y * 16 - 32000) | D << 11 | M), else os_version & 0x7FF. The
+  build computes the digests and the patch level from `vbmeta.img`
+  and `vbmeta.digest`; the payload sends them after its point of no
+  return (once the milestone is sent, ABL couldn't set them again).
+  The TA overwrites the request buffer, so the payload logs what it
+  computed before sending.
 - After ExitBootServices: `DisableHypUartUsageForLogging` 0x3ce40
   (SMC 0x86000000) when the VM query worked, `PreparePlatformHardware`
   0x113d0 (clean, caches and MMU off), jump with x0 = DTB.
-- Not done: AVB and `KeyMasterSetRotAndBootState` (needed for
-  `/data`), bksecapp `bl_boot_complete`, the logo, x1/x2 = memory
-  base/kernel offset (the kernel only warns about them).
+- Not done: AVB, bksecapp `bl_boot_complete`, the logo, x1/x2 =
+  memory base/kernel offset (the kernel only warns about them).
 
 Inputs:
 

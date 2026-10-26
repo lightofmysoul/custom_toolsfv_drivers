@@ -26,6 +26,12 @@
 #define NORMAL_BOOTING_EVENT_GUID \
   { 0x7AB77467, 0x16CC, 0x4B13, { 0xA9, 0x83, 0x38, 0xD1, 0xE3, 0x07, 0x2D, 0xA1 } }
 
+#define QSEECOM_PROTOCOL_GUID \
+  { 0xA74862CE, 0x680F, 0x4FE1, { 0xA3, 0x11, 0xDF, 0x41, 0xF4, 0x03, 0x03, 0x91 } }
+
+#define VERIFIED_BOOT_PROTOCOL_GUID \
+  { 0x8E5EFF91, 0x21B6, 0x47D3, { 0xAF, 0x2B, 0xC1, 0x5A, 0x01, 0xE0, 0x20, 0xEC } }
+
 #define BOOT_LABEL          L"boot"
 #define BOOT_MAGIC          "ANDROID!"
 #define BOOT_PAGE_SIZE      SIZE_4KB
@@ -33,7 +39,7 @@
 #define VENDOR_BOOT_MAGIC   "VNDRBOOT"
 #define BUNDLE_SECTION      ".bundle"
 #define BUNDLE_MAGIC        SIGNATURE_32 ('T', 'F', 'L', 'B')
-#define BUNDLE_VERSION      3
+#define BUNDLE_VERSION      4
 #define ARM64_IMAGE_MAGIC   SIGNATURE_32 ('A', 'R', 'M', 0x64)
 #define ARM64_IMAGE_BE      BIT0
 #define FDT_MAGIC           0xD00DFEED
@@ -53,6 +59,14 @@
 #define HYP_RTIC_NOTIFY     0x02001901
 #define HYP_RTIC_ARGS       0x43
 #define HYP_DISABLE_UART    0x86000000
+#define KM_APP              "keymaster"
+#define KM_GET_VERSION      0x200
+#define KM_SET_ROT          0x201
+#define KM_SET_BOOT_STATE   0x208
+#define KM_SET_VBH          0x211
+#define KM_GET_DATE_SUPPORT 0x215
+#define KM_GREEN            0
+#define KM_DIGEST_SIZE      32
 
 typedef struct {
   UINT8     Magic[8];
@@ -100,6 +114,10 @@ typedef struct {
   UINT32    UhGuestRegValue;
   UINT32    VendorRamdiskSize;
   UINT32    VendorRamdiskCrc32;
+  UINT32    KmSecurityPatch;
+  UINT8     KmRotDigest[KM_DIGEST_SIZE];
+  UINT8     KmKeyDigest[KM_DIGEST_SIZE];
+  UINT8     KmVbh[KM_DIGEST_SIZE];
 } LINUX_BOOT_BUNDLE;
 
 typedef struct {
@@ -147,6 +165,95 @@ struct _QCOM_SCM_PROTOCOL {
   QCOM_SCM_SIP_SYS_CALL    ScmSipSysCall;
 };
 
+typedef struct _QSEECOM_PROTOCOL QSEECOM_PROTOCOL;
+
+typedef
+EFI_STATUS
+(EFIAPI *QSEECOM_START_APP)(
+  IN  QSEECOM_PROTOCOL  *This,
+  IN  CHAR8             *AppName,
+  OUT UINT32            *AppId
+  );
+
+typedef
+EFI_STATUS
+(EFIAPI *QSEECOM_SEND_CMD)(
+  IN  QSEECOM_PROTOCOL  *This,
+  IN  UINT32            AppId,
+  IN  UINT8             *Request,
+  IN  UINT32            RequestSize,
+  OUT UINT8             *Response,
+  IN  UINT32            ResponseSize
+  );
+
+struct _QSEECOM_PROTOCOL {
+  UINT64               Revision;
+  QSEECOM_START_APP    StartApp;
+  VOID                 *ShutdownApp;
+  QSEECOM_SEND_CMD     SendCmd;
+};
+
+typedef struct _VERIFIED_BOOT_PROTOCOL VERIFIED_BOOT_PROTOCOL;
+
+typedef
+EFI_STATUS
+(EFIAPI *VERIFIED_BOOT_SEND_MILESTONE)(
+  IN VERIFIED_BOOT_PROTOCOL  *This
+  );
+
+typedef
+EFI_STATUS
+(EFIAPI *VERIFIED_BOOT_IS_KEYMASTER_ENABLED)(
+  IN  VERIFIED_BOOT_PROTOCOL  *This,
+  OUT BOOLEAN                 *Enabled
+  );
+
+struct _VERIFIED_BOOT_PROTOCOL {
+  UINT64                                Revision;
+  VOID                                  *RwDeviceState;
+  VOID                                  *DeviceInit;
+  VOID                                  *SendRot;
+  VERIFIED_BOOT_SEND_MILESTONE          SendMilestone;
+  VOID                                  *VerifyImage;
+  VOID                                  *DeviceResetState;
+  VOID                                  *IsDeviceSecure;
+  VOID                                  *GetBootState;
+  VOID                                  *GetCertFingerPrint;
+  VERIFIED_BOOT_IS_KEYMASTER_ENABLED    IsKeymasterEnabled;
+};
+
+typedef struct {
+  UINT32    CmdId;
+  UINT32    RotOffset;
+  UINT32    RotSize;
+  UINT8     RotDigest[KM_DIGEST_SIZE];
+} KM_SET_ROT_REQUEST;
+
+typedef struct {
+  UINT32    CmdId;
+  UINT32    Version;
+  UINT32    Offset;
+  UINT32    Size;
+  UINT32    IsUnlocked;
+  UINT8     PublicKey[KM_DIGEST_SIZE];
+  UINT32    Color;
+  UINT32    SystemVersion;
+  UINT32    SystemSecurityLevel;
+} KM_SET_BOOT_STATE_REQUEST;
+
+typedef struct {
+  UINT32    CmdId;
+  UINT8     Vbh[KM_DIGEST_SIZE];
+} KM_SET_VBH_REQUEST;
+
+typedef struct {
+  UINT32    Status;
+  UINT32    Major;
+  UINT32    Minor;
+  UINT32    AppMajor;
+  UINT32    AppMinor;
+} KM_VERSION_RESPONSE;
+
 typedef struct {
   UINT64    KernelAddress;
   UINT64    KernelSize;
@@ -178,6 +285,8 @@ STATIC EFI_GUID  mQcomTokenSpaceGuid  = QCOM_TOKEN_SPACE_GUID;
 STATIC EFI_GUID  mRamPartitionGuid    = RAM_PARTITION_PROTOCOL_GUID;
 STATIC EFI_GUID  mQcomScmGuid         = QCOM_SCM_PROTOCOL_GUID;
 STATIC EFI_GUID  mNormalBootingGuid   = NORMAL_BOOTING_EVENT_GUID;
+STATIC EFI_GUID  mQseecomGuid         = QSEECOM_PROTOCOL_GUID;
+STATIC EFI_GUID  mVerifiedBootGuid    = VERIFIED_BOOT_PROTOCOL_GUID;
 
 STATIC
 VOID
@@ -353,6 +462,107 @@ CallHyp (
   ZeroMem (Results, SCM_RESULTS * sizeof (*Results));
   Parameters[0] = Arg0;
   return Scm->ScmSipSysCall (Scm, SmcId, ParamId, Parameters, Results);
+}
+
+STATIC
+UINT32
+KeymasterCommand (
+  IN QSEECOM_PROTOCOL  *Qseecom,
+  IN UINT32            AppId,
+  IN VOID              *Request,
+  IN UINT32            RequestSize
+  )
+{
+  UINT32      Response;
+  EFI_STATUS  Status;
+
+  Response = MAX_UINT32;
+  Status   = Qseecom->SendCmd (Qseecom, AppId, Request, RequestSize, (UINT8 *)&Response, sizeof (Response));
+  return EFI_ERROR (Status) ? MAX_UINT32 : Response;
+}
+
+STATIC
+VOID
+SetKeymasterRoot (
+  IN QSEECOM_PROTOCOL        *Qseecom,
+  IN VERIFIED_BOOT_PROTOCOL  *VerifiedBoot,
+  IN LINUX_BOOT_BUNDLE       *Bundle,
+  IN UINT32                  OsVersion
+  )
+{
+  BOOLEAN                    Enabled;
+  UINT32                     AppId;
+  UINT32                     Command;
+  KM_VERSION_RESPONSE        Version;
+  KM_SET_ROT_REQUEST         Rot;
+  KM_SET_BOOT_STATE_REQUEST  BootState;
+  KM_SET_VBH_REQUEST         Vbh;
+  BOOLEAN                    DateSupported;
+  UINT32                     SystemVersion;
+  UINT32                     PatchLevel;
+  UINT32                     RotStatus;
+  UINT32                     BootStateStatus;
+  UINT32                     VbhStatus;
+  EFI_STATUS                 Status;
+
+  ZeroMem (&Version, sizeof (Version));
+  AppId   = 0;
+  Enabled = FALSE;
+  Status  = VerifiedBoot->IsKeymasterEnabled (VerifiedBoot, &Enabled);
+  if (!EFI_ERROR (Status) && Enabled) {
+    Status = Qseecom->StartApp (Qseecom, KM_APP, &AppId);
+  }
+
+  if (!EFI_ERROR (Status) && Enabled) {
+    Command = KM_GET_VERSION;
+    Status  = Qseecom->SendCmd (Qseecom, AppId, (UINT8 *)&Command, sizeof (Command), (UINT8 *)&Version, sizeof (Version));
+  }
+
+  if (EFI_ERROR (Status) || !Enabled || (Version.Status != 0) || (Version.Major <= 1)) {
+    Log ("linuxboot: keymaster enabled %u: %r, version status 0x%x major %u\n", Enabled, Status, Version.Status, Version.Major);
+    return;
+  }
+
+  Command       = KM_GET_DATE_SUPPORT;
+  DateSupported = KeymasterCommand (Qseecom, AppId, &Command, sizeof (Command)) == 0;
+
+  Rot.CmdId     = KM_SET_ROT;
+  Rot.RotOffset = OFFSET_OF (KM_SET_ROT_REQUEST, RotDigest);
+  Rot.RotSize   = KM_DIGEST_SIZE;
+  CopyMem (Rot.RotDigest, Bundle->KmRotDigest, KM_DIGEST_SIZE);
+  RotStatus = KeymasterCommand (Qseecom, AppId, &Rot, sizeof (Rot));
+
+  BootState.CmdId               = KM_SET_BOOT_STATE;
+  BootState.Version             = 0;
+  BootState.Offset              = OFFSET_OF (KM_SET_BOOT_STATE_REQUEST, IsUnlocked);
+  BootState.Size                = sizeof (BootState) - OFFSET_OF (KM_SET_BOOT_STATE_REQUEST, IsUnlocked);
+  BootState.IsUnlocked          = 0;
+  BootState.Color               = KM_GREEN;
+  SystemVersion                 = OsVersion >> 11;
+  PatchLevel                    = (DateSupported && (Bundle->KmSecurityPatch != 0)) ? Bundle->KmSecurityPatch : OsVersion & 0x7FF;
+  BootState.SystemVersion       = SystemVersion;
+  BootState.SystemSecurityLevel = PatchLevel;
+  CopyMem (BootState.PublicKey, Bundle->KmKeyDigest, KM_DIGEST_SIZE);
+  BootStateStatus = RotStatus == 0 ? KeymasterCommand (Qseecom, AppId, &BootState, sizeof (BootState)) : MAX_UINT32;
+
+  Vbh.CmdId = KM_SET_VBH;
+  CopyMem (Vbh.Vbh, Bundle->KmVbh, KM_DIGEST_SIZE);
+  VbhStatus = BootStateStatus == 0 ? KeymasterCommand (Qseecom, AppId, &Vbh, sizeof (Vbh)) : MAX_UINT32;
+
+  Log (
+    "linuxboot: keymaster %u.%u app %u.%u, date %u, version 0x%x patch 0x%x, rot 0x%x boot state 0x%x vbh 0x%x\n",
+    Version.Major,
+    Version.Minor,
+    Version.AppMajor,
+    Version.AppMinor,
+    DateSupported,
+    SystemVersion,
+    PatchLevel,
+    RotStatus,
+    BootStateStatus,
+    VbhStatus
+    );
+  Log ("linuxboot: keymaster milestone: %r\n", VerifiedBoot->SendMilestone (VerifiedBoot));
 }
 
 STATIC
@@ -627,7 +837,8 @@ EFI_STATUS
 ReadKernel (
   OUT UINT8   **Buffer,
   OUT UINTN   *Pages,
-  OUT UINT32  *KernelSize
+  OUT UINT32  *KernelSize,
+  OUT UINT32  *OsVersion
   )
 {
   EFI_BLOCK_IO_PROTOCOL  *BlockIo;
@@ -640,6 +851,7 @@ ReadKernel (
   }
 
   *KernelSize = Header.KernelSize;
+  *OsVersion  = Header.OsVersion;
   if ((CompareMem (Header.Magic, BOOT_MAGIC, sizeof (Header.Magic)) != 0) || (Header.HeaderVersion < 3) ||
       (*KernelSize < sizeof (ARM64_IMAGE_HEADER)))
   {
@@ -825,6 +1037,9 @@ LinuxBootEntryPoint (
   RAM_PARTITION_ENTRY        *Partitions;
   UINT32                     PartitionCount;
   QCOM_SCM_PROTOCOL          *Scm;
+  QSEECOM_PROTOCOL           *Qseecom;
+  VERIFIED_BOOT_PROTOCOL     *VerifiedBoot;
+  UINT32                     OsVersion;
   UINT64                     Results[SCM_RESULTS];
   BOOLEAN                    VmEnabled;
   EFI_STATUS                 HypStatus;
@@ -858,7 +1073,7 @@ LinuxBootEntryPoint (
     goto FreeBundle;
   }
 
-  Status = ReadKernel (&Kernel, &KernelPages, &KernelSize);
+  Status = ReadKernel (&Kernel, &KernelPages, &KernelSize, &OsVersion);
   if (EFI_ERROR (Status)) {
     Log ("linuxboot: kernel from %s: %r\n", BOOT_LABEL, Status);
     goto FreeBundle;
@@ -876,16 +1091,25 @@ LinuxBootEntryPoint (
   }
 
   if (!EFI_ERROR (Status)) {
+    Status = gBS->LocateProtocol (&mQseecomGuid, NULL, (VOID **)&Qseecom);
+  }
+
+  if (!EFI_ERROR (Status)) {
+    Status = gBS->LocateProtocol (&mVerifiedBootGuid, NULL, (VOID **)&VerifiedBoot);
+  }
+
+  if (!EFI_ERROR (Status)) {
     Status = GetRamPartitions (&Partitions, &PartitionCount);
   }
 
   if (EFI_ERROR (Status)) {
-    Log ("linuxboot: layout, SCM or RAM partitions: %r\n", Status);
+    Log ("linuxboot: layout, protocols or RAM partitions: %r\n", Status);
     goto FreeVendor;
   }
 
   VmEnabled = !EFI_ERROR (CallHyp (Scm, HYP_GET_BOOT_INFO, 0, 0, Results)) && (Results[1] != 0);
   PlaceImages (Kernel + BOOT_PAGE_SIZE, VendorRamdisk, Bundle, &Layout);
+  SetKeymasterRoot (Qseecom, VerifiedBoot, Bundle, OsVersion);
   WriteKaslrInfo ();
   HypStatus = CallHyp (Scm, HYP_RTIC_NOTIFY, HYP_RTIC_ARGS, Layout.KernelAddress, Results);
   Log ("linuxboot: VM %u, kernel base to hypervisor: %r\n", VmEnabled, HypStatus);

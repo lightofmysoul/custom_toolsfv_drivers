@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import hashlib
 import lzma
 import os
 import pathlib
@@ -19,9 +20,12 @@ INIT_DIR = ROOT / "ToolsFvPkg/Payloads/LinuxBoot/Init"
 INIT_SOURCE = INIT_DIR / "init.c"
 LLVM = pathlib.Path(os.environ.get("CLANGDWARF_BIN", "/usr/lib/llvm/23/bin/"))
 
-BUNDLE_HEADER = struct.Struct("<4s10I")
+BUNDLE_HEADER = struct.Struct("<4s11I32s32s32s")
 BUNDLE_MAGIC = b"TFLB"
-BUNDLE_VERSION = 3
+BUNDLE_VERSION = 4
+AVB_HEADER_SIZE = 256
+AVB_PROPERTY_TAG = 0
+SECURITY_PATCH = "com.android.build.boot.security_patch"
 SECTION_NAME = b".bundle"
 SECTION_FLAGS = 0x40000040
 FDT_MAGIC = 0xD00DFEED
@@ -139,6 +143,32 @@ def vendor_ramdisk(path, load_list):
     return data, module_order(cpio_files(unpacked), load_list)
 
 
+def keymaster_root(vbmeta_path, digest_path):
+    vbmeta = vbmeta_path.read_bytes()
+    if vbmeta[:4] != b"AVB0":
+        raise SystemExit(f"{vbmeta_path}: not a vbmeta image")
+    auth_size, aux_size = struct.unpack_from(">QQ", vbmeta, 12)
+    key_offset, key_size = struct.unpack_from(">QQ", vbmeta, 64)
+    descriptors_offset, descriptors_size = struct.unpack_from(">QQ", vbmeta, 96)
+    aux = vbmeta[AVB_HEADER_SIZE + auth_size:AVB_HEADER_SIZE + auth_size + aux_size]
+    key = aux[key_offset:key_offset + key_size]
+    offset, patch = descriptors_offset, 0
+    while offset < descriptors_offset + descriptors_size:
+        tag, size = struct.unpack_from(">QQ", aux, offset)
+        if tag == AVB_PROPERTY_TAG:
+            name_size, value_size = struct.unpack_from(">QQ", aux, offset + 16)
+            name = aux[offset + 32:offset + 32 + name_size].decode()
+            value = aux[offset + 33 + name_size:offset + 33 + name_size + value_size].decode()
+            if name == SECURITY_PATCH and len(value) == 10:
+                year, month, day = (int(part) for part in value.split("-"))
+                patch = (16 * year - 32000) | (day << 11) | month
+        offset += 16 + size
+    vbh = bytes.fromhex(digest_path.read_text().strip())
+    if len(key) != key_size or not key or len(vbh) != 32:
+        raise SystemExit(f"{vbmeta_path} / {digest_path}: no public key or no 32-byte digest")
+    return patch, hashlib.sha256(key + b"\0").digest(), hashlib.sha256(key).digest(), vbh
+
+
 def fdt_properties(dtb):
     magic, total, struct_offset, strings_offset = struct.unpack_from(">4I", dtb)
     if magic != FDT_MAGIC or total != len(dtb):
@@ -190,11 +220,11 @@ def prepare_dtb(source, work, append):
     return data, offsets
 
 
-def make_bundle(dtb, initrd, offsets, vendor):
+def make_bundle(dtb, initrd, offsets, vendor, keymaster):
     dtb_offset = align(BUNDLE_HEADER.size, 8)
     initrd_offset = align(dtb_offset + len(dtb), 8)
     header = BUNDLE_HEADER.pack(BUNDLE_MAGIC, BUNDLE_VERSION, dtb_offset, len(dtb), initrd_offset, len(initrd), *offsets,
-                                len(vendor), zlib.crc32(vendor))
+                                len(vendor), zlib.crc32(vendor), *keymaster)
     return header.ljust(dtb_offset, b"\0") + dtb.ljust(initrd_offset - dtb_offset, b"\0") + initrd
 
 
@@ -240,6 +270,10 @@ def main():
                         help="device tree captured from /sys/firmware/fdt")
     parser.add_argument("--vendor-ramdisk", type=pathlib.Path, default=LINUX / "vendor_ramdisk.bin",
                         help="the device's vendor_boot partition or just its ramdisk; the payload refuses any other")
+    parser.add_argument("--vbmeta", type=pathlib.Path, default=LINUX / "vbmeta.img",
+                        help="the device's vbmeta partition, for the keymaster root of trust")
+    parser.add_argument("--vbmeta-digest", type=pathlib.Path, default=LINUX / "vbmeta.digest",
+                        help="androidboot.vbmeta.digest from the device's /proc/bootconfig")
     parser.add_argument("--recovery-modules", action="store_true",
                         help="load modules.load.recovery as recovery does (USB among them), not modules.load")
     parser.add_argument("--busybox", type=pathlib.Path,
@@ -250,6 +284,7 @@ def main():
 
     load_list = "modules.load.recovery" if args.recovery_modules else "modules.load"
     vendor, modules = vendor_ramdisk(args.vendor_ramdisk, load_list)
+    keymaster = keymaster_root(args.vbmeta, args.vbmeta_digest)
     shell = []
     if args.busybox:
         shell = [("bin", 0o040755, b"", (0, 0)), ("bin/busybox", 0o100755, args.busybox.read_bytes(), (0, 0)),
@@ -266,13 +301,14 @@ def main():
                        (MODULE_LIST, 0o100644, "".join(f"{name}\n" for name in modules).encode(), (0, 0)),
                        ("init", 0o100755, init, (0, 0)), *shell])
         dtb, offsets = prepare_dtb(args.dtb, work, args.append)
-        bundle = make_bundle(dtb, initrd, offsets, vendor)
+        bundle = make_bundle(dtb, initrd, offsets, vendor, keymaster)
         packed = compress(work, bundle)
     image = add_section(PAYLOAD_EFI.read_bytes(), SECTION_NAME, packed)
     kind = tefi.check_payload(image)
     args.output.write_bytes(image)
     print(f"init {len(init)}, initrd {len(initrd)}, dtb {len(dtb)}, bundle {len(bundle)} -> {len(packed)} bytes, "
-          f"{len(modules)} modules from {load_list}, vendor ramdisk {len(vendor)} bytes crc32 {zlib.crc32(vendor):#010x}")
+          f"{len(modules)} modules from {load_list}, vendor ramdisk {len(vendor)} bytes crc32 {zlib.crc32(vendor):#010x}, "
+          f"security patch {keymaster[0]:#x}")
     print(tefi.describe_file(str(args.output), image) + f", {kind}")
 
 

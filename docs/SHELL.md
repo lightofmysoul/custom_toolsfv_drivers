@@ -12,12 +12,14 @@ logfs (the application and `linuxboot.log`).
 - This machine: a NetworkManager profile for the headset's USB network,
   10.66.0.1/24 (the headset takes 10.66.0.2, the same link and MACs as
   the Ubuntu setup), and `socat` or OpenBSD `nc`.
-- Two files from this headset's normal system in `build/linux/` (not
+- Four files from this headset's normal system in `build/linux/` (not
   in git, the device tree holds identifiers):
 
   ```
   sudo cat /sys/firmware/fdt > abl.dtb
   sudo dd if=/dev/disk/by-partlabel/vendor_boot of=vendor_boot.img
+  sudo dd if=/dev/disk/by-partlabel/vbmeta of=vbmeta.img
+  sudo grep -o 'androidboot.vbmeta.digest = "[0-9a-f]*"' /proc/bootconfig | cut -d'"' -f2 > vbmeta.digest
   ```
 
 - An aarch64 musl toolchain for busybox. `build_busybox.py` defaults to
