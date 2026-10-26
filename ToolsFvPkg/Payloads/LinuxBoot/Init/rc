@@ -128,15 +128,24 @@ kernel_files() {
 	done
 }
 
+start_wifi() {
+	echo 1 > /sys/kernel/cnss/recovery
+	cat /mnt/vendor/efs/wifi/.mac.info > /sys/wifi/mac_addr
+	insmod /vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko && echo 1 > /sys/kernel/cnss/fs_ready
+}
+
 ubuntu() {
 	image=$(realpath "$(cat /toolsfv/ubuntu)") || return
+	efs=/mnt/vendor/efs
+	mkdir -p $efs && mount -t ext4 -o ro,noload /dev/$(part efs) $efs || efs=
+	start_wifi || log "ubuntu: Wi-Fi not started"
 	log "ubuntu: e2fsck $image"
 	run_logged /data/local/tmp/new-world/bin/e2fsck -f -y "$image"
 	[ $(($? & ~3)) -eq 0 ] || return
 	loop=$(losetup -f) && losetup "$loop" "$image" && mkdir -p /newroot &&
 		mount -t ext4 -o noatime "$loop" /newroot && [ -x /newroot/usr/lib/systemd/systemd ] &&
-		umount /metadata && kernel_files || return
-	for target in /sys /dev /data /vendor /vendor_dlkm /proc; do
+		umount /metadata && kernel_files && mount --rbind /vendor /newroot/vendor || return
+	for target in /sys /dev /data /vendor_dlkm $efs /proc; do
 		mkdir -p /newroot$target && mount --move $target /newroot$target || return
 	done
 	run_logged chroot /newroot /usr/sbin/depmod "$release"

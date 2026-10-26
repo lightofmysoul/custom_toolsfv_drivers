@@ -137,6 +137,11 @@ All on 2026-10-25, each stage flashed and verified on the headset.
      mounted at 4.9 s, systemd `running`, `modprobe` from
      `/lib/modules/$(uname -r)`, no firmware load failures after
      `/vendor` was mounted.
+   - Runs 15-17 (`d16cc2ab…`, `eb0f1320…`, `ff6c840d…`): Wi-Fi from
+     `rc`. Run 15 panicked at 6.7 s (`/vendor` moved while calibration
+     loaded firmware, no cnss recovery), run 16 waited for `wlan0`
+     (sshd at 28 s), run 17 binds `/vendor`: sshd at about 16 s, Wi-Fi
+     connected at about 23 s with the efs MAC.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -343,8 +348,8 @@ systemd as PID 1 straight from `rc`, without Android:
   moved into the image with its nodes and `/dev/pts`.
 - `pivot_root` refuses the initramfs (rootfs has no parent mount).
   `rc` moves `/sys` (with configfs and the gadget), `/dev`, `/data`,
-  `/vendor` (with `/vendor/firmware_mnt`), `/vendor_dlkm` and `/proc`
-  into the image and sends SIGQUIT to busybox init. Its restart action, run as PID 1, is
+  `/vendor_dlkm`, efs and `/proc` into the image, binds `/vendor` (with
+  `/vendor/firmware_mnt`) and sends SIGQUIT to busybox init. Its restart action, run as PID 1, is
   `switch_root /newroot /usr/lib/systemd/systemd`. The restart first
   runs the shutdown action, so `rc stop` skips `umount -a -r` when
   `/tmp/switch_root` exists.
@@ -364,9 +369,21 @@ systemd as PID 1 straight from `rc`, without Android:
   `qca-bt-bridge` reads `/.oldroot/vendor/firmware` and the BT
   address in `/.oldroot/mnt/vendor/efs`. Not provided: only
   `/vendor`, `/vendor_dlkm` and `/data`.
-- Still missing: the display (`msm_drm`), Wi-Fi, sound, the remote
+- Wi-Fi, as Android's `init.target.rc` and `macloader.rc` do it:
+  `1 > /sys/kernel/cnss/recovery` (without it any WLAN failure
+  panics: `subsys-restart: Resetting the SoC wlan crashed`), the MAC
+  from efs `wifi/.mac.info` to `/sys/wifi/mac_addr` (Samsung's cnss
+  waits 10 s for it, then the firmware's default MAC gets another DHCP
+  lease), `insmod qca_cld3_kiwi_v2.ko` (cnss defers it), then
+  `1 > /sys/kernel/cnss/fs_ready` starts the cold boot calibration:
+  about 7 s, then mission mode and `wlan0`. Calibration loads firmware
+  across the switch, so `/vendor` is bound, not moved: a moved one made
+  the first `kiwi/amss20.bin` load fail (run 15).
+- Still missing: the display (`msm_drm`), sound, Bluetooth, the remote
   processors (offline; Android boots ADSP through
-  `/sys/kernel/boot_adsp/boot`).
+  `/sys/kernel/boot_adsp/boot`). `sec_efs` (Android's `/efs`: IPD and
+  amplifier calibration) and `persist` (the sensors registry with the
+  IMU factory calibration) are not mounted.
 
 `super` (`sda29`) is non-A/B: LP metadata 10.0 at 12 KiB, slot 0,
 `odm`, `product`, `system`, `system_ext`, `vendor` and `vendor_dlkm`,

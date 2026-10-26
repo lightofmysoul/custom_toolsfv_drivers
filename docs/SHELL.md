@@ -115,8 +115,9 @@ normal system. If a step fails before the switch, the shell stays
 (`toolsfv rc: ubuntu:` lines in `dmesg`).
 
 Ubuntu gets all of the RAM, the USB network with a default route via
-10.66.0.1, `/data`, `/vendor` (with `/vendor/firmware_mnt`) and
-`/vendor_dlkm`, nothing else of Android. For the kernel:
+10.66.0.1, `/data`, `/vendor` (with `/vendor/firmware_mnt`),
+`/vendor_dlkm` and `efs` read-only at `/mnt/vendor/efs` (the
+calibration Monado needs), nothing else of Android. For the kernel:
 
 - firmware: `firmware_class.path` is `/vendor/firmware_mnt/image` (the
   kernel command line, as on Android), then the standard
@@ -127,9 +128,11 @@ Ubuntu gets all of the RAM, the USB network with a default route via
   indexed by the image's `depmod`. `modprobe` works and udev loads
   what matches the hardware (the audio stack, camera, video, EVA).
 
-Not yet: the display, Wi-Fi (the driver loads but waits for cold boot
-calibration), Bluetooth and sound. This boot writes to `/data`: the
-image and f2fs's own metadata.
+Wi-Fi comes up as on Android: `rc` gives cnss the MAC from efs, loads
+`qca_cld3_kiwi_v2` and starts the cold boot calibration (about 7 s);
+the image's NetworkManager connects about 25 s after `reboot`. Not
+yet: the display, Bluetooth and sound. This boot writes to `/data`:
+the image and f2fs's own metadata.
 
 ## How it works
 
