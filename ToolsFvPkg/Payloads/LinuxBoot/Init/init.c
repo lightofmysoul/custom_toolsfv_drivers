@@ -55,6 +55,7 @@
 #define LOG_FILE           "/mnt/linuxboot.log"
 #define LOG_RESERVE        (128 << 10)
 #define MODULE_LIST        "/toolsfv/modules"
+#define KERNEL_CMDLINE     "/proc/cmdline"
 #define MODULE_DIR         "/lib/modules/"
 #define BLOCK_CLASS        "/sys/class/block/"
 #define BUSYBOX            "/bin/busybox"
@@ -95,6 +96,8 @@ static char *const  init_argv[] = { "init", 0 };
 static char *const  init_envp[] = { "PATH=/bin", 0 };
 static long         kmsg = -1;
 static char         module_list[16384];
+static char         command_line[4096];
+static char         module_options[2048];
 static char         log_text[4 << 20];
 
 static long
@@ -234,6 +237,68 @@ write_all (long fd, const char *data, long size)
   return size < 0 ? size : 0;
 }
 
+static int
+same_module (const char *file, const char *name, unsigned long size)
+{
+  unsigned long  index;
+
+  for (index = 0; index < size; index++) {
+    char  a = file[index] == '-' ? '_' : file[index];
+    char  b = name[index] == '-' ? '_' : name[index];
+
+    if ((a == 0) || (a != b)) {
+      return 0;
+    }
+  }
+
+  return (file[size] == '.') && (file[size + 1] == 'k') && (file[size + 2] == 'o') && (file[size + 3] == 0);
+}
+
+static long
+options_for (const char *file)
+{
+  const char     *token = command_line;
+  const char     *end;
+  unsigned long  used  = 0;
+  long           count = 0;
+
+  while (*token != 0) {
+    const char  *dot    = 0;
+    const char  *equals = 0;
+    int         quoted  = 0;
+
+    for (end = token; (*end != 0) && (quoted || ((*end != ' ') && (*end != '\n'))); end++) {
+      if (*end == '"') {
+        quoted = !quoted;
+      } else if (!quoted && (*end == '.') && (dot == 0) && (equals == 0)) {
+        dot = end;
+      } else if (!quoted && (*end == '=') && (equals == 0)) {
+        equals = end;
+      }
+    }
+
+    if ((dot != 0) && (equals != 0) && (equals > dot + 1) && same_module (file, token, dot - token) &&
+        (used + (end - dot) < sizeof (module_options)))
+    {
+      if (used != 0) {
+        module_options[used++] = ' ';
+      }
+
+      for (token = dot + 1; token < end; token++) {
+        module_options[used++] = *token;
+      }
+
+      count++;
+    }
+
+    for (token = end; (*token == ' ') || (*token == '\n'); token++) {
+    }
+  }
+
+  module_options[used] = 0;
+  return count;
+}
+
 static void
 load_modules (void)
 {
@@ -244,6 +309,7 @@ load_modules (void)
   long           size;
   long           fd;
   long           result;
+  long           options;
   long           loaded = 0;
   long           failed = 0;
 
@@ -268,8 +334,13 @@ load_modules (void)
     used       = append (path, 0, MODULE_DIR);
     used       = append (path, used, name);
     path[used] = 0;
-    fd         = open_file (path, O_RDONLY, 0);
-    result     = fd < 0 ? fd : sys (SYS_FINIT_MODULE, fd, (long)"", 0, 0, 0);
+    options    = options_for (name);
+    if (options != 0) {
+      report ("module options ", name, options);
+    }
+
+    fd     = open_file (path, O_RDONLY, 0);
+    result = fd < 0 ? fd : sys (SYS_FINIT_MODULE, fd, (long)module_options, 0, 0, 0);
     if (fd >= 0) {
       close_file (fd);
     }
@@ -484,6 +555,9 @@ _start (void)
   kmsg = open_file ("/dev/kmsg", O_WRONLY, 0);
   report ("started at second", "", seconds ());
   report ("sysfs mount", "", sys (SYS_MOUNT, (long)"sysfs", (long)"/sys", (long)"sysfs", 0, 0));
+  report ("proc mount", "", sys (SYS_MOUNT, (long)"proc", (long)"/proc", (long)"proc", 0, 0));
+  report ("kernel command line bytes", "", read_file (KERNEL_CMDLINE, command_line, sizeof (command_line)));
+  sys (SYS_UMOUNT2, (long)"/proc", 0, 0, 0, 0);
   load_modules ();
   matches = wait_for_partition (LOG_PARTITION, &device);
   report (LOG_PARTITION " partitions", "", matches);

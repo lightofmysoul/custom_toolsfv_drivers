@@ -70,9 +70,10 @@ normal system by itself (so a boot without USB doesn't leave it stuck).
 - `/sys`, `/proc`, `/tmp` and `/dev` from `mdev -s` (no udev, no
   `/dev/disk/by-*`). UFS is `/dev/sda`…`sdf`; to find a partition:
   `grep -l PARTNAME=logfs /sys/class/block/*/uevent` → `sde16`.
-- The 336 modules recovery loads (`lsmod`), without `msm_drm`, which
-  crashes here. So no display driver: the panel keeps showing what UEFI
-  drew. No Android services.
+- The 337 modules recovery loads (`lsmod`), with the options from the
+  kernel command line, as on Android. The display driver takes over
+  UEFI's splash (`/dev/dri/card0`, `card1`); nothing draws on the
+  panels after that. No Android services.
 - `/vendor` and `/vendor_dlkm` (read-only, mapped from `super` by
   `map_super`) and `apnhlos` at `/vendor/firmware_mnt`, about 5 s into
   the boot. The startup script then answers the firmware requests that
@@ -116,23 +117,26 @@ normal system. If a step fails before the switch, the shell stays
 
 Ubuntu gets all of the RAM, the USB network with a default route via
 10.66.0.1, `/data`, `/vendor` (with `/vendor/firmware_mnt`),
-`/vendor_dlkm` and `efs` read-only at `/mnt/vendor/efs` (the
-calibration Monado needs), nothing else of Android. For the kernel:
+`/vendor_dlkm` and, read-only at Android's paths, the calibration
+partitions: `efs` (`/mnt/vendor/efs`), `sec_efs` (`/efs`) and
+`persist` (`/mnt/vendor/persist`); nothing else of Android. For the
+kernel:
 
 - firmware: `firmware_class.path` is `/vendor/firmware_mnt/image` (the
   kernel command line, as on Android), then the standard
   `/lib/firmware/$(uname -r)`, a symlink to `/vendor/firmware` that the
   boot adds to the image;
 - modules: `/lib/modules/$(uname -r)` is a tmpfs with links to the
-  `vendor_dlkm` modules, without Android's blocklist and `msm_drm`,
-  indexed by the image's `depmod`. `modprobe` works and udev loads
-  what matches the hardware (the audio stack, camera, video, EVA).
+  `vendor_dlkm` modules, without Android's blocklist, indexed by the
+  image's `depmod`. `modprobe` works and udev loads what matches the
+  hardware (the audio stack, camera, video, EVA).
 
 Wi-Fi comes up as on Android: `rc` gives cnss the MAC from efs, loads
 `qca_cld3_kiwi_v2` and starts the cold boot calibration (about 7 s);
-the image's NetworkManager connects about 25 s after `reboot`. Not
-yet: the display, Bluetooth and sound. This boot writes to `/data`:
-the image and f2fs's own metadata.
+the image's NetworkManager connects about 25 s after `reboot`. The
+two panels are DRM connectors (DSI-1 on `card0`, DSI-2 on `card1`);
+the desktop doesn't use them. Not yet: Bluetooth and sound. This boot
+writes to `/data`: the image and f2fs's own metadata.
 
 ## How it works
 

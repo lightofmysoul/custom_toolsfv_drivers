@@ -39,7 +39,6 @@ UH_GUEST_REGION = "/reserved-memory/uh_guest_region"
 LOG_BUF_LEN = "log_buf_len=4M"
 MODULE_DIR = "lib/modules/"
 MODULE_LIST = "toolsfv/modules"
-CRASHING_MODULES = ("msm_drm",)
 UBUNTU_IMAGE = "/data/local/tmp/new-world/default.ext4"
 
 
@@ -92,8 +91,7 @@ def canonical(name):
 
 def blocked_modules(files):
     lines = files.get(MODULE_DIR + "modules.blocklist", b"").decode().splitlines()
-    return {canonical(words[1]) for words in map(str.split, lines) if words[:1] == ["blocklist"] and len(words) > 1} | \
-        set(CRASHING_MODULES)
+    return {canonical(words[1]) for words in map(str.split, lines) if words[:1] == ["blocklist"] and len(words) > 1}
 
 
 def module_order(files, load_list, blocked):
@@ -362,7 +360,7 @@ def main():
             shell += [("toolsfv/ubuntu", 0o100644, f"{args.ubuntu}\n".encode(), (0, 0))]
         initrd = cpio([("dev", 0o040755, b"", (0, 0)), ("dev/console", 0o020600, b"", (5, 1)),
                        ("dev/kmsg", 0o020644, b"", (1, 11)), ("dev/null", 0o020666, b"", (1, 3)),
-                       ("mnt", 0o040755, b"", (0, 0)),
+                       ("mnt", 0o040755, b"", (0, 0)), ("proc", 0o040755, b"", (0, 0)),
                        ("sys", 0o040755, b"", (0, 0)), ("toolsfv", 0o040755, b"", (0, 0)),
                        (MODULE_LIST, 0o100644, "".join(f"{name}\n" for name in modules).encode(), (0, 0)),
                        ("init", 0o100755, init, (0, 0)), *shell])

@@ -71,7 +71,8 @@ def uevent(name, major, minor, partname=None):
 def run(init, files, done=DONE, timeout=10):
     root = pathlib.Path(tempfile.mkdtemp(prefix="init_test."))
     try:
-        for path, data in {**files, "init": init, "dev/kmsg": b"", "mnt/.keep": b"", "sys/.keep": b""}.items():
+        for path, data in {**files, "init": init, "dev/kmsg": b"", "mnt/.keep": b"", "proc/.keep": b"",
+                                "sys/.keep": b""}.items():
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             (root / path).write_bytes(data)
         for path in ("init", "bin/busybox"):
@@ -98,9 +99,10 @@ def main():
         shutil.rmtree(work)
     failed = 0
 
-    def expect(name, lines, wanted, end=(f"busybox init {ENOENT}", "rebooting at second N")):
+    def expect(name, lines, wanted, end=(f"busybox init {ENOENT}", "rebooting at second N"), cmdline=ENOENT):
         nonlocal failed
-        ok = lines == ["started at second N", f"sysfs mount {EPERM}", *wanted, *end]
+        ok = lines == ["started at second N", f"sysfs mount {EPERM}", f"proc mount {EPERM}",
+                       f"kernel command line bytes {cmdline}", *wanted, *end]
         failed += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {name}{'' if ok else ': ' + repr(lines)}")
 
@@ -122,6 +124,12 @@ def main():
     expect("no module list", run(init, {**disks, **logfs}),
            [f"module list {ENOENT}", "logfs partitions 1", f"logfs mount {EPERM}"])
     expect("no sysfs", run(init, modules), [*loaded, f"logfs partitions {ENOENT}"])
+    cmdline = b'kasan.s=off a.x=1 b_c.y="p q.r=s" a.flag b-c.z=2 .x=1 x=a.b a.=3 aa.x=4\n'
+    expect("module options from the command line",
+           run(init, {**modules, **disks, **logfs, "proc/cmdline": cmdline}),
+           ["module options a.ko 1", f"module a.ko {EPERM}", f"module missing.ko {ENOENT}", "module options b-c.ko 2",
+            f"module b-c.ko {EPERM}", "modules loaded 0", "modules failed 3", "logfs partitions 1",
+            f"logfs mount {EPERM}"], cmdline=len(cmdline))
     expect("busybox: started as init with PATH", run(init, {**modules, **disks, **logfs, "bin/busybox": stub}, "stub "),
            [*loaded, "logfs partitions 1", f"logfs mount {EPERM}"], ["stub init PATH=/bin"])
     print("all passed" if not failed else f"{failed} failed")

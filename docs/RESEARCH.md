@@ -142,6 +142,9 @@ All on 2026-10-25, each stage flashed and verified on the headset.
      loaded firmware, no cnss recovery), run 16 waited for `wlan0`
      (sshd at 28 s), run 17 binds `/vendor`: sshd at about 16 s, Wi-Fi
      connected at about 23 s with the efs MAC.
+   - Run 18 (`60d48799…`): module options from the command line;
+     `msm_drm` loads at 4.9 s with the boot panels, 337 modules, none
+     failed. `sec_efs` and `persist` mounted.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -261,6 +264,11 @@ Inputs:
 - Loads the modules in the order libmodprobe gives `modules.load`
   (hard deps reversed, soft pre/post deps), computed at build time.
   It equals the order of a normal boot's first stage.
+- Passes each module its `module.option=value` words from
+  `/proc/cmdline`, as libmodprobe and kmod do (the kernel applies them
+  only to built-in code). ABL's command line has options for
+  `msm_drm`, `sec_debug`, `softdog`, `common_muic`, the PD and battery
+  drivers and a few more.
 - Waits up to 30 s, busy, for `PARTNAME=logfs` in sysfs (no
   devtmpfs), mknods and mounts it (vfat is built in) and writes the
   kernel log to `linuxboot.log`, at most free space - 128 KiB (the
@@ -272,9 +280,17 @@ Inputs:
   shell ([SHELL.md](SHELL.md)).
 
 `--recovery-modules` loads `modules.load.recovery` like recovery does,
-which adds USB (`dwc3-msm`, the PHYs, the Type-C/PD stack) and much
-more. The blocklist (`llcc_perfmon`) and `msm_drm` (run 8) are left
-out.
+which adds USB (`dwc3-msm`, the PHYs, the Type-C/PD stack), the display
+and much more. The blocklist (`llcc_perfmon`) is left out.
+
+`msm_drm` crashed in run 8 only because `/init` passed no options:
+without `msm_drm.dsi_display0`/`dsi_display1` (ABL's boot panels) both
+DSI displays request `dsi_prop` firmware, both callbacks bind at once
+and the second `ss_panel_init` adds a list entry twice. With them it
+takes the boot display path (`boot_disp_en=1`), binds
+`XR2_SONY_ECX344A` and `_SUB` and keeps UEFI's continuous splash:
+`card0` (DSI-1, DP-1, Virtual-1) and `card1` (DSI-2), both panels
+connected, 3552x3840 at 90 Hz.
 
 ## /data in our boot
 
@@ -379,11 +395,16 @@ systemd as PID 1 straight from `rc`, without Android:
   about 7 s, then mission mode and `wlan0`. Calibration loads firmware
   across the switch, so `/vendor` is bound, not moved: a moved one made
   the first `kiwi/amss20.bin` load fail (run 15).
-- Still missing: the display (`msm_drm`), sound, Bluetooth, the remote
-  processors (offline; Android boots ADSP through
-  `/sys/kernel/boot_adsp/boot`). `sec_efs` (Android's `/efs`: IPD and
-  amplifier calibration) and `persist` (the sensors registry with the
-  IMU factory calibration) are not mounted.
+- Calibration, read-only at Android's paths: `efs` at
+  `/mnt/vendor/efs` (display, camera, BT and Wi-Fi addresses),
+  `sec_efs` at `/efs` (IPD, amplifiers) and `persist` at
+  `/mnt/vendor/persist` (the sensors registry with the IMU factory
+  calibration).
+- The image's Plasma session runs KWin's DRM backend on `card0`; it
+  leaves the DSI panels alone (still the splash's planes on
+  `crtc-0`).
+- Still missing: sound, Bluetooth, the remote processors (offline;
+  Android boots ADSP through `/sys/kernel/boot_adsp/boot`).
 
 `super` (`sda29`) is non-A/B: LP metadata 10.0 at 12 KiB, slot 0,
 `odm`, `product`, `system`, `system_ext`, `vendor` and `vendor_dlkm`,

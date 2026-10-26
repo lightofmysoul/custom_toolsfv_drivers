@@ -136,8 +136,12 @@ start_wifi() {
 
 ubuntu() {
 	image=$(realpath "$(cat /toolsfv/ubuntu)") || return
-	efs=/mnt/vendor/efs
-	mkdir -p $efs && mount -t ext4 -o ro,noload /dev/$(part efs) $efs || efs=
+	calibration=
+	for mount in efs:/mnt/vendor/efs sec_efs:/efs persist:/mnt/vendor/persist; do
+		target=${mount#*:}
+		mkdir -p $target && mount -t ext4 -o ro,noload /dev/$(part ${mount%%:*}) $target &&
+			calibration="$calibration $target"
+	done
 	start_wifi || log "ubuntu: Wi-Fi not started"
 	log "ubuntu: e2fsck $image"
 	run_logged /data/local/tmp/new-world/bin/e2fsck -f -y "$image"
@@ -145,7 +149,7 @@ ubuntu() {
 	loop=$(losetup -f) && losetup "$loop" "$image" && mkdir -p /newroot &&
 		mount -t ext4 -o noatime "$loop" /newroot && [ -x /newroot/usr/lib/systemd/systemd ] &&
 		umount /metadata && kernel_files && mount --rbind /vendor /newroot/vendor || return
-	for target in /sys /dev /data /vendor_dlkm $efs /proc; do
+	for target in /sys /dev /data /vendor_dlkm $calibration /proc; do
 		mkdir -p /newroot$target && mount --move $target /newroot$target || return
 	done
 	run_logged chroot /newroot /usr/sbin/depmod "$release"
