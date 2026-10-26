@@ -82,6 +82,25 @@ again, `--install` again. `--dry-run` checks everything and writes
 nothing. If a write fails, `tefi.py` says `WAS WRITTEN` and prints the
 `--restore` command for its backup.
 
+## Boot the stock kernel without ABL
+
+`ToolsFvPkg/Payloads/LinuxBoot` starts the kernel from `boot` with a
+captured device tree, its own `/init` and the `vendor_boot` ramdisk.
+`/init` loads the first-stage modules, writes the kernel log to
+`logfs:\linuxboot.log` and reboots. The build needs two files from
+this headset in `build/linux/` (not in git): `abl.dtb`
+(`/sys/firmware/fdt`) and `vendor_ramdisk.bin` (the
+`vendor_ramdisk_size` bytes after the first 4 KiB of `vendor_boot`).
+
+```
+scripts/build_linuxboot.py
+sudo ./tefi.py --install LinuxBootPayload.efi
+sudo reboot
+```
+
+If `vendor_boot` no longer matches, the payload returns and the boot
+goes on through ABL.
+
 ## Uninstall
 
 `sudo ./tefi.py --uninstall` removes the application and disarms. The
@@ -99,13 +118,14 @@ and list new modules in `ToolsFvPkg/ToolsFvPkg.dsc`.
   the application.
 - Print with `gST->ConOut`; the text goes to the UEFI log.
 - Loaded from memory: no DeviceHandle, FilePath or LoadOptions.
-- Don't call ExitBootServices.
+- Don't call ExitBootServices unless you never return (LinuxBoot).
 - A crash resets into a normal boot; a hang needs a forced power-off.
   It never runs twice.
 
 ## Tests
 
-`scripts/test_check_toolsfv.py` on the build host. On the headset
+`scripts/test_check_toolsfv.py` and `scripts/test_init.py` (needs user
+namespaces) on the build host. On the headset
 (copies and loop devices only):
 
 ```

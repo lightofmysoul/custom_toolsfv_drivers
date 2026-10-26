@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+import argparse
+import lzma
+import os
+import pathlib
+import struct
+import subprocess
+import tempfile
+import zlib
+
+import build_launcher
+import build_stage1 as stage1
+import tefi
+
+ROOT = stage1.ROOT
+LINUX = ROOT / "build/linux"
+PAYLOAD_EFI = build_launcher.EDK2_OUT / "LinuxBootPayload.efi"
+INIT_SOURCE = ROOT / "ToolsFvPkg/Payloads/LinuxBoot/Init/init.c"
+LLVM = pathlib.Path(os.environ.get("CLANGDWARF_BIN", "/usr/lib/llvm/23/bin/"))
+
+BUNDLE_HEADER = struct.Struct("<4s10I")
+BUNDLE_MAGIC = b"TFLB"
+BUNDLE_VERSION = 3
+SECTION_NAME = b".bundle"
+SECTION_FLAGS = 0x40000040
+FDT_MAGIC = 0xD00DFEED
+FDT_BEGIN_NODE, FDT_END_NODE, FDT_PROP, FDT_NOP, FDT_END = 1, 2, 3, 4, 9
+INITRD_PROPERTIES = ("linux,initrd-start", "linux,initrd-end")
+UH_GUEST_REGION = "/reserved-memory/uh_guest_region"
+LOG_BUF_LEN = "log_buf_len=4M"
+MODULE_DIR = "lib/modules/"
+MODULE_LIST = "toolsfv/modules"
+
+
+def align(value, alignment):
+    return -(-value // alignment) * alignment
+
+
+def build_init(work):
+    out = work / "init"
+    stage1.run(LLVM / "clang", "--target=aarch64-linux-gnu", "-O2", "-static", "-no-pie", "-nostdlib",
+               "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fuse-ld=lld", "-Wl,-e,_start",
+               "-Wl,--build-id=none", "-o", out, INIT_SOURCE)
+    stage1.run(LLVM / "llvm-strip", out)
+    return out.read_bytes()
+
+
+def cpio(entries):
+    out = bytearray()
+    for number, (name, mode, data, rdev) in enumerate([*entries, ("TRAILER!!!", 0, b"", (0, 0))], 1):
+        encoded = name.encode() + b"\0"
+        fields = (number, mode, 0, 0, 1, 0, len(data), 0, 0, *rdev, len(encoded), 0)
+        out += b"070701" + b"".join(b"%08X" % field for field in fields) + encoded
+        out += bytes(-len(out) % 4) + data
+        out += bytes(-len(out) % 4)
+    return bytes(out)
+
+
+def cpio_files(data):
+    files, offset = {}, 0
+    while offset < len(data):
+        if data[offset] == 0:
+            offset += 1
+            continue
+        if data[offset:offset + 6] != b"070701":
+            raise SystemExit(f"vendor ramdisk: bad cpio header at {offset:#x}")
+        fields = [int(data[offset + 6 + 8 * index:offset + 14 + 8 * index], 16) for index in range(13)]
+        size, name_size = fields[6], fields[11]
+        name = data[offset + 110:offset + 109 + name_size].decode()
+        start = align(offset + 110 + name_size, 4)
+        if name != "TRAILER!!!":
+            files[name] = data[start:start + size]
+        offset = align(start + size, 4)
+    return files
+
+
+def canonical(name):
+    name = name.rsplit("/", 1)[-1]
+    return (name[:-3] if name.endswith(".ko") else name).replace("-", "_")
+
+
+def module_order(files):
+    paths, deps, softdeps = {}, {}, {}
+    for line in files[MODULE_DIR + "modules.dep"].decode().splitlines():
+        module, _, rest = line.partition(":")
+        if module:
+            paths[canonical(module)] = module.rsplit("/", 1)[-1]
+            deps[canonical(module)] = [canonical(dep) for dep in rest.split()]
+    for line in files.get(MODULE_DIR + "modules.softdep", b"").decode().splitlines():
+        words, mode = line.split(), None
+        for word in words[2:] if words[:1] == ["softdep"] else []:
+            if word in ("pre:", "post:"):
+                mode = word
+            elif mode:
+                softdeps.setdefault((canonical(words[1]), mode), []).append(canonical(word))
+
+    order = []
+
+    def load(name, strict):
+        if name not in paths:
+            if strict:
+                raise SystemExit(f"vendor ramdisk: {name} is not in modules.dep")
+            return
+        if paths[name] in order:
+            return
+        for dep in reversed(deps[name]):
+            load(dep, True)
+        for dep in softdeps.get((name, "pre:"), []):
+            load(dep, False)
+        order.append(paths[name])
+        for dep in softdeps.get((name, "post:"), []):
+            load(dep, False)
+
+    for name in files[MODULE_DIR + "modules.load"].decode().split():
+        load(canonical(name), True)
+    missing = [name for name in order if MODULE_DIR + name not in files]
+    if missing:
+        raise SystemExit(f"vendor ramdisk: missing {', '.join(missing)}")
+    return order
+
+
+def vendor_ramdisk(path):
+    data = path.read_bytes()
+    unpacked = subprocess.run(["lz4", "-dc"], input=data, capture_output=True, check=True).stdout
+    return data, module_order(cpio_files(unpacked))
+
+
+def fdt_properties(dtb):
+    magic, total, struct_offset, strings_offset = struct.unpack_from(">4I", dtb)
+    if magic != FDT_MAGIC or total != len(dtb):
+        raise SystemExit("device tree: bad header")
+    path, offset, found = [], struct_offset, {}
+    while True:
+        token, = struct.unpack_from(">I", dtb, offset)
+        offset += 4
+        if token == FDT_BEGIN_NODE:
+            end = dtb.index(b"\0", offset)
+            path.append(dtb[offset:end].decode())
+            offset = align(end + 1, 4)
+        elif token == FDT_END_NODE:
+            path.pop()
+        elif token == FDT_PROP:
+            length, name_offset = struct.unpack_from(">2I", dtb, offset)
+            start = strings_offset + name_offset
+            name = dtb[start:dtb.index(b"\0", start)].decode()
+            found["/".join(path) or "/", name] = offset + 8, length
+            offset = align(offset + 8 + length, 4)
+        elif token == FDT_END:
+            return found
+        elif token != FDT_NOP:
+            raise SystemExit(f"device tree: bad token {token} at {offset - 4:#x}")
+
+
+def prepare_dtb(source, work, append):
+    dtb = work / "linux.dtb"
+    dtb.write_bytes(source.read_bytes())
+    bootargs = subprocess.run(["fdtget", "-t", "s", dtb, "/chosen", "bootargs"], capture_output=True, text=True,
+                              check=True).stdout.split()
+    bootargs = [arg for arg in bootargs if arg != "bootconfig" and not arg.startswith("log_buf_len=")]
+    bootargs += [LOG_BUF_LEN, *append]
+    stage1.run("fdtput", "-t", "s", dtb, "/chosen", "bootargs", " ".join(bootargs))
+    for name in INITRD_PROPERTIES:
+        stage1.run("fdtput", "-t", "x", dtb, "/chosen", name, "0", "0")
+    data = dtb.read_bytes()
+    properties = fdt_properties(data)
+    offsets = []
+    for name in INITRD_PROPERTIES:
+        offset, length = properties["/chosen", name]
+        if length != 8:
+            raise SystemExit(f"device tree: /chosen/{name} is {length} bytes")
+        offsets.append(offset)
+    offset, length = properties.get((UH_GUEST_REGION, "reg"), (0, 0))
+    if length != 16:
+        raise SystemExit(f"device tree: {UH_GUEST_REGION}/reg is {length} bytes")
+    offsets.append(offset)
+    return data, offsets
+
+
+def make_bundle(dtb, initrd, offsets, vendor):
+    dtb_offset = align(BUNDLE_HEADER.size, 8)
+    initrd_offset = align(dtb_offset + len(dtb), 8)
+    header = BUNDLE_HEADER.pack(BUNDLE_MAGIC, BUNDLE_VERSION, dtb_offset, len(dtb), initrd_offset, len(initrd), *offsets,
+                                len(vendor), zlib.crc32(vendor))
+    return header.ljust(dtb_offset, b"\0") + dtb.ljust(initrd_offset - dtb_offset, b"\0") + initrd
+
+
+def compress(work, bundle):
+    source, packed = work / "bundle.bin", work / "bundle.lzma"
+    source.write_bytes(bundle)
+    stage1.run(stage1.BIN / "LzmaCompress", "-e", "-o", packed, source)
+    data = packed.read_bytes()
+    if struct.unpack_from("<Q", data, 5)[0] != len(bundle) or lzma.decompress(data, lzma.FORMAT_ALONE) != bundle:
+        raise SystemExit("LzmaCompress output does not round-trip")
+    return data
+
+
+def add_section(image, name, data):
+    image = bytearray(image)
+    pe, = struct.unpack_from("<I", image, 0x3C)
+    count, = struct.unpack_from("<H", image, pe + 6)
+    optional_size, = struct.unpack_from("<H", image, pe + 20)
+    optional = pe + 24
+    section_alignment, file_alignment = struct.unpack_from("<2I", image, optional + 32)
+    headers, = struct.unpack_from("<I", image, optional + 60)
+    table = optional + optional_size
+    slot = table + 40 * count
+    if slot + 40 > headers or any(image[slot:slot + 40]):
+        raise SystemExit("no room for another section header")
+    sections = [struct.unpack_from("<8s4I", image, table + 40 * index) for index in range(count)]
+    virtual = align(max(address + max(size, raw_size) for _, size, address, raw_size, _ in sections), section_alignment)
+    raw = align(max(len(image), *(pointer + raw_size for *_, raw_size, pointer in sections)), file_alignment)
+    raw_size = align(len(data), file_alignment)
+    image[slot:slot + 40] = struct.pack("<8s6I2HI", name, len(data), virtual, raw_size, raw, 0, 0, 0, 0, SECTION_FLAGS)
+    struct.pack_into("<H", image, pe + 6, count + 1)
+    struct.pack_into("<I", image, optional + 8, struct.unpack_from("<I", image, optional + 8)[0] + raw_size)
+    struct.pack_into("<I", image, optional + 56, align(virtual + len(data), section_alignment))
+    struct.pack_into("<I", image, optional + 64, 0)
+    return bytes(image.ljust(raw, b"\0") + data.ljust(raw_size, b"\0"))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Build the LinuxBoot payload: the stock kernel from the boot "
+                                                 "partition, a captured device tree, our init and the vendor_boot "
+                                                 "ramdisk with its first stage modules")
+    parser.add_argument("--dtb", type=pathlib.Path, default=LINUX / "abl.dtb",
+                        help="device tree captured from /sys/firmware/fdt")
+    parser.add_argument("--vendor-ramdisk", type=pathlib.Path, default=LINUX / "vendor_ramdisk.bin",
+                        help="the vendor_boot ramdisk the device has, the payload refuses any other")
+    parser.add_argument("--output", type=pathlib.Path, default=LINUX / "LinuxBootPayload.efi")
+    parser.add_argument("--append", action="append", default=[], metavar="ARG", help="extra kernel argument")
+    args = parser.parse_args()
+
+    vendor, modules = vendor_ramdisk(args.vendor_ramdisk)
+    build_launcher.build_edk2()
+    with tempfile.TemporaryDirectory() as tmp:
+        work = pathlib.Path(tmp)
+        init = build_init(work)
+        initrd = cpio([("dev", 0o040755, b"", (0, 0)), ("dev/console", 0o020600, b"", (5, 1)),
+                       ("dev/kmsg", 0o020644, b"", (1, 11)), ("mnt", 0o040755, b"", (0, 0)),
+                       ("sys", 0o040755, b"", (0, 0)), ("toolsfv", 0o040755, b"", (0, 0)),
+                       (MODULE_LIST, 0o100644, "".join(f"{name}\n" for name in modules).encode(), (0, 0)),
+                       ("init", 0o100755, init, (0, 0))])
+        dtb, offsets = prepare_dtb(args.dtb, work, args.append)
+        bundle = make_bundle(dtb, initrd, offsets, vendor)
+        packed = compress(work, bundle)
+    image = add_section(PAYLOAD_EFI.read_bytes(), SECTION_NAME, packed)
+    kind = tefi.check_payload(image)
+    args.output.write_bytes(image)
+    print(f"init {len(init)}, initrd {len(initrd)}, dtb {len(dtb)}, bundle {len(bundle)} -> {len(packed)} bytes, "
+          f"{len(modules)} modules, vendor ramdisk {len(vendor)} bytes crc32 {zlib.crc32(vendor):#010x}")
+    print(tefi.describe_file(str(args.output), image) + f", {kind}")
+
+
+if __name__ == "__main__":
+    main()

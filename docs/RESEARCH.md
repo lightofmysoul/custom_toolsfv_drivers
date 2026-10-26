@@ -82,6 +82,27 @@ All on 2026-10-25, each stage flashed and verified on the headset.
    a normal boot (UEFI 1239 ms, `BootReason: 0x0`); the hung boot's
    log is lost. Both left `payload.ran` and consumed quest_param;
    neither ran twice.
+7. Stock kernel without ABL (`Payloads/LinuxBoot`, 2026-10-26), same
+   launcher; logs in `build/headset_logs/` (not in git).
+   - Run 1 (`7e29c2ee…`): data abort at Image+0x16380 right after the
+     jump. MdePkg's `BaseCacheMaintenanceLib` range functions are
+     `ASSERT (FALSE)` stubs on ARM, so nothing was cleaned; ArmPkg's
+     `ArmCacheMaintenanceLib` since.
+   - Runs 2-3 (`34c98c87…`, `ddbe67c5…`): TZ non-secure WDT bite about
+     20 s later, no `/init`. The kernel's `uh_call` loops until uH
+     returns 0, and only ABL initializes uH.
+   - Run 4 (`fb60cd23…`, with the uH calls): clean PS_HOLD reset,
+     reason 0, the log lost: `/init`'s reboot or a panic.
+   - Runs 5-6 (`52908306…`, `61bc70bd…`): `/init` sleeping 1 s at a
+     time (run 6: `reboot=warm`, 3 sleeps then reboot) hung until
+     power was cut. Not isolated.
+   - Run 7 (`972d45ca…`): the remaining ABL steps and the vendor_boot
+     ramdisk. `Run /init` at 0.448 s, 114 of 114 first-stage modules,
+     UFS at 0.77 s, `logfs:\linuxboot.log` (98940 bytes) at 0.82 s,
+     then a warm reset through Samsung's reboot path (the log is also
+     in `/proc/last_kmsg`) and a normal boot. The timeline of an ABL
+     boot; no new errors, and none of ABL's `x1-x3 nonzero` and
+     `Kernel image misaligned` warnings.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -129,6 +150,64 @@ Other Dispatch callers: `BootFromRemovableMedia`,
   `QUEST_TOKEN_FAIL` → normal boot, no QuestUSB.
 - Keys are read before that: VolUp+VolDown → Odin, VolUp+Power →
   recovery (also clears the reason).
+
+## LinuxBoot payload (`ToolsFvPkg/Payloads/LinuxBoot`)
+
+What ABL's `BootLinux` 0x14d30 does before the jump, and what the
+payload does:
+
+- Layout (`UpdateBootParams`): variables `KernelBaseAddr` and
+  `KernelSize` (`gQcomTokenSpaceGuid`, 0xA8000000 and 0x10000000);
+  kernel at base + text_offset, ramdisk at the region end - (its
+  size rounded to a page + a page), DTB 2 MiB + a page below it.
+  `GZipPkgCheck` 0x16e10 adds a random physical offset
+  (`KaslrGetAddr` 0x14750: (rand & 0x3F) << 15) and records it at
+  0xB01FF000 (`kaslr_region`: magic 0xCDEFCDEF, offset). Neither
+  the kernel, its modules nor uH reads it. The payload uses offset 0
+  and writes the record.
+- `ClearRticMpData` → `TxMpdatatoQhee` 0x3a290: SCM 0x02001901,
+  param id 0x43, {kernel physical base, MP data 0, 0}, once per boot.
+  This DT has no `qcom,rtic-id`, so ABL never sends MP data.
+- `GetVmData` 0x3cb90: SCM 0x02000609, `Results[1]` is the hypervisor
+  boot info ("Hyp version: 1"). Its DTBOs are already in the
+  captured DT.
+- uH (`maybe_ReserveUhRegions` 0x22450, `uh_call` 0x21cc0, SMC
+  0xC300C000): command 0, command 2 per RAM partition (base, length),
+  command 4 (&base, &size) → guest region 0xB1000000+0x1E00000, which
+  goes into `/reserved-memory/uh_guest_region`.
+- `SignalNormalBooting` 0x14a70: event group
+  `7AB77467-16CC-4B13-A983-38D1E3072DA1`. DisplayDxe then keeps the
+  panel on at ExitBootServices (`normal_uefi_exit (1)`, otherwise
+  `(0)` and the panel is switched off).
+- After ExitBootServices: `DisableHypUartUsageForLogging` 0x3ce40
+  (SMC 0x86000000) when the VM query worked, `PreparePlatformHardware`
+  0x113d0 (clean, caches and MMU off), jump with x0 = DTB.
+- Not done: AVB and `KeyMasterSetRotAndBootState` (needed for
+  `/data`), bksecapp `bl_boot_complete`, the logo, x1/x2 = memory
+  base/kernel offset (the kernel only warns about them).
+
+Inputs:
+
+- DTB: `/sys/firmware/fdt` captured on the headset, the DT ABL
+  passed (it holds identifiers, so it stays in `build/linux`). The
+  build drops `bootconfig`, sets `log_buf_len=4M` and zeroes the
+  initrd properties, which the payload fills in. The kernel zeroed
+  `kaslr-seed` in it, so there is no KASLR.
+- Initrd: our uncompressed cpio (`/init`, `/dev` nodes, the module
+  list), then the `vendor_boot` ramdisk read at boot (lz4, 13.8 MB).
+  The bundle pins its size and CRC32; any other `vendor_boot` → no
+  boot, back to ABL.
+
+`/init` (`Init/init.c`, no libc):
+
+- Loads the modules in the order libmodprobe gives `modules.load`
+  (hard deps reversed, soft pre/post deps), computed at build time.
+  It equals the order of a normal boot's first stage.
+- Waits up to 30 s, busy, for `PARTNAME=logfs` in sysfs (no
+  devtmpfs), mknods and mounts it (vfat is built in) and writes the
+  kernel log to `linuxboot.log`, at most free space - 128 KiB (the
+  tail if it must cut), then reboots. With these modules a reboot is
+  warm, so the log is also in the next boot's `/proc/last_kmsg`.
 
 ## Evidence
 
