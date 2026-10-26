@@ -256,6 +256,68 @@ which adds USB (`dwc3-msm`, the PHYs, the Type-C/PD stack) and much
 more. The blocklist (`llcc_perfmon`) and `msm_drm` (run 8) are left
 out.
 
+## /data in our boot
+
+Layers, as Android sets them up (`fstab.qcom` in the vendor ramdisk):
+
+- `userdata` (`sda36`): dm-default-key `aes-xts-plain64`, `allow_discards
+  sector_size:4096 iv_large_sectors`, over the whole partition; the
+  64-byte key is vold's metadata key in `/metadata` (ext4,
+  `vold/metadata_encryption/key`). No f2fs superblock is visible
+  without it.
+- f2fs with file encryption v2 (`aes-256-xts:aes-256-cts`,
+  `inlinecrypt_optimized`, no hardware-wrapped keys). The system key
+  (`/data/unencrypted/key`) covers `/data/local/tmp`;
+  `/data/unencrypted/ref` holds its key identifier.
+
+vold key directories: `secdiscardable` (16 KiB), `keymaster_key_blob`
+(the TA's blob + SHA-256 of it, which Samsung's HAL appends and
+checks), `encrypted_key` (12-byte nonce, AES-256-GCM of the key,
+16-byte tag), `version`, and Samsung's `rot` (16 bytes; vold's
+`checkRotStr` compares it, the TA enforces the binding itself). The
+application ID is SHA-512 of "Android secdiscardable SHA512" padded
+with zeros to 128 bytes, then `secdiscardable`. Decrypt: begin
+(DECRYPT, the blob, GCM, MAC length 128, no padding, the nonce, the
+application ID), update with ciphertext and tag, finish.
+
+KeyMint is Samsung's TA `skeymast` (`libskeymint_cli.so`, symbols
+kept), loaded from `/vendor/firmware_mnt/image` (`apnhlos`, vfat):
+
+- Distinguished name `alt.<64 hex>.skeymast`, 77 bytes. The kernel's
+  `qseecom_start_app` (`smcinvoke_kernel.c`) passes a 64-byte buffer
+  to `IQSEEComCompatAppLoader.loadFromBuffer` and fails with
+  `SMCI_OBJECT_ERROR_SIZE_OUT`. `../dev/qsee_cli/user_qsee.ko`
+  (outside this repo, built the `user_smc` way) does the same with
+  256 bytes: client env (`get_client_env_object`), loader UID 122,
+  `lookupTA` or `loadFromBuffer` with the image from
+  `firmware_request_from_smcinvoke`, then `sendRequest`. Objects made
+  in kernel context must be invoked from it (a userspace ioctl on
+  them oopses) and released before the process's files go away.
+- Requests: `[u64 length][DER]` in 102528-byte in and out buffers.
+  `KM_INDATA ::= SEQUENCE { ver 3, km_ver 100, cmd, pid INTEGER,
+  int0 [0], long0 [1], long1 [2] INTEGER OPTIONAL, bin0 [3], bin1 [4],
+  bin2 [5], key [6] OCTET STRING OPTIONAL, par [8], ak_par [9] SET OF
+  KM_PARAM OPTIONAL, sk_bin [10] IMPLICIT SEQUENCE OF OCTET STRING
+  OPTIONAL }`; `KM_OUTDATA` (`ver, cmd, pid, err`, `int0 [0]`, `long0
+  [1]`, `bin0 [2]`, `bin1 [3]`, `par [4]`, `log [5]` = the TA's log
+  lines); `KM_PARAM ::= SEQUENCE { tag INTEGER, i [0] INTEGER OPTIONAL
+  (enum, uint, bool, date), b [1] OCTET STRING OPTIONAL (bytes) }`.
+  Commands: 3 characteristics, 8 begin (int0 purpose, key, par;
+  long0 = handle), 9 update and 10 finish (long0 handle, bin0 input,
+  finish bin1 signature; output bin0), 15 configure.
+- Every connection must configure first (bin0 build type, par:
+  0x30000325/0x300002C1 os version 140000, 0x30000326/0x300002C2
+  patch 202602, 0x30000332/0x300002CE vendor patch 20260205, from
+  vbmeta's properties). Its log shows the TA's root of trust (locked,
+  green, verified boot key and hash). Begin needs Samsung's tag
+  0x60000320, the current time in milliseconds.
+
+`Init/unlock_data.c` does it on the headset: `metadata KEYDIR DEVICE
+NAME` creates `/dev/mapper/NAME` (`-r` read-only), `fbe KEYDIR
+MOUNTPOINT` adds the key with `FS_IOC_ADD_ENCRYPTION_KEY` and prints
+its identifier. Run 10's boot: identifier equal to vold's `ref`,
+`/data/local/tmp` readable, the Ubuntu images' ext4 magic intact.
+
 ## Evidence
 
 - Retail (`last_kernel`, logfs `UefiLog*.txt`):
