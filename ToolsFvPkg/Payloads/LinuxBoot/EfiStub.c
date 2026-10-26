@@ -198,7 +198,8 @@ StartKernel (
 
 EFI_STATUS
 BootEfiStub (
-  IN EFI_HANDLE  ImageHandle
+  IN EFI_HANDLE         ImageHandle,
+  IN LINUX_BOOT_BUNDLE  *Bundle
   )
 {
   EFI_FILE_PROTOCOL  *Root;
@@ -263,6 +264,7 @@ BootEfiStub (
     OptionsSize
     );
 
+  Log ("linuxboot: root of trust: %r\n", SetRootOfTrust (Bundle));
   InitrdHandle = NULL;
   Status       = gBS->InstallConfigurationTable (&mFdtTableGuid, Dtb);
   if (!EFI_ERROR (Status) && (mInitrd != NULL)) {

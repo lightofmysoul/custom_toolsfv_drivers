@@ -273,6 +273,16 @@ SetKeymasterRoot (
   IN UINT32                  OsVersion
   );
 
+EFI_STATUS
+SetRootOfTrust (
+  IN LINUX_BOOT_BUNDLE  *Bundle
+  );
+
+EFI_STATUS
+ReadBootOsVersion (
+  OUT UINT32  *OsVersion
+  );
+
 VOID
 WriteKaslrInfo (
   VOID
@@ -285,7 +295,8 @@ SignalNormalBooting (
 
 EFI_STATUS
 BootEfiStub (
-  IN EFI_HANDLE  ImageHandle
+  IN EFI_HANDLE         ImageHandle,
+  IN LINUX_BOOT_BUNDLE  *Bundle
   );
 
 EFI_STATUS

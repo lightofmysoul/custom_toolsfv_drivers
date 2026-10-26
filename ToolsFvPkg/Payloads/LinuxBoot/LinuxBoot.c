@@ -39,7 +39,7 @@ LinuxBootEntryPoint (
   }
 
   if ((Bundle->Flags & BUNDLE_FLAG_EFI_STUB) != 0) {
-    Status = BootEfiStub (ImageHandle);
+    Status = BootEfiStub (ImageHandle, Bundle);
   } else {
     Status = BootAndroid (ImageHandle, Bundle);
   }

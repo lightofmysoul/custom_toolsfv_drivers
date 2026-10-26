@@ -261,6 +261,15 @@ def shell_entries(work, busybox, musl_cc, blocked):
             ("toolsfv/blocklist", 0o100644, "".join(f"{name}\n" for name in sorted(blocked)).encode(), (0, 0))]
 
 
+def data_entries(work, musl_cc, qsee_module, vbmeta, ubuntu):
+    entries = [("bin/unlock_data", 0o100755, build_tool(work, musl_cc, "unlock_data", "dm.c"), (0, 0)),
+               ("toolsfv/user_qsee.ko", 0o100644, stripped_module(work, qsee_module), (0, 0)),
+               ("toolsfv/keymint", 0o100644, keymint_configuration(vbmeta), (0, 0))]
+    if ubuntu:
+        entries.append(("toolsfv/ubuntu", 0o100644, f"{ubuntu}\n".encode(), (0, 0)))
+    return entries
+
+
 def initrd_entries(init, modules):
     return [("dev", 0o040755, b"", (0, 0)), ("dev/console", 0o020600, b"", (5, 1)),
             ("dev/kmsg", 0o020644, b"", (1, 11)), ("dev/null", 0o020666, b"", (1, 3)),
@@ -388,11 +397,7 @@ def main():
         init = build_init(work)
         shell = shell_entries(work, args.busybox, args.musl_cc, blocked) if args.busybox else []
         if args.qsee_module:
-            shell += [("bin/unlock_data", 0o100755, build_tool(work, args.musl_cc, "unlock_data", "dm.c"), (0, 0)),
-                      ("toolsfv/user_qsee.ko", 0o100644, stripped_module(work, args.qsee_module), (0, 0)),
-                      ("toolsfv/keymint", 0o100644, keymint_configuration(args.vbmeta), (0, 0))]
-        if args.ubuntu:
-            shell += [("toolsfv/ubuntu", 0o100644, f"{args.ubuntu}\n".encode(), (0, 0))]
+            shell += data_entries(work, args.musl_cc, args.qsee_module, args.vbmeta, args.ubuntu)
         initrd = cpio([*initrd_entries(init, modules), *shell])
         dtb, offsets = prepare_dtb(args.dtb, work, args.append)
         bundle = make_bundle(flags, dtb, initrd, offsets, vendor, keymaster)

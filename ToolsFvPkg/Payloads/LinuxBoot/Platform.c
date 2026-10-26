@@ -67,6 +67,8 @@ typedef struct {
 
 STATIC EFI_GUID  mRamPartitionGuid  = RAM_PARTITION_PROTOCOL_GUID;
 STATIC EFI_GUID  mNormalBootingGuid = NORMAL_BOOTING_EVENT_GUID;
+STATIC EFI_GUID  mQseecomGuid       = QSEECOM_PROTOCOL_GUID;
+STATIC EFI_GUID  mVerifiedBootGuid  = VERIFIED_BOOT_PROTOCOL_GUID;
 
 UINT64
 CallSmc (
@@ -274,6 +276,32 @@ SetKeymasterRoot (
     VbhStatus
     );
   Log ("linuxboot: keymaster milestone: %r\n", VerifiedBoot->SendMilestone (VerifiedBoot));
+}
+
+EFI_STATUS
+SetRootOfTrust (
+  IN LINUX_BOOT_BUNDLE  *Bundle
+  )
+{
+  QSEECOM_PROTOCOL        *Qseecom;
+  VERIFIED_BOOT_PROTOCOL  *VerifiedBoot;
+  UINT32                  OsVersion;
+  EFI_STATUS              Status;
+
+  Status = ReadBootOsVersion (&OsVersion);
+  if (!EFI_ERROR (Status)) {
+    Status = gBS->LocateProtocol (&mQseecomGuid, NULL, (VOID **)&Qseecom);
+  }
+
+  if (!EFI_ERROR (Status)) {
+    Status = gBS->LocateProtocol (&mVerifiedBootGuid, NULL, (VOID **)&VerifiedBoot);
+  }
+
+  if (!EFI_ERROR (Status)) {
+    SetKeymasterRoot (Qseecom, VerifiedBoot, Bundle, OsVersion);
+  }
+
+  return Status;
 }
 
 VOID

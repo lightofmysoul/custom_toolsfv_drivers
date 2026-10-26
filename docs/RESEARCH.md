@@ -485,6 +485,14 @@ then cnss defers the driver for cold boot calibration (Android's
   `msm_drm` left out so the panels stay off) load without a failure by
   4.2 s, `rc` brings up NCM on `a600000.dwc3` and mounts `vendor` and
   `vendor_dlkm`; the shell answers about 20 s after `reboot`.
+- Run 5, Ubuntu (`--qsee-source --ubuntu`): the payload replays the
+  KeyMint root of trust (the one ABL step the stub path keeps, `/data`
+  needs it); `user_qsee.ko` is built against this kernel. The initrd
+  carries all 403 modules but `msm_drm`; `rc` copies them into
+  `/usr/lib/modules`, loads Wi-Fi from `wlan.ko` and mounts devtmpfs on
+  `/dev`. ssh about 17 s after `reboot`, systemd `running` with no
+  failed unit, Wi-Fi up; user and PID namespaces, cgroup v2 (cpuset,
+  cpu, io, memory, pids) and POSIX ACLs work.
 
 ## Evidence
 

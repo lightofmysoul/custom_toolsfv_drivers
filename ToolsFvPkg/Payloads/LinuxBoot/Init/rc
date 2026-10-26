@@ -13,11 +13,13 @@ log() {
 mkdir -p /proc /tmp
 mount -t proc proc /proc
 mount -t tmpfs tmpfs /tmp
-mount -t tmpfs -o mode=755 dev /dev
+if ! mount -t devtmpfs devtmpfs /dev 2>/dev/null; then
+	mount -t tmpfs -o mode=755 dev /dev
+	mdev -s
+fi
 mkdir /dev/pts
 mount -t devpts devpts /dev/pts
 mount -t configfs configfs /sys/kernel/config
-mdev -s
 hostname toolsfv
 
 gadget=/sys/kernel/config/usb_gadget/toolsfv
@@ -121,8 +123,12 @@ kernel_files() {
 	modules=/newroot/usr/lib/modules/$release
 	mkdir -p /newroot/usr/lib/firmware $modules &&
 		{ [ -L $firmware ] || [ -e $firmware ] || ln -s /vendor/firmware $firmware; } &&
-		mount -t tmpfs -o mode=755 modules $modules && mkdir $modules/vendor_dlkm &&
-		ln -s /vendor_dlkm/lib/modules/*.ko $modules/vendor_dlkm/ || return
+		mount -t tmpfs -o mode=755 modules $modules || return
+	if [ -e /toolsfv/kernel_modules ]; then
+		cp /lib/modules/*.ko $modules/
+		return
+	fi
+	mkdir $modules/vendor_dlkm && ln -s /vendor_dlkm/lib/modules/*.ko $modules/vendor_dlkm/ || return
 	for name in $(cat /toolsfv/blocklist); do
 		rm -f $modules/vendor_dlkm/$name.ko $modules/vendor_dlkm/${name//_/-}.ko
 	done
@@ -131,7 +137,9 @@ kernel_files() {
 start_wifi() {
 	echo 1 > /sys/kernel/cnss/recovery
 	cat /mnt/vendor/efs/wifi/.mac.info > /sys/wifi/mac_addr
-	insmod /vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko && echo 1 > /sys/kernel/cnss/fs_ready
+	wlan=/vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko
+	[ -e /toolsfv/kernel_modules ] && wlan=/lib/modules/wlan.ko
+	insmod $wlan && echo 1 > /sys/kernel/cnss/fs_ready
 }
 
 ubuntu() {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import pathlib
+import shutil
 import subprocess
 import tempfile
 
@@ -12,17 +13,30 @@ KERNEL_TREE = stage1.ROOT.parent / "opensource_drops/samsung_kernel"
 EFI_ARGUMENTS = "efi=noruntime,novamap"
 FAT_CAPACITY = 7795 * 4096
 DISPLAY_MODULES = {"msm_drm"}
+QSEE_MODULE = "user_qsee"
+
+
+def kernel_make(tree, out, *targets):
+    stage1.run("make", "-s", "-C", tree, f"O={out}", "ARCH=arm64", "LLVM=1", "LLVM_IAS=1",
+               "CROSS_COMPILE=aarch64-linux-gnu-", *targets)
 
 
 def kernel_modules(tree, out, work):
-    stage1.run("make", "-s", "-C", tree, f"O={out}", "ARCH=arm64", "LLVM=1", "LLVM_IAS=1",
-               "CROSS_COMPILE=aarch64-linux-gnu-", f"INSTALL_MOD_PATH={work}", "INSTALL_MOD_STRIP=1",
-               "modules_install")
+    kernel_make(tree, out, f"INSTALL_MOD_PATH={work}", "INSTALL_MOD_STRIP=1", "modules_install")
     root = work / "lib/modules" / (out / "include/config/kernel.release").read_text().strip()
     files = {linuxboot.MODULE_DIR + name: (root / name).read_bytes() for name in ("modules.dep", "modules.softdep")}
     files.update((linuxboot.MODULE_DIR + module.name, module.read_bytes()) for module in root.rglob("*.ko"))
     builtin = {linuxboot.canonical(name) for name in (root / "modules.builtin").read_text().split()}
     return files, builtin
+
+
+def qsee_module(tree, out, source, work):
+    module = work / QSEE_MODULE
+    module.mkdir()
+    for name in (f"{QSEE_MODULE}.c", "Makefile"):
+        shutil.copy(source / name, module / name)
+    kernel_make(tree, out, f"M={module}", "modules")
+    return module / f"{QSEE_MODULE}.ko"
 
 
 def main():
@@ -43,12 +57,24 @@ def main():
     parser.add_argument("--busybox", type=pathlib.Path,
                         help="static aarch64 busybox: /init then starts busybox init with the USB network shell "
                              "and mounts vendor and vendor_dlkm")
+    parser.add_argument("--qsee-source", type=pathlib.Path,
+                        help=f"directory with {QSEE_MODULE}.c and its Makefile, built against this kernel: the "
+                             "shell then unlocks and mounts /data read-only")
+    parser.add_argument("--vbmeta", type=pathlib.Path, default=linuxboot.LINUX / "vbmeta.img",
+                        help="the device's vbmeta partition, for the KeyMint version and patch levels")
+    parser.add_argument("--ubuntu", nargs="?", const=linuxboot.UBUNTU_IMAGE, metavar="IMAGE",
+                        help=f"boot this ext4 image on /data with systemd (default {linuxboot.UBUNTU_IMAGE}), "
+                             "with this kernel's modules in /usr/lib/modules; /data is then read-write")
     parser.add_argument("--musl-cc", type=pathlib.Path, default=build_busybox.KEXEC / "aarch64-musl-clang",
-                        help="aarch64 musl compiler wrapper for map_super and panels_off")
+                        help="aarch64 musl compiler wrapper for map_super, panels_off and unlock_data")
     parser.add_argument("--output", type=pathlib.Path, default=linuxboot.LINUX / "efi_stub")
     parser.add_argument("--append", action="append", default=[], metavar="ARG", help="extra kernel argument")
     args = parser.parse_args()
     out = args.kernel_out or args.kernel_tree / "out/galaxyxr"
+    if args.qsee_source and not args.busybox:
+        raise SystemExit("--qsee-source needs --busybox")
+    if args.ubuntu and not args.qsee_source:
+        raise SystemExit("--ubuntu needs --qsee-source")
 
     _, stock = linuxboot.ramdisk_files(args.vendor_ramdisk)
     blocked = linuxboot.blocked_modules(stock)
@@ -66,10 +92,19 @@ def main():
         modules = linuxboot.module_order(files, load_list, left_out)
         display = sorted(set(linuxboot.module_order(files, load_list, blocked)) - set(modules))
         shell = linuxboot.shell_entries(work, args.busybox, args.musl_cc, blocked) if args.busybox else []
+        if args.qsee_source:
+            shell += linuxboot.data_entries(work, args.musl_cc,
+                                            qsee_module(args.kernel_tree, out, args.qsee_source, work),
+                                            args.vbmeta, args.ubuntu)
+        shipped = modules
+        if args.ubuntu:
+            shipped = sorted(name.removeprefix(linuxboot.MODULE_DIR) for name in files if name.endswith(".ko") and
+                             linuxboot.canonical(name) not in left_out)
+            shell.append(("toolsfv/kernel_modules", 0o100644, b"", (0, 0)))
         initrd = linuxboot.cpio([*linuxboot.initrd_entries(linuxboot.build_init(work), modules), *shell,
                                  ("lib", 0o040755, b"", (0, 0)), ("lib/modules", 0o040755, b"", (0, 0)),
                                  *((linuxboot.MODULE_DIR + name, 0o100644, files[linuxboot.MODULE_DIR + name], (0, 0))
-                                   for name in modules)])
+                                   for name in shipped)])
         packed_initrd = subprocess.run(["zstd", "-19", "-q", "-c"], input=initrd, capture_output=True,
                                        check=True).stdout
         kernel = linuxboot.compress(work, (out / "arch/arm64/boot/Image").read_bytes())
@@ -87,8 +122,8 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     for name, data in files.items():
         (args.output / name).write_bytes(data)
-    print(f"{len(modules)} modules from {load_list}, initrd {len(initrd)} -> {len(packed_initrd)}, "
-          f"kernel -> {len(kernel)}, {used} of {FAT_CAPACITY} bytes in {args.output}")
+    print(f"{len(modules)} modules from {load_list} ({len(shipped)} in the initrd), initrd {len(initrd)} -> "
+          f"{len(packed_initrd)}, kernel -> {len(kernel)}, {used} of {FAT_CAPACITY} bytes in {args.output}")
     if display:
         print(f"left out without --display: {' '.join(display)}")
     if missing:

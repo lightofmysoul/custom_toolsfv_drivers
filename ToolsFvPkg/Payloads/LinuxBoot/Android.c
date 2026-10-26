@@ -241,6 +241,27 @@ ReadKernel (
   return ReadBlocks (BlockIo, (UINT64)BOOT_PAGE_SIZE + *KernelSize, Buffer, Pages);
 }
 
+EFI_STATUS
+ReadBootOsVersion (
+  OUT UINT32  *OsVersion
+  )
+{
+  EFI_BLOCK_IO_PROTOCOL  *BlockIo;
+  BOOT_IMAGE_HEADER      Header;
+  EFI_STATUS             Status;
+
+  Status = ReadHeader (BOOT_LABEL, &BlockIo, &Header, sizeof (Header));
+  if (!EFI_ERROR (Status) && (CompareMem (Header.Magic, BOOT_MAGIC, sizeof (Header.Magic)) != 0)) {
+    Status = EFI_UNSUPPORTED;
+  }
+
+  if (!EFI_ERROR (Status)) {
+    *OsVersion = Header.OsVersion;
+  }
+
+  return Status;
+}
+
 STATIC
 EFI_STATUS
 ReadVendorRamdisk (
