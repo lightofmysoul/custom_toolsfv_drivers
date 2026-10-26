@@ -7,7 +7,15 @@
   ENTRY_POINT    = LinuxBootEntryPoint
 
 [Sources]
+  LinuxBoot.h
   LinuxBoot.c
+  Android.c
+  Bundle.c
+  EfiStub.c
+  Files.c
+  Log.c
+  MemoryMap.c
+  Platform.c
 
 [Packages]
   MdePkg/MdePkg.dec
@@ -24,4 +32,11 @@
 
 [Protocols]
   gEfiBlockIoProtocolGuid
+  gEfiDevicePathProtocolGuid
   gEfiLoadedImageProtocolGuid
+  gEfiLoadFile2ProtocolGuid
+  gEfiSimpleFileSystemProtocolGuid
+
+[Guids]
+  gEfiFileInfoGuid
+  gEfiFileSystemInfoGuid

@@ -105,6 +105,14 @@ sudo reboot
 If `vendor_boot` no longer matches, the payload returns and the boot
 goes on through ABL.
 
+## Boot our own kernel
+
+`build_linuxboot.py --efi-stub` makes a payload that boots `Image` or
+`Image.lzma`, `dtb`, `initrd` and `cmdline` from the `LINUXBOOT`
+partition (FAT on `sdd4`) through the kernel's EFI stub;
+`scripts/build_efi_stub.py` builds these files. `--log` copies the
+payload's output to `logfs:\linuxboot.log`; delete it after reading.
+
 ## Uninstall
 
 `sudo ./tefi.py --uninstall` removes the application and disarms. The

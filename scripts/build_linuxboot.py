@@ -21,9 +21,11 @@ INIT_DIR = ROOT / "ToolsFvPkg/Payloads/LinuxBoot/Init"
 INIT_SOURCE = INIT_DIR / "init.c"
 LLVM = pathlib.Path(os.environ.get("CLANGDWARF_BIN", "/usr/lib/llvm/23/bin/"))
 
-BUNDLE_HEADER = struct.Struct("<4s11I32s32s32s")
+BUNDLE_HEADER = struct.Struct("<4s12I32s32s32s")
 BUNDLE_MAGIC = b"TFLB"
-BUNDLE_VERSION = 4
+BUNDLE_VERSION = 5
+BUNDLE_FLAG_EFI_STUB = 1
+BUNDLE_FLAG_LOG = 2
 AVB_HEADER_SIZE = 256
 AVB_PROPERTY_TAG = 0
 SECURITY_PATCH = "com.android.build.boot.security_patch"
@@ -137,7 +139,7 @@ def module_order(files, load_list, blocked):
     return order
 
 
-def vendor_ramdisk(path, load_list):
+def ramdisk_files(path):
     data = path.read_bytes()
     if data[:8] == b"VNDRBOOT":
         page_size, size = struct.unpack_from("<I", data, 12)[0], struct.unpack_from("<I", data, 24)[0]
@@ -145,7 +147,11 @@ def vendor_ramdisk(path, load_list):
         if start + size > len(data):
             raise SystemExit(f"{path}: the vendor ramdisk ends past the end of the file")
         data = data[start:start + size]
-    files = cpio_files(subprocess.run(["lz4", "-dc"], input=data, capture_output=True, check=True).stdout)
+    return data, cpio_files(subprocess.run(["lz4", "-dc"], input=data, capture_output=True, check=True).stdout)
+
+
+def vendor_ramdisk(path, load_list):
+    data, files = ramdisk_files(path)
     blocked = blocked_modules(files)
     return data, module_order(files, load_list, blocked), blocked
 
@@ -239,14 +245,26 @@ def fdt_properties(dtb):
             raise SystemExit(f"device tree: bad token {token} at {offset - 4:#x}")
 
 
-def prepare_dtb(source, work, append):
-    dtb = work / "linux.dtb"
-    dtb.write_bytes(source.read_bytes())
+def kernel_arguments(dtb, append):
     bootargs = subprocess.run(["fdtget", "-t", "s", dtb, "/chosen", "bootargs"], capture_output=True, text=True,
                               check=True).stdout.split()
     bootargs = [arg for arg in bootargs if arg != "bootconfig" and not arg.startswith("log_buf_len=")]
-    bootargs += [LOG_BUF_LEN, *append]
-    stage1.run("fdtput", "-t", "s", dtb, "/chosen", "bootargs", " ".join(bootargs))
+    return " ".join([*bootargs, LOG_BUF_LEN, *append])
+
+
+def initrd_entries(init, modules):
+    return [("dev", 0o040755, b"", (0, 0)), ("dev/console", 0o020600, b"", (5, 1)),
+            ("dev/kmsg", 0o020644, b"", (1, 11)), ("dev/null", 0o020666, b"", (1, 3)),
+            ("mnt", 0o040755, b"", (0, 0)), ("proc", 0o040755, b"", (0, 0)),
+            ("sys", 0o040755, b"", (0, 0)), ("toolsfv", 0o040755, b"", (0, 0)),
+            (MODULE_LIST, 0o100644, "".join(f"{name}\n" for name in modules).encode(), (0, 0)),
+            ("init", 0o100755, init, (0, 0))]
+
+
+def prepare_dtb(source, work, append):
+    dtb = work / "linux.dtb"
+    dtb.write_bytes(source.read_bytes())
+    stage1.run("fdtput", "-t", "s", dtb, "/chosen", "bootargs", kernel_arguments(dtb, append))
     for name in INITRD_PROPERTIES:
         stage1.run("fdtput", "-t", "x", dtb, "/chosen", name, "0", "0")
     data = dtb.read_bytes()
@@ -264,11 +282,11 @@ def prepare_dtb(source, work, append):
     return data, offsets
 
 
-def make_bundle(dtb, initrd, offsets, vendor, keymaster):
+def make_bundle(flags, dtb, initrd, offsets, vendor, keymaster):
     dtb_offset = align(BUNDLE_HEADER.size, 8)
     initrd_offset = align(dtb_offset + len(dtb), 8)
-    header = BUNDLE_HEADER.pack(BUNDLE_MAGIC, BUNDLE_VERSION, dtb_offset, len(dtb), initrd_offset, len(initrd), *offsets,
-                                len(vendor), zlib.crc32(vendor), *keymaster)
+    header = BUNDLE_HEADER.pack(BUNDLE_MAGIC, BUNDLE_VERSION, flags, dtb_offset, len(dtb), initrd_offset, len(initrd),
+                                *offsets, len(vendor), zlib.crc32(vendor), *keymaster)
     return header.ljust(dtb_offset, b"\0") + dtb.ljust(initrd_offset - dtb_offset, b"\0") + initrd
 
 
@@ -309,7 +327,8 @@ def add_section(image, name, data):
 def main():
     parser = argparse.ArgumentParser(description="Build the LinuxBoot payload: the stock kernel from the boot "
                                                  "partition, a captured device tree, our init and the vendor_boot "
-                                                 "ramdisk with its first stage modules")
+                                                 "ramdisk with its first stage modules; or with --efi-stub the kernel "
+                                                 "on the LINUXBOOT partition")
     parser.add_argument("--dtb", type=pathlib.Path, default=LINUX / "abl.dtb",
                         help="device tree captured from /sys/firmware/fdt")
     parser.add_argument("--vendor-ramdisk", type=pathlib.Path, default=LINUX / "vendor_ramdisk.bin",
@@ -330,9 +349,22 @@ def main():
                              "/data is then read-write")
     parser.add_argument("--musl-cc", type=pathlib.Path, default=build_busybox.KEXEC / "aarch64-musl-clang",
                         help="aarch64 musl compiler wrapper for map_super and unlock_data")
-    parser.add_argument("--output", type=pathlib.Path, default=LINUX / "LinuxBootPayload.efi")
+    parser.add_argument("--efi-stub", action="store_true",
+                        help="boot Image or Image.lzma, dtb, initrd and cmdline from the LINUXBOOT partition (the FAT "
+                             "filesystem on sdd4, see build_efi_stub.py) through the kernel's EFI stub instead of the "
+                             "stock kernel from boot")
+    parser.add_argument("--log", action="store_true",
+                        help="copy the payload's console output to logfs:\\linuxboot.log, with --efi-stub also the EFI "
+                             "stub's messages and the UEFI memory map; delete the file after reading it")
+    parser.add_argument("--output", type=pathlib.Path,
+                        help="default build/linux/LinuxBootPayload.efi, with --efi-stub LinuxBootEfiStub.efi")
     parser.add_argument("--append", action="append", default=[], metavar="ARG", help="extra kernel argument")
     args = parser.parse_args()
+    if args.efi_stub and (args.busybox or args.append or args.recovery_modules):
+        raise SystemExit("--efi-stub boots the initrd and cmdline from LINUXBOOT; --recovery-modules, --busybox and "
+                         "--append are for the stock kernel")
+    output = args.output or LINUX / ("LinuxBootEfiStub.efi" if args.efi_stub else "LinuxBootPayload.efi")
+    flags = (BUNDLE_FLAG_EFI_STUB if args.efi_stub else 0) | (BUNDLE_FLAG_LOG if args.log else 0)
 
     load_list = "modules.load.recovery" if args.recovery_modules else "modules.load"
     vendor, modules, blocked = vendor_ramdisk(args.vendor_ramdisk, load_list)
@@ -360,22 +392,18 @@ def main():
                       ("toolsfv/keymint", 0o100644, keymint_configuration(args.vbmeta), (0, 0))]
         if args.ubuntu:
             shell += [("toolsfv/ubuntu", 0o100644, f"{args.ubuntu}\n".encode(), (0, 0))]
-        initrd = cpio([("dev", 0o040755, b"", (0, 0)), ("dev/console", 0o020600, b"", (5, 1)),
-                       ("dev/kmsg", 0o020644, b"", (1, 11)), ("dev/null", 0o020666, b"", (1, 3)),
-                       ("mnt", 0o040755, b"", (0, 0)), ("proc", 0o040755, b"", (0, 0)),
-                       ("sys", 0o040755, b"", (0, 0)), ("toolsfv", 0o040755, b"", (0, 0)),
-                       (MODULE_LIST, 0o100644, "".join(f"{name}\n" for name in modules).encode(), (0, 0)),
-                       ("init", 0o100755, init, (0, 0)), *shell])
+        initrd = cpio([*initrd_entries(init, modules), *shell])
         dtb, offsets = prepare_dtb(args.dtb, work, args.append)
-        bundle = make_bundle(dtb, initrd, offsets, vendor, keymaster)
+        bundle = make_bundle(flags, dtb, initrd, offsets, vendor, keymaster)
         packed = compress(work, bundle)
     image = add_section(PAYLOAD_EFI.read_bytes(), SECTION_NAME, packed)
     kind = tefi.check_payload(image)
-    args.output.write_bytes(image)
+    output.write_bytes(image)
     print(f"init {len(init)}, initrd {len(initrd)}, dtb {len(dtb)}, bundle {len(bundle)} -> {len(packed)} bytes, "
           f"{len(modules)} modules from {load_list}, vendor ramdisk {len(vendor)} bytes crc32 {zlib.crc32(vendor):#010x}, "
-          f"security patch {keymaster[0]:#x}")
-    print(tefi.describe_file(str(args.output), image) + f", {kind}")
+          f"security patch {keymaster[0]:#x}, {'EFI stub kernel from LINUXBOOT' if args.efi_stub else 'stock kernel'}"
+          f"{', log to logfs' if args.log else ''}")
+    print(tefi.describe_file(str(output), image) + f", {kind}")
 
 
 if __name__ == "__main__":

@@ -438,6 +438,49 @@ is the same in both (64 names; present here: `llcc_perfmon`,
 then cnss defers the driver for cold boot calibration (Android's
 `cnss-daemon` and the Wi-Fi HAL writing `ON` to `/dev/wlan`).
 
+## Our kernel through the EFI stub
+
+`--efi-stub`: the payload boots a kernel through its EFI stub from the
+`LINUXBOOT` partition. Both the stock GKI kernel and a
+`galaxyxr_defconfig` build of the Samsung kernel tree have one.
+
+- `LINUXBOOT`: `pad` on LUN 3 (`sdd4`, 30.5 MiB), FAT16 with 4 KiB
+  sectors like logfs, labelled `LINUXBOOT`. The pads were zeros, have
+  no file in the PIT and no LUN is write-protected
+  (`lun_write_protect` 0 on all six). Neither a normal boot nor
+  Android wrote to it. UEFI's FAT driver binds to it after
+  `ConnectController`; five partitions are named `pad`, the payload
+  takes the one whose FAT label is `LINUXBOOT`.
+- Handover: the DTB as the FDT configuration table (the stock UEFI
+  installs none), the initrd through `LoadFile2` on the
+  `LINUX_EFI_INITRD_MEDIA_GUID` device path, the command line as
+  `LoadOptions`, then `LoadImage`/`StartImage`. The stub does the rest.
+  `efi=noruntime,novamap`: no runtime services, no
+  `SetVirtualAddressMap`. 5.10 prints "installing virtual address map"
+  either way.
+- None of ABL's steps: no uH calls, no RTIC kernel base, no hypervisor
+  boot info or UART handover, no KeyMint root of trust or milestone,
+  no `kaslr_region` record. No "normal booting" event, so DisplayDxe
+  switches the panels off at ExitBootServices.
+- Memory: the stub kernel takes RAM from the UEFI memory map only.
+  That map lacks about 1 GiB of ABL's `/memory`, among it Samsung's
+  debug region at 0x800000000-0x800B00000. `sec_log_buf` and the other
+  SEC debug drivers reach their reserved regions there through
+  `phys_to_virt` (not `no-map`), which faults when the RAM isn't in
+  the linear map, and `CONFIG_PANIC_TIMEOUT=-1` reboots at once: runs
+  1 and 2 reset a few seconds after the stub with no log. The payload
+  now wraps `GetMemoryMap` while the stub runs and adds the parts of
+  the RAM partitions (what ABL builds `/memory` from) that the map
+  doesn't cover, as `EfiLoaderData`. The DT's reserved regions carve
+  them up as under ABL.
+- Run 3: `5.10.240-galaxyxr+`, 14.0 of 15.7 GiB available, `/init` at
+  0.26 s, the stock first-stage list (113 modules, `sec_log_buf` built
+  in) without a failure, `linuxboot.log` at 0.45 s. With `sec_log_buf`
+  built in, the next boot's `last_kmsg` has that kernel's log and the
+  payload's UEFI lines. The only warnings: Samsung's factory sensor
+  drivers (`ak09970`, `adsp_factory`) create sysfs `name` attributes
+  writable without a store function.
+
 ## Evidence
 
 - Retail (`last_kernel`, logfs `UefiLog*.txt`):
