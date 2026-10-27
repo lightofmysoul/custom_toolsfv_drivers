@@ -129,7 +129,6 @@ start_usb() {
 	echo "$udc" > $gadget/UDC
 	ifname=$(cat $ncm/ifname)
 	ifconfig "$ifname" 10.66.0.2 netmask 255.255.255.0 up
-	route add default gw 10.66.0.1
 	log "UDC '$udc', $ifname: $(ifconfig "$ifname" | tr -s ' \n' ' ')"
 }
 

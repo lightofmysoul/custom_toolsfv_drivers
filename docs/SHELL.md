@@ -118,12 +118,11 @@ IMAGE`), mounts it and hands over to its systemd. sshd answers on
 normal system. If a step fails before the switch, the shell stays
 (`toolsfv rc: ubuntu:` lines in `dmesg`).
 
-Ubuntu gets all of the RAM, the USB network with a default route via
-10.66.0.1, `/data`, `/vendor` (with `/vendor/firmware_mnt`),
-`/vendor_dlkm` and, read-only at Android's paths, the calibration
-partitions: `efs` (`/mnt/vendor/efs`), `sec_efs` (`/efs`) and
-`persist` (`/mnt/vendor/persist`); nothing else of Android. For the
-kernel:
+Ubuntu gets all of the RAM, the USB network, `/data`, `/vendor` (with
+`/vendor/firmware_mnt`), `/vendor_dlkm` and, read-only at Android's
+paths, the calibration partitions: `efs` (`/mnt/vendor/efs`),
+`sec_efs` (`/efs`) and `persist` (`/mnt/vendor/persist`); nothing
+else of Android. For the kernel:
 
 - firmware: `firmware_class.path` is `/vendor/firmware_mnt/image` (the
   kernel command line, as on Android), then the standard
