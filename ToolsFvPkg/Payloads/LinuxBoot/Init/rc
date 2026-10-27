@@ -114,7 +114,7 @@ start_usb() {
 	echo 0x04e8 > $gadget/idVendor
 	echo 0x6860 > $gadget/idProduct
 	echo SAMSUNG > $gadget/strings/0x409/manufacturer
-	echo toolsfv > $gadget/strings/0x409/product
+	echo "Galaxy XR Light" > $gadget/strings/0x409/product
 	echo toolsfv > $gadget/strings/0x409/serialnumber
 	echo NCM > $config/strings/0x409/configuration
 	echo 02:66:10:00:00:02 > $ncm/dev_addr
