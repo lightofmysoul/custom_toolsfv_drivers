@@ -376,8 +376,9 @@ def main():
     parser.add_argument("--ubuntu", nargs="?", const=UBUNTU_IMAGE, metavar="IMAGE",
                         help=f"boot this ext4 image on /data with systemd (default {UBUNTU_IMAGE}); "
                              "/data is then read-write")
-    parser.add_argument("--musl-cc", type=pathlib.Path, default=build_busybox.KEXEC / "aarch64-musl-clang",
-                        help="aarch64 musl compiler wrapper for map_super and unlock_data")
+    parser.add_argument("--musl-cc", type=pathlib.Path,
+                        help="aarch64 musl C compiler for map_super, panels_off and unlock_data (default: Bootlin's "
+                             "toolchain, which build_busybox.py downloads into build/toolchain)")
     parser.add_argument("--efi-stub", action="store_true",
                         help="boot Image or Image.lzma, dtb, initrd and cmdline from the LINUXBOOT partition (the FAT "
                              "filesystem on sdd4, see build_efi_stub.py) through the kernel's EFI stub instead of the "
@@ -403,12 +404,13 @@ def main():
     if args.ubuntu and not args.qsee_module:
         raise SystemExit("--ubuntu needs --qsee-module")
     build_launcher.build_edk2()
+    musl_cc = (args.musl_cc or build_busybox.musl_cc()) if args.busybox else None
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         init = build_init(work)
-        shell = shell_entries(work, args.busybox, args.musl_cc, blocked) if args.busybox else []
+        shell = shell_entries(work, args.busybox, musl_cc, blocked) if args.busybox else []
         if args.qsee_module:
-            shell += data_entries(work, args.musl_cc, args.qsee_module, args.vbmeta, args.ubuntu)
+            shell += data_entries(work, musl_cc, args.qsee_module, args.vbmeta, args.ubuntu)
         initrd = cpio([*initrd_entries(init, modules, late), *shell])
         dtb, offsets = prepare_dtb(args.dtb, work, args.append)
         bundle = make_bundle(flags, dtb, initrd, offsets, vendor, keymaster)

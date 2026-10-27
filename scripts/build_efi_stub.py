@@ -65,8 +65,9 @@ def main():
     parser.add_argument("--ubuntu", nargs="?", const=linuxboot.UBUNTU_IMAGE, metavar="IMAGE",
                         help=f"boot this ext4 image on /data with systemd (default {linuxboot.UBUNTU_IMAGE}), "
                              "with this kernel's modules in /usr/lib/modules; /data is then read-write")
-    parser.add_argument("--musl-cc", type=pathlib.Path, default=build_busybox.KEXEC / "aarch64-musl-clang",
-                        help="aarch64 musl compiler wrapper for map_super, panels_off and unlock_data")
+    parser.add_argument("--musl-cc", type=pathlib.Path,
+                        help="aarch64 musl C compiler for map_super, panels_off and unlock_data (default: Bootlin's "
+                             "toolchain, which build_busybox.py downloads into build/toolchain)")
     parser.add_argument("--output", type=pathlib.Path, default=linuxboot.LINUX / "efi_stub")
     parser.add_argument("--append", action="append", default=[], metavar="ARG", help="extra kernel argument")
     args = parser.parse_args()
@@ -81,6 +82,7 @@ def main():
     left_out = blocked if args.display else blocked | DISPLAY_MODULES
     load_list = "modules.load.recovery" if args.recovery_modules else "modules.load"
     wanted = stock[linuxboot.MODULE_DIR + load_list].decode().split()
+    musl_cc = (args.musl_cc or build_busybox.musl_cc()) if args.busybox else None
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         files, builtin = kernel_modules(args.kernel_tree, out, work)
@@ -96,9 +98,9 @@ def main():
         else:
             modules, late = linuxboot.module_order(files, load_list, left_out), []
         display = sorted(set(linuxboot.module_order(files, load_list, blocked)) - set(modules) - set(late))
-        shell = linuxboot.shell_entries(work, args.busybox, args.musl_cc, blocked) if args.busybox else []
+        shell = linuxboot.shell_entries(work, args.busybox, musl_cc, blocked) if args.busybox else []
         if args.qsee_source:
-            shell += linuxboot.data_entries(work, args.musl_cc,
+            shell += linuxboot.data_entries(work, musl_cc,
                                             qsee_module(args.kernel_tree, out, args.qsee_source, work),
                                             args.vbmeta, args.ubuntu)
         shipped = modules + late

@@ -23,11 +23,11 @@ start [Ubuntu](#ubuntu) from `/data`.
   sudo grep -o 'androidboot.vbmeta.digest = "[0-9a-f]*"' /proc/bootconfig | cut -d'"' -f2 > vbmeta.digest
   ```
 
-- An aarch64 musl toolchain for busybox and `unlock_data`.
-  `build_busybox.py` and `build_linuxboot.py` default to the busybox
-  checkout and `aarch64-musl-clang` wrapper of
-  `/mnt/more_data/sm-i610/kernel_kexec_project/busybox_and_stuff`
-  (`--source`, `--cc`, `--musl-cc` to change).
+- Internet access the first time: `build_busybox.py` downloads
+  Bootlin's aarch64 musl toolchain and the busybox 1.38.0 release into
+  `build/` and checks them against their SHA-256. The same toolchain
+  builds `map_super`, `panels_off` and `unlock_data` (`--musl-cc` for
+  another).
 - For `/data`: `../dev/qsee_cli/user_qsee_patched.ko`, built by its
   `build.sh` (the `user_smc` kernel tree setup).
 
