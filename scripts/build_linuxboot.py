@@ -41,6 +41,8 @@ UH_GUEST_REGION = "/reserved-memory/uh_guest_region"
 LOG_BUF_LEN = "log_buf_len=4M"
 MODULE_DIR = "lib/modules/"
 MODULE_LIST = "toolsfv/modules"
+LATE_MODULE_LIST = "toolsfv/modules.late"
+FIRST_STAGE = "modules.load"
 UBUNTU_IMAGE = "/data/local/tmp/new-world/default.ext4"
 
 
@@ -139,6 +141,12 @@ def module_order(files, load_list, blocked):
     return order
 
 
+def module_stages(files, load_list, blocked):
+    order = module_order(files, load_list, blocked)
+    first = set(module_order(files, FIRST_STAGE, blocked))
+    return [name for name in order if name in first], [name for name in order if name not in first]
+
+
 def ramdisk_files(path):
     data = path.read_bytes()
     if data[:8] == b"VNDRBOOT":
@@ -150,10 +158,12 @@ def ramdisk_files(path):
     return data, cpio_files(subprocess.run(["lz4", "-dc"], input=data, capture_output=True, check=True).stdout)
 
 
-def vendor_ramdisk(path, load_list):
+def vendor_ramdisk(path, load_list, late):
     data, files = ramdisk_files(path)
     blocked = blocked_modules(files)
-    return data, module_order(files, load_list, blocked), blocked
+    if late:
+        return data, *module_stages(files, load_list, blocked), blocked
+    return data, module_order(files, load_list, blocked), [], blocked
 
 
 def vbmeta_contents(path):
@@ -270,12 +280,13 @@ def data_entries(work, musl_cc, qsee_module, vbmeta, ubuntu):
     return entries
 
 
-def initrd_entries(init, modules):
+def initrd_entries(init, modules, late):
+    lists = [(MODULE_LIST, modules), *([(LATE_MODULE_LIST, late)] if late else [])]
     return [("dev", 0o040755, b"", (0, 0)), ("dev/console", 0o020600, b"", (5, 1)),
             ("dev/kmsg", 0o020644, b"", (1, 11)), ("dev/null", 0o020666, b"", (1, 3)),
             ("mnt", 0o040755, b"", (0, 0)), ("proc", 0o040755, b"", (0, 0)),
             ("sys", 0o040755, b"", (0, 0)), ("toolsfv", 0o040755, b"", (0, 0)),
-            (MODULE_LIST, 0o100644, "".join(f"{name}\n" for name in modules).encode(), (0, 0)),
+            *((path, 0o100644, "".join(f"{name}\n" for name in names).encode(), (0, 0)) for path, names in lists),
             ("init", 0o100755, init, (0, 0))]
 
 
@@ -385,7 +396,7 @@ def main():
     flags = (BUNDLE_FLAG_EFI_STUB if args.efi_stub else 0) | (BUNDLE_FLAG_LOG if args.log else 0)
 
     load_list = "modules.load.recovery" if args.recovery_modules else "modules.load"
-    vendor, modules, blocked = vendor_ramdisk(args.vendor_ramdisk, load_list)
+    vendor, modules, late, blocked = vendor_ramdisk(args.vendor_ramdisk, load_list, args.busybox)
     keymaster = keymaster_root(args.vbmeta, args.vbmeta_digest)
     if args.qsee_module and not args.busybox:
         raise SystemExit("--qsee-module needs --busybox")
@@ -398,7 +409,7 @@ def main():
         shell = shell_entries(work, args.busybox, args.musl_cc, blocked) if args.busybox else []
         if args.qsee_module:
             shell += data_entries(work, args.musl_cc, args.qsee_module, args.vbmeta, args.ubuntu)
-        initrd = cpio([*initrd_entries(init, modules), *shell])
+        initrd = cpio([*initrd_entries(init, modules, late), *shell])
         dtb, offsets = prepare_dtb(args.dtb, work, args.append)
         bundle = make_bundle(flags, dtb, initrd, offsets, vendor, keymaster)
         packed = compress(work, bundle)
@@ -406,7 +417,8 @@ def main():
     kind = tefi.check_payload(image)
     output.write_bytes(image)
     print(f"init {len(init)}, initrd {len(initrd)}, dtb {len(dtb)}, bundle {len(bundle)} -> {len(packed)} bytes, "
-          f"{len(modules)} modules from {load_list}, vendor ramdisk {len(vendor)} bytes crc32 {zlib.crc32(vendor):#010x}, "
+          f"{len(modules) + len(late)} modules from {load_list} ({len(late)} once /vendor is mounted), "
+          f"vendor ramdisk {len(vendor)} bytes crc32 {zlib.crc32(vendor):#010x}, "
           f"security patch {keymaster[0]:#x}, {'EFI stub kernel from LINUXBOOT' if args.efi_stub else 'stock kernel'}"
           f"{', log to logfs' if args.log else ''}")
     print(tefi.describe_file(str(output), image) + f", {kind}")

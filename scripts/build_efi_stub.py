@@ -87,21 +87,26 @@ def main():
         known = {linuxboot.canonical(line.partition(":")[0])
                  for line in files[linuxboot.MODULE_DIR + "modules.dep"].decode().splitlines()}
         missing = [name for name in wanted if linuxboot.canonical(name) not in known | builtin]
-        files[linuxboot.MODULE_DIR + load_list] = "\n".join(
-            name for name in wanted if linuxboot.canonical(name) in known).encode()
-        modules = linuxboot.module_order(files, load_list, left_out)
-        display = sorted(set(linuxboot.module_order(files, load_list, blocked)) - set(modules))
+        for name in {linuxboot.FIRST_STAGE, load_list}:
+            files[linuxboot.MODULE_DIR + name] = "\n".join(
+                module for module in stock[linuxboot.MODULE_DIR + name].decode().split()
+                if linuxboot.canonical(module) in known).encode()
+        if args.busybox:
+            modules, late = linuxboot.module_stages(files, load_list, left_out)
+        else:
+            modules, late = linuxboot.module_order(files, load_list, left_out), []
+        display = sorted(set(linuxboot.module_order(files, load_list, blocked)) - set(modules) - set(late))
         shell = linuxboot.shell_entries(work, args.busybox, args.musl_cc, blocked) if args.busybox else []
         if args.qsee_source:
             shell += linuxboot.data_entries(work, args.musl_cc,
                                             qsee_module(args.kernel_tree, out, args.qsee_source, work),
                                             args.vbmeta, args.ubuntu)
-        shipped = modules
+        shipped = modules + late
         if args.ubuntu:
             shipped = sorted(name.removeprefix(linuxboot.MODULE_DIR) for name in files if name.endswith(".ko") and
                              linuxboot.canonical(name) not in left_out)
             shell.append(("toolsfv/kernel_modules", 0o100644, b"", (0, 0)))
-        initrd = linuxboot.cpio([*linuxboot.initrd_entries(linuxboot.build_init(work), modules), *shell,
+        initrd = linuxboot.cpio([*linuxboot.initrd_entries(linuxboot.build_init(work), modules, late), *shell,
                                  ("lib", 0o040755, b"", (0, 0)), ("lib/modules", 0o040755, b"", (0, 0)),
                                  *((linuxboot.MODULE_DIR + name, 0o100644, files[linuxboot.MODULE_DIR + name], (0, 0))
                                    for name in shipped)])
@@ -122,7 +127,8 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     for name, data in files.items():
         (args.output / name).write_bytes(data)
-    print(f"{len(modules)} modules from {load_list} ({len(shipped)} in the initrd), initrd {len(initrd)} -> "
+    print(f"{len(modules) + len(late)} modules from {load_list} ({len(late)} once /vendor is mounted, "
+          f"{len(shipped)} in the initrd), initrd {len(initrd)} -> "
           f"{len(packed_initrd)}, kernel -> {len(kernel)}, {used} of {FAT_CAPACITY} bytes in {args.output}")
     if display:
         print(f"left out without --display: {' '.join(display)}")

@@ -285,6 +285,17 @@ Inputs:
 which adds USB (`dwc3-msm`, the PHYs, the Type-C/PD stack), the display
 and much more. The blocklist (`llcc_perfmon`) is left out.
 
+With busybox, `/init` loads only what is also in `modules.load`, a
+normal boot's first stage; `rc` mounts `/vendor` and then runs
+`/init /toolsfv/modules.late` for the rest, as Android loads
+`vendor_dlkm` in its second stage. Started like that (not as PID 1),
+`/init` loads just the list it is given, with the same options. Some
+drivers compare a firmware file with their chip at probe: before
+`/vendor` the touchkey (`abov_tk_t396`) gave up and never bound (no
+`sec_touchkey`), and the pogo PD controller (`pdic_s2mm006`) skipped
+its check. With the firmware there the PD controller finds the chip's
+version (41) and skips the flash, as on Android.
+
 `msm_drm` crashed in run 8 only because `/init` passed no options:
 without `msm_drm.dsi_display0`/`dsi_display1` (ABL's boot panels) both
 DSI displays request `dsi_prop` firmware, both callbacks bind at once
@@ -493,6 +504,9 @@ then cnss defers the driver for cold boot calibration (Android's
   `/dev`. ssh about 17 s after `reboot`, systemd `running` with no
   failed unit, Wi-Fi up; user and PID namespaces, cgroup v2 (cpuset,
   cpu, io, memory, pids) and POSIX ACLs work.
+- Run 6, the two stages: the first 113 modules by 0.50 s, `/vendor` at
+  0.62 s, the other 222 by 4.43 s, USB at 4.46 s, systemd at 5.9 s.
+  The touchkey probes and `sec_touchkey` is there.
 
 ## Evidence
 

@@ -71,16 +71,19 @@ normal system by itself (so a boot without USB doesn't leave it stuck).
   `/dev/disk/by-*`). UFS is `/dev/sda`…`sdf`; to find a partition:
   `grep -l PARTNAME=logfs /sys/class/block/*/uevent` → `sde16`.
 - The 337 modules recovery loads (`lsmod`), with the options from the
-  kernel command line, as on Android. The display driver takes over
+  kernel command line, as on Android: `/init` the 114 of a normal
+  boot's first stage, the startup script the rest once `/vendor` is
+  mounted. The display driver takes over
   UEFI's splash (`/dev/dri/card0`, `card1`), then the startup script
   switches both panels off (`panels_off`): the OLEDs stay black instead
   of burning in the splash. No Android services.
 - `/vendor` and `/vendor_dlkm` (read-only, mapped from `super` by
-  `map_super`) and `apnhlos` at `/vendor/firmware_mnt`, about 5 s into
-  the boot. The startup script then answers the firmware requests that
-  drivers made before that from these two directories, as Android's
-  ueventd would, and turns the sysfs fallback off; later loads find
-  `/vendor/firmware` through `/lib/firmware`.
+  `map_super`) and `apnhlos` at `/vendor/firmware_mnt`, right after
+  the first stage. The startup script then answers the firmware
+  requests that first-stage drivers made before that from these two
+  directories, as Android's ueventd would, and turns the sysfs fallback
+  off; the drivers loaded after it find `/vendor/firmware` through
+  `/lib/firmware`.
 - `/data`, read-only, right after: the startup script loads
   `user_qsee.ko`, mounts `metadata` at `/metadata`, has `unlock_data`
   decrypt vold's metadata
@@ -144,7 +147,8 @@ writes to `/data`: the image and f2fs's own metadata.
 The LinuxBoot application loads the kernel from `boot` and does ABL's
 pre-boot steps, then starts it with our initramfs: `/init`, busybox,
 `/toolsfv/rc`, `/etc/inittab` and the `vendor_boot` ramdisk. `/init`
-loads the modules and starts busybox init.
-`rc` mounts, runs `mdev -s`, sets up an NCM gadget (04e8:6860) and
-10.66.0.2; `inittab` starts the three shell servers. Details in
+loads the first-stage modules and starts busybox init.
+`rc` mounts, runs `mdev -s`, mounts `/vendor`, has `/init` load the
+other modules, sets up an NCM gadget (04e8:6860) and 10.66.0.2;
+`inittab` starts the three shell servers. Details in
 [RESEARCH.md](RESEARCH.md).

@@ -68,7 +68,7 @@ def uevent(name, major, minor, partname=None):
     return (text + (f"PARTN={minor}\nPARTNAME={partname}\n" if partname else "")).encode()
 
 
-def run(init, files, done=DONE, timeout=10):
+def run(init, files, done=DONE, timeout=10, args=()):
     root = pathlib.Path(tempfile.mkdtemp(prefix="init_test."))
     try:
         for path, data in {**files, "init": init, "dev/kmsg": b"", "mnt/.keep": b"", "proc/.keep": b"",
@@ -79,7 +79,7 @@ def run(init, files, done=DONE, timeout=10):
             if (root / path).exists():
                 (root / path).chmod(0o755)
         kmsg = root / "dev/kmsg"
-        process = subprocess.Popen(["unshare", "--user", "--map-root-user", "--mount", "chroot", root, "/init"])
+        process = subprocess.Popen(["unshare", "--user", "--map-root-user", "--mount", "chroot", root, "/init", *args])
         deadline = time.monotonic() + timeout
         while done not in kmsg.read_text() and process.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -132,6 +132,13 @@ def main():
             f"logfs mount {EPERM}"], cmdline=len(cmdline))
     expect("busybox: started as init with PATH, no log on logfs",
            run(init, {**modules, **disks, **logfs, "bin/busybox": stub}, "stub "), loaded, ["stub init PATH=/bin"])
+    lines = run(init, {**modules, "toolsfv/late": b"b-c.ko\nmissing.ko\n", "proc/cmdline": b"b_c.y=1 a.x=2\n"},
+                "modules failed", args=("/toolsfv/late",))
+    ok = lines == ["module options b-c.ko 1", f"module b-c.ko {EPERM}", f"module missing.ko {ENOENT}",
+                   "modules loaded 0", "modules failed 2"]
+    failed += not ok
+    print(f"{'ok  ' if ok else 'FAIL'} not init, given a list: loads it with its options and exits"
+          f"{'' if ok else ': ' + repr(lines)}")
     print("all passed" if not failed else f"{failed} failed")
     raise SystemExit(failed != 0)
 

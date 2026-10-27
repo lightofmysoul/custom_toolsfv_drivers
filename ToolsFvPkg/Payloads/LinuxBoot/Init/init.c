@@ -10,10 +10,12 @@
 #define SYS_WRITE          64
 #define SYS_SYNC           81
 #define SYS_FSYNC          82
+#define SYS_EXIT_GROUP     94
 #define SYS_CLOCK_GETTIME  113
 #define SYS_SYSLOG         116
 #define SYS_SCHED_YIELD    124
 #define SYS_REBOOT         142
+#define SYS_GETPID         172
 #define SYS_EXECVE         221
 #define SYS_FINIT_MODULE   273
 #elif defined (__x86_64__)
@@ -21,6 +23,7 @@
 #define SYS_WRITE          1
 #define SYS_CLOSE          3
 #define SYS_SCHED_YIELD    24
+#define SYS_GETPID         39
 #define SYS_EXECVE         59
 #define SYS_FSYNC          74
 #define SYS_FSTATFS        138
@@ -31,6 +34,7 @@
 #define SYS_REBOOT         169
 #define SYS_GETDENTS64     217
 #define SYS_CLOCK_GETTIME  228
+#define SYS_EXIT_GROUP     231
 #define SYS_OPENAT         257
 #define SYS_MKNODAT        259
 #define SYS_FINIT_MODULE   313
@@ -299,8 +303,8 @@ options_for (const char *file)
   return count;
 }
 
-static void
-load_modules (void)
+static long
+load_modules (const char *list)
 {
   char           path[LINE_SIZE];
   char           *name;
@@ -313,10 +317,10 @@ load_modules (void)
   long           loaded = 0;
   long           failed = 0;
 
-  size = read_file (MODULE_LIST, module_list, sizeof (module_list));
+  size = read_file (list, module_list, sizeof (module_list));
   if ((size <= 0) || (size == sizeof (module_list) - 1)) {
     report ("module list", "", size);
-    return;
+    return 1;
   }
 
   for (name = module_list; *name != 0; name = next) {
@@ -355,6 +359,7 @@ load_modules (void)
 
   report ("modules loaded", "", loaded);
   report ("modules failed", "", failed);
+  return failed;
 }
 
 static const char *
@@ -547,19 +552,25 @@ save_log (unsigned long device)
 }
 
 __attribute__ ((noreturn)) void
-_start (void)
+start (long *stack)
 {
+  char           **argv = (char **)(stack + 1);
   unsigned long  device = 0;
   long           matches;
   long           busybox;
 
   kmsg = open_file ("/dev/kmsg", O_WRONLY, 0);
+  if ((stack[0] > 1) && (sys (SYS_GETPID, 0, 0, 0, 0, 0) != 1)) {
+    read_file (KERNEL_CMDLINE, command_line, sizeof (command_line));
+    sys (SYS_EXIT_GROUP, load_modules (argv[1]) != 0, 0, 0, 0, 0);
+  }
+
   report ("started at second", "", seconds ());
   report ("sysfs mount", "", sys (SYS_MOUNT, (long)"sysfs", (long)"/sys", (long)"sysfs", 0, 0));
   report ("proc mount", "", sys (SYS_MOUNT, (long)"proc", (long)"/proc", (long)"proc", 0, 0));
   report ("kernel command line bytes", "", read_file (KERNEL_CMDLINE, command_line, sizeof (command_line)));
   sys (SYS_UMOUNT2, (long)"/proc", 0, 0, 0, 0);
-  load_modules ();
+  load_modules (MODULE_LIST);
   busybox = open_file (BUSYBOX, O_RDONLY, 0);
   if (busybox >= 0) {
     close_file (busybox);
@@ -578,4 +589,14 @@ _start (void)
   for ( ; ; ) {
     sys (SYS_SCHED_YIELD, 0, 0, 0, 0, 0);
   }
+}
+
+__attribute__ ((naked)) void
+_start (void)
+{
+#if defined (__aarch64__)
+  __asm__ ("mov x0, sp\n b start\n");
+#else
+  __asm__ ("mov %rsp, %rdi\n and $-16, %rsp\n call start\n");
+#endif
 }

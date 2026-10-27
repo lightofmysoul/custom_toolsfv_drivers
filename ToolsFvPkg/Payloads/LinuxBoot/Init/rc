@@ -10,42 +10,22 @@ log() {
 	echo "<2>toolsfv rc: $*" > /dev/kmsg
 }
 
+nodes() {
+	[ -e /tmp/mdev ] && mdev -s
+}
+
 mkdir -p /proc /tmp
 mount -t proc proc /proc
 mount -t tmpfs tmpfs /tmp
 if ! mount -t devtmpfs devtmpfs /dev 2>/dev/null; then
 	mount -t tmpfs -o mode=755 dev /dev
+	touch /tmp/mdev
 	mdev -s
 fi
 mkdir /dev/pts
 mount -t devpts devpts /dev/pts
 mount -t configfs configfs /sys/kernel/config
 hostname toolsfv
-
-gadget=/sys/kernel/config/usb_gadget/toolsfv
-config=$gadget/configs/c.1
-ncm=$gadget/functions/ncm.usb0
-mkdir $gadget $gadget/strings/0x409 $config $config/strings/0x409 $ncm
-echo 0x04e8 > $gadget/idVendor
-echo 0x6860 > $gadget/idProduct
-echo SAMSUNG > $gadget/strings/0x409/manufacturer
-echo toolsfv > $gadget/strings/0x409/product
-echo toolsfv > $gadget/strings/0x409/serialnumber
-echo NCM > $config/strings/0x409/configuration
-echo 02:66:10:00:00:02 > $ncm/dev_addr
-echo 02:66:10:00:00:01 > $ncm/host_addr
-ln -s $ncm $config/
-
-for second in $(seq 60); do
-	udc=$(ls /sys/class/udc 2>/dev/null | head -n 1)
-	[ -n "$udc" ] && break
-	sleep 1
-done
-echo "$udc" > $gadget/UDC
-ifname=$(cat $ncm/ifname)
-ifconfig "$ifname" 10.66.0.2 netmask 255.255.255.0 up
-route add default gw 10.66.0.1
-log "UDC '$udc', $ifname: $(ifconfig "$ifname" | tr -s ' \n' ' ')"
 
 (
 	sleep 300
@@ -56,6 +36,18 @@ log "UDC '$udc', $ifname: $(ifconfig "$ifname" | tr -s ' \n' ' ')"
 
 part() {
 	basename "$(dirname "$(grep -l "^PARTNAME=$1\$" /sys/class/block/*/uevent)")"
+}
+
+wait_for_partitions() {
+	for tick in $(seq 100); do
+		missing=
+		for name in "$@"; do
+			grep -q -x "PARTNAME=$name" /sys/class/block/*/uevent || missing="$missing $name"
+		done
+		[ -z "$missing" ] && return
+		usleep 100000
+	done
+	log "partitions not found:$missing"
 }
 
 misc() {
@@ -89,6 +81,8 @@ serve_firmware() {
 }
 
 mount_vendor() {
+	wait_for_partitions super apnhlos
+	nodes
 	mkdir -p /vendor /vendor_dlkm /dev/mapper
 	misc device-mapper /dev/mapper/control &&
 		run_logged map_super /dev/$(part super) vendor vendor_dlkm &&
@@ -100,6 +94,43 @@ mount_vendor() {
 	echo 1 > /proc/sys/kernel/firmware_config/ignore_sysfs_fallback
 	serve_firmware
 	log "vendor:$(grep -o ' /vendor[^ ]*' /proc/mounts | tr -d '\n')"
+}
+
+wait_for_displays() {
+	[ -d /sys/module/msm_drm ] || return 0
+	displays=$(ls -d /sys/bus/platform/devices/*.qcom,mdss_mdp | wc -l)
+	for tick in $(seq 50); do
+		[ "$(ls /sys/class/drm | grep -c -x 'card[0-9]*')" -ge "$displays" ] && break
+		usleep 100000
+	done
+	nodes
+}
+
+start_usb() {
+	gadget=/sys/kernel/config/usb_gadget/toolsfv
+	config=$gadget/configs/c.1
+	ncm=$gadget/functions/ncm.usb0
+	mkdir $gadget $gadget/strings/0x409 $config $config/strings/0x409 $ncm
+	echo 0x04e8 > $gadget/idVendor
+	echo 0x6860 > $gadget/idProduct
+	echo SAMSUNG > $gadget/strings/0x409/manufacturer
+	echo toolsfv > $gadget/strings/0x409/product
+	echo toolsfv > $gadget/strings/0x409/serialnumber
+	echo NCM > $config/strings/0x409/configuration
+	echo 02:66:10:00:00:02 > $ncm/dev_addr
+	echo 02:66:10:00:00:01 > $ncm/host_addr
+	ln -s $ncm $config/
+
+	for second in $(seq 60); do
+		udc=$(ls /sys/class/udc 2>/dev/null | grep -v '^dummy_udc' | head -n 1)
+		[ -n "$udc" ] && break
+		sleep 1
+	done
+	echo "$udc" > $gadget/UDC
+	ifname=$(cat $ncm/ifname)
+	ifconfig "$ifname" 10.66.0.2 netmask 255.255.255.0 up
+	route add default gw 10.66.0.1
+	log "UDC '$udc', $ifname: $(ifconfig "$ifname" | tr -s ' \n' ' ')"
 }
 
 mount_data() {
@@ -166,8 +197,12 @@ ubuntu() {
 	kill -QUIT 1
 }
 
-run_logged panels_off /dev/dri/card*
 mount_vendor
+[ -e /toolsfv/modules.late ] && /init /toolsfv/modules.late
+nodes
+start_usb
+wait_for_displays
+run_logged panels_off /dev/dri/card*
 if [ -e /toolsfv/ubuntu ]; then
 	(mount_data rw,noatime && ubuntu || log "ubuntu: not started, staying in the shell") &
 elif [ -e /toolsfv/user_qsee.ko ]; then
