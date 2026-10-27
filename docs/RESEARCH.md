@@ -483,7 +483,13 @@ then cnss defers the driver for cold boot calibration (Android's
   now wraps `GetMemoryMap` while the stub runs and adds the parts of
   the RAM partitions (what ABL builds `/memory` from) that the map
   doesn't cover, as `EfiLoaderData`. The DT's reserved regions carve
-  them up as under ABL.
+  them up as under ABL. UEFI's reserved ranges inside the partitions
+  become `EfiLoaderData` too, with write-back attributes, as they are
+  in `/memory`: otherwise the kernel leaves them unmapped. One of them
+  is "Display Reserved" (0xBFC00000, the DT's `splash_region`), which
+  `msm_drm` gives back to the page allocator when it finds no splash.
+  The stub doesn't see GOP either: arm64 unmaps the GOP framebuffer
+  (`screen_info`), and it lies in that region.
 - Run 3: `5.10.240-galaxyxr+`, 14.0 of 15.7 GiB available, `/init` at
   0.26 s, the stock first-stage list (113 modules, `sec_log_buf` built
   in) without a failure, `linuxboot.log` at 0.45 s. With `sec_log_buf`
@@ -507,6 +513,13 @@ then cnss defers the driver for cold boot calibration (Android's
 - Run 6, the two stages: the first 113 modules by 0.50 s, `/vendor` at
   0.62 s, the other 222 by 4.43 s, USB at 4.46 s, systemd at 5.9 s.
   The touchkey probes and `sec_touchkey` is there.
+- Run 7, with `msm_drm` (runs 4 to 6 left it out): at 4.33 s it
+  releases the splash region and the first page used from it faults
+  in `clear_page` (not in the linear map); gh-watchdog bite, normal
+  boot. With the reserved ranges mapped and GOP hidden: `card0`
+  (DSI-1, DP-1, Virtual-1) and `card1` (DSI-2), both panels connected
+  and off (DisplayDxe switched them off at ExitBootServices); KWin
+  takes the cards and leaves them off.
 
 ## Evidence
 

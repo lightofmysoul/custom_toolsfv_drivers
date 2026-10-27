@@ -33,6 +33,7 @@
 [Protocols]
   gEfiBlockIoProtocolGuid
   gEfiDevicePathProtocolGuid
+  gEfiGraphicsOutputProtocolGuid
   gEfiLoadedImageProtocolGuid
   gEfiLoadFile2ProtocolGuid
   gEfiSimpleFileSystemProtocolGuid

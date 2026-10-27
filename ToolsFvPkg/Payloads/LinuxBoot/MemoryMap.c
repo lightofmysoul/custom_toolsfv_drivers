@@ -1,9 +1,10 @@
 #include "LinuxBoot.h"
 
-#define MAX_RAM_GAPS        32
-#define RAM_GAP_ATTRIBUTES  (EFI_MEMORY_UC | EFI_MEMORY_WC | EFI_MEMORY_WT | EFI_MEMORY_WB | EFI_MEMORY_WP)
+#define MAX_RAM_GAPS    32
+#define RAM_ATTRIBUTES  (EFI_MEMORY_UC | EFI_MEMORY_WC | EFI_MEMORY_WT | EFI_MEMORY_WB | EFI_MEMORY_WP)
 
 STATIC EFI_GET_MEMORY_MAP   mGetMemoryMap;
+STATIC EFI_LOCATE_HANDLE    mLocateHandle;
 STATIC RAM_PARTITION_ENTRY  *mRamPartitions;
 STATIC UINT32               mRamPartitionCount;
 
@@ -61,6 +62,27 @@ NextCovered (
 }
 
 STATIC
+BOOLEAN
+InRamPartition (
+  IN EFI_MEMORY_DESCRIPTOR  *Entry
+  )
+{
+  UINT64  End;
+  UINT32  Index;
+
+  End = Entry->PhysicalStart + EFI_PAGES_TO_SIZE (Entry->NumberOfPages);
+  for (Index = 0; Index < mRamPartitionCount; Index++) {
+    if ((mRamPartitions[Index].Base <= Entry->PhysicalStart) &&
+        (End <= mRamPartitions[Index].Base + mRamPartitions[Index].AvailableLength))
+    {
+      return TRUE;
+    }
+  }
+
+  return FALSE;
+}
+
+STATIC
 EFI_STATUS
 EFIAPI
 GetMemoryMapWithRam (
@@ -71,6 +93,7 @@ GetMemoryMapWithRam (
   OUT    UINT32                 *DescriptorVersion
   )
 {
+  EFI_MEMORY_DESCRIPTOR  *Entry;
   EFI_MEMORY_DESCRIPTOR  *Gap;
   UINTN                  Size;
   UINTN                  Used;
@@ -95,6 +118,13 @@ GetMemoryMapWithRam (
     return EFI_BUFFER_TOO_SMALL;
   }
 
+  for (Entry = MemoryMap; (UINT8 *)Entry < (UINT8 *)MemoryMap + Size; Entry = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Entry + *DescriptorSize)) {
+    if ((Entry->Type == EfiReservedMemoryType) && InRamPartition (Entry)) {
+      Entry->Type      = EfiLoaderData;
+      Entry->Attribute = RAM_ATTRIBUTES;
+    }
+  }
+
   Used = Size;
   for (Index = 0; Index < mRamPartitionCount; Index++) {
     Cursor = mRamPartitions[Index].Base;
@@ -113,7 +143,7 @@ GetMemoryMapWithRam (
         Gap->Type          = EfiLoaderData;
         Gap->PhysicalStart = Cursor;
         Gap->NumberOfPages = EFI_SIZE_TO_PAGES (GapEnd - Cursor);
-        Gap->Attribute     = RAM_GAP_ATTRIBUTES;
+        Gap->Attribute     = RAM_ATTRIBUTES;
         Used              += *DescriptorSize;
       }
 
@@ -125,6 +155,24 @@ GetMemoryMapWithRam (
   return EFI_SUCCESS;
 }
 
+STATIC
+EFI_STATUS
+EFIAPI
+LocateHandleWithoutGop (
+  IN     EFI_LOCATE_SEARCH_TYPE  SearchType,
+  IN     EFI_GUID                *Protocol OPTIONAL,
+  IN     VOID                    *SearchKey OPTIONAL,
+  IN OUT UINTN                   *BufferSize,
+  OUT    EFI_HANDLE              *Buffer
+  )
+{
+  if ((SearchType == ByProtocol) && (Protocol != NULL) && CompareGuid (Protocol, &gEfiGraphicsOutputProtocolGuid)) {
+    return EFI_NOT_FOUND;
+  }
+
+  return mLocateHandle (SearchType, Protocol, SearchKey, BufferSize, Buffer);
+}
+
 VOID
 StartRamMemoryMap (
   IN RAM_PARTITION_ENTRY  *Partitions,
@@ -134,7 +182,9 @@ StartRamMemoryMap (
   mRamPartitions     = Partitions;
   mRamPartitionCount = Count;
   mGetMemoryMap      = gBS->GetMemoryMap;
+  mLocateHandle      = gBS->LocateHandle;
   gBS->GetMemoryMap  = GetMemoryMapWithRam;
+  gBS->LocateHandle  = LocateHandleWithoutGop;
   UpdateBootServicesCrc ();
 }
 
@@ -144,5 +194,6 @@ StopRamMemoryMap (
   )
 {
   gBS->GetMemoryMap = mGetMemoryMap;
+  gBS->LocateHandle = mLocateHandle;
   UpdateBootServicesCrc ();
 }

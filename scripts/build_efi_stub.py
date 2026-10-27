@@ -12,7 +12,6 @@ import build_stage1 as stage1
 KERNEL_TREE = stage1.ROOT.parent / "opensource_drops/samsung_kernel"
 EFI_ARGUMENTS = "efi=noruntime,novamap"
 FAT_CAPACITY = 7795 * 4096
-DISPLAY_MODULES = {"msm_drm"}
 QSEE_MODULE = "user_qsee"
 
 
@@ -51,9 +50,6 @@ def main():
                         help="the device's vendor_boot ramdisk: the kernel's builds of its modules are loaded")
     parser.add_argument("--recovery-modules", action="store_true",
                         help="load modules.load.recovery as recovery does (USB among them), not modules.load")
-    parser.add_argument("--display", action="store_true",
-                        help="also load msm_drm and the modules that need it; booted through the stub the panels "
-                             "are off, without them they stay off")
     parser.add_argument("--busybox", type=pathlib.Path,
                         help="static aarch64 busybox: /init then starts busybox init with the USB network shell "
                              "and mounts vendor and vendor_dlkm")
@@ -79,7 +75,6 @@ def main():
 
     _, stock = linuxboot.ramdisk_files(args.vendor_ramdisk)
     blocked = linuxboot.blocked_modules(stock)
-    left_out = blocked if args.display else blocked | DISPLAY_MODULES
     load_list = "modules.load.recovery" if args.recovery_modules else "modules.load"
     wanted = stock[linuxboot.MODULE_DIR + load_list].decode().split()
     musl_cc = (args.musl_cc or build_busybox.musl_cc()) if args.busybox else None
@@ -94,10 +89,9 @@ def main():
                 module for module in stock[linuxboot.MODULE_DIR + name].decode().split()
                 if linuxboot.canonical(module) in known).encode()
         if args.busybox:
-            modules, late = linuxboot.module_stages(files, load_list, left_out)
+            modules, late = linuxboot.module_stages(files, load_list, blocked)
         else:
-            modules, late = linuxboot.module_order(files, load_list, left_out), []
-        display = sorted(set(linuxboot.module_order(files, load_list, blocked)) - set(modules) - set(late))
+            modules, late = linuxboot.module_order(files, load_list, blocked), []
         shell = linuxboot.shell_entries(work, args.busybox, musl_cc, blocked) if args.busybox else []
         if args.qsee_source:
             shell += linuxboot.data_entries(work, musl_cc,
@@ -106,7 +100,7 @@ def main():
         shipped = modules + late
         if args.ubuntu:
             shipped = sorted(name.removeprefix(linuxboot.MODULE_DIR) for name in files if name.endswith(".ko") and
-                             linuxboot.canonical(name) not in left_out)
+                             linuxboot.canonical(name) not in blocked)
             shell.append(("toolsfv/kernel_modules", 0o100644, b"", (0, 0)))
         initrd = linuxboot.cpio([*linuxboot.initrd_entries(linuxboot.build_init(work), modules, late), *shell,
                                  ("lib", 0o040755, b"", (0, 0)), ("lib/modules", 0o040755, b"", (0, 0)),
@@ -132,8 +126,6 @@ def main():
     print(f"{len(modules) + len(late)} modules from {load_list} ({len(late)} once /vendor is mounted, "
           f"{len(shipped)} in the initrd), initrd {len(initrd)} -> "
           f"{len(packed_initrd)}, kernel -> {len(kernel)}, {used} of {FAT_CAPACITY} bytes in {args.output}")
-    if display:
-        print(f"left out without --display: {' '.join(display)}")
     if missing:
         print(f"not built: {' '.join(missing)}")
 
