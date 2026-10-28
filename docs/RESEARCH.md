@@ -520,6 +520,9 @@ then cnss defers the driver for cold boot calibration (Android's
   (DSI-1, DP-1, Virtual-1) and `card1` (DSI-2), both panels connected
   and off (DisplayDxe switched them off at ExitBootServices); KWin
   takes the cards and leaves them off.
+- Run 8: only `vendor` mapped from `super`. `vendor_dlkm` holds the
+  stock kernel's modules, ours are in the initrd; the stock path still
+  maps and mounts both.
 
 ## Evidence
 

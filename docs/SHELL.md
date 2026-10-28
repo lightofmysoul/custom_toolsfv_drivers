@@ -131,7 +131,12 @@ else of Android. For the kernel:
 - modules: `/lib/modules/$(uname -r)` is a tmpfs with links to the
   `vendor_dlkm` modules, without Android's blocklist, indexed by the
   image's `depmod`. `modprobe` works and udev loads what matches the
-  hardware (the audio stack, camera, video, EVA).
+  hardware (the audio stack, camera, video, EVA);
+- devices: the kernel has no devtmpfs, and its tmpfs has no POSIX ACLs,
+  which logind needs to give the desktop session the GPU and input
+  devices. So `/dev` is the image's own directory, as in new_world,
+  emptied at each boot and filled with a copy of the boot's `/dev`;
+  the image's udev rules add the nodes of later devices.
 
 Wi-Fi comes up as on Android: `rc` gives cnss the MAC from efs, loads
 `qca_cld3_kiwi_v2` and starts the cold boot calibration (about 7 s);

@@ -52,7 +52,7 @@ def main():
                         help="load modules.load.recovery as recovery does (USB among them), not modules.load")
     parser.add_argument("--busybox", type=pathlib.Path,
                         help="static aarch64 busybox: /init then starts busybox init with the USB network shell "
-                             "and mounts vendor and vendor_dlkm")
+                             "and mounts vendor")
     parser.add_argument("--qsee-source", type=pathlib.Path,
                         help=f"directory with {QSEE_MODULE}.c and its Makefile, built against this kernel: the "
                              "shell then unlocks and mounts /data read-only")
@@ -92,7 +92,8 @@ def main():
             modules, late = linuxboot.module_stages(files, load_list, blocked)
         else:
             modules, late = linuxboot.module_order(files, load_list, blocked), []
-        shell = linuxboot.shell_entries(work, args.busybox, musl_cc, blocked) if args.busybox else []
+        shell = [*linuxboot.shell_entries(work, args.busybox, musl_cc, blocked),
+                 ("toolsfv/kernel_modules", 0o100644, b"", (0, 0))] if args.busybox else []
         if args.qsee_source:
             shell += linuxboot.data_entries(work, musl_cc,
                                             qsee_module(args.kernel_tree, out, args.qsee_source, work),
@@ -101,7 +102,6 @@ def main():
         if args.ubuntu:
             shipped = sorted(name.removeprefix(linuxboot.MODULE_DIR) for name in files if name.endswith(".ko") and
                              linuxboot.canonical(name) not in blocked)
-            shell.append(("toolsfv/kernel_modules", 0o100644, b"", (0, 0)))
         initrd = linuxboot.cpio([*linuxboot.initrd_entries(linuxboot.build_init(work), modules, late), *shell,
                                  ("lib", 0o040755, b"", (0, 0)), ("lib/modules", 0o040755, b"", (0, 0)),
                                  *((linuxboot.MODULE_DIR + name, 0o100644, files[linuxboot.MODULE_DIR + name], (0, 0))
