@@ -11,7 +11,7 @@ import build_stage1 as stage1
 
 KERNEL_TREE = stage1.ROOT.parent / "opensource_drops/samsung_kernel"
 EFI_ARGUMENTS = "efi=noruntime,novamap"
-FAT_CAPACITY = 7795 * 4096
+FAT_CAPACITY = 57035 * 4096
 QSEE_MODULE = "user_qsee"
 
 
@@ -40,7 +40,7 @@ def qsee_module(tree, out, source, work):
 
 def main():
     parser = argparse.ArgumentParser(description="Build the files of the LINUXBOOT partition (the FAT filesystem "
-                                                 "on sdd4) that LinuxBoot --efi-stub starts through the kernel's "
+                                                 "on sde45) that LinuxBoot --efi-stub starts through the kernel's "
                                                  "EFI stub: Image.lzma, dtb, initrd and cmdline")
     parser.add_argument("--kernel-tree", type=pathlib.Path, default=KERNEL_TREE)
     parser.add_argument("--kernel-out", type=pathlib.Path, help="kernel build directory (default: TREE/out/galaxyxr)")

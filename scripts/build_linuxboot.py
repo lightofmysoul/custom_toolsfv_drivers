@@ -381,7 +381,7 @@ def main():
                              "toolchain, which build_busybox.py downloads into build/toolchain)")
     parser.add_argument("--efi-stub", action="store_true",
                         help="boot Image or Image.lzma, dtb, initrd and cmdline from the LINUXBOOT partition (the FAT "
-                             "filesystem on sdd4, see build_efi_stub.py) through the kernel's EFI stub instead of the "
+                             "filesystem on sde45, see build_efi_stub.py) through the kernel's EFI stub instead of the "
                              "stock kernel from boot")
     parser.add_argument("--log", action="store_true",
                         help="copy the payload's console output to logfs:\\linuxboot.log, with --efi-stub also the EFI "

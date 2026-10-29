@@ -455,13 +455,17 @@ then cnss defers the driver for cold boot calibration (Android's
 `LINUXBOOT` partition. Both the stock GKI kernel and a
 `galaxyxr_defconfig` build of the Samsung kernel tree have one.
 
-- `LINUXBOOT`: `pad` on LUN 3 (`sdd4`, 30.5 MiB), FAT16 with 4 KiB
-  sectors like logfs, labelled `LINUXBOOT`. The pads were zeros, have
-  no file in the PIT and no LUN is write-protected
-  (`lun_write_protect` 0 on all six). Neither a normal boot nor
-  Android wrote to it. UEFI's FAT driver binds to it after
-  `ConnectController`; five partitions are named `pad`, the payload
-  takes the one whose FAT label is `LINUXBOOT`.
+- `LINUXBOOT`: `pad` on LUN 4 (`sde45`, 223 MiB), FAT16 with 4 KiB
+  sectors and clusters like logfs, labelled `LINUXBOOT`. In the PIT
+  each of LUNs 1-5 ends with a `PAD` remainder record without an
+  image: `sdb4` 15.4 MiB, `sdc3` 15.7 MiB, `sdd4` 30.5 MiB, `sde45`
+  223 MiB, `sdf2` 24.7 MiB. The PIT lays the LUNs out smaller than
+  this headset's (LUN 4: 384 of 512 MiB), the pads take the rest. They
+  were zeros and no LUN is write-protected (`lun_write_protect` 0 on
+  all six). `LINUXBOOT` was on `sdd4` first, which neither a normal
+  boot nor Android wrote to; it is zeros again. UEFI's FAT driver binds
+  to a pad after `ConnectController`; the payload takes the `pad`
+  whose FAT label is `LINUXBOOT`.
 - Handover: the DTB as the FDT configuration table (the stock UEFI
   installs none), the initrd through `LoadFile2` on the
   `LINUX_EFI_INITRD_MEDIA_GUID` device path, the command line as
@@ -523,6 +527,9 @@ then cnss defers the driver for cold boot calibration (Android's
 - Run 8: only `vendor` mapped from `super`. `vendor_dlkm` holds the
   stock kernel's modules, ours are in the initrd; the stock path still
   maps and mounts both.
+- Run 9: `LINUXBOOT` on `sde45`, the files copied from `sdd4`, which
+  was then zeroed: the same boot, no failed unit, both DRM cards. The
+  boot wrote to neither pad.
 
 ## Evidence
 
@@ -541,7 +548,10 @@ then cnss defers the driver for cold boot calibration (Android's
 - `toolsfv` (2 MiB, type `97745ABA-…`): FV image at offset 0. Stock
   content: zeros up to 0x90000, a Samsung signer block, leftover
   bytes from flashing; no FV. This headset's stock toolsfv and logfs
-  are in `original_images/azci/` (not in git).
+  are in `original_images/azci/` (not in git). The PIT flashes it from
+  `quest.fv`, which the AZCI, AZD8 and AZJ2 tars carry: a full Odin
+  flash puts the stock toolsfv back. The tars have no image for logfs,
+  param or the pads.
 - `logfs` (64 MiB): FAT12 with 4 KiB sectors and clusters, a 5 MiB
   filesystem (the 59 MiB after it are zeros). Holds `quest_param`,
   the UEFI log ring and our payload files.

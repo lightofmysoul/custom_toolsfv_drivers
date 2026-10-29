@@ -109,7 +109,7 @@ goes on through ABL.
 
 `build_linuxboot.py --efi-stub` makes a payload that boots `Image` or
 `Image.lzma`, `dtb`, `initrd` and `cmdline` from the `LINUXBOOT`
-partition (FAT on `sdd4`) through the kernel's EFI stub;
+partition (FAT on `sde45`) through the kernel's EFI stub;
 `scripts/build_efi_stub.py` builds these files. `--log` copies the
 payload's output to `logfs:\linuxboot.log`; delete it after reading.
 
