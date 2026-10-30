@@ -21,6 +21,8 @@
 #define INFO_SIZE         (SIZE_OF_EFI_FILE_INFO + 512)
 #define ONESHOT_ANDROID   "android"
 #define ONESHOT_MENU      "menu"
+#define MENU_ANDROID      "Android"
+#define MAX_MENU_LABEL    64
 
 typedef struct {
   CHAR8      Id[MAX_ID];
@@ -1021,6 +1023,46 @@ StartPlainFiles (
   return HasFile (Root, PLAIN_KERNEL) ? StartEntry (ImageHandle, Root, Entry) : EFI_NOT_FOUND;
 }
 
+STATIC
+EFI_STATUS
+ChooseEntry (
+  IN     BOOT_ENTRY  *Entries,
+  IN     UINTN       Count,
+  IN     BOOT_ENTRY  *Default OPTIONAL,
+  IN OUT BOOT_ENTRY  **Choice
+  )
+{
+  CHAR8        Labels[MAX_ENTRIES][MAX_MENU_LABEL];
+  CONST CHAR8  *Items[MAX_ENTRIES + 1];
+  BOOT_ENTRY   *Selected;
+  UINTN        Index;
+  UINTN        Chosen;
+  EFI_STATUS   Status;
+
+  for (Index = 0; Index < Count; Index++) {
+    AsciiSPrint (
+      Labels[Index],
+      MAX_MENU_LABEL,
+      (Entries[Index].Version[0] != '\0') ? "%a (%a)" : "%a",
+      (Entries[Index].Title[0] != '\0') ? Entries[Index].Title : Entries[Index].Id,
+      Entries[Index].Version
+      );
+    Items[Index] = Labels[Index];
+  }
+
+  Items[Count] = MENU_ANDROID;
+  Selected     = (*Choice != NULL) ? *Choice : Default;
+  Status       = RunMenu (Items, Count + 1, (Selected != NULL) ? (UINTN)(Selected - Entries) : 0, &Chosen);
+  if (EFI_ERROR (Status)) {
+    Log ("linuxboot: menu: %r\n", Status);
+    return Status;
+  }
+
+  *Choice = (Chosen < Count) ? &Entries[Chosen] : NULL;
+  Log ("linuxboot: menu: %a\n", (*Choice != NULL) ? (*Choice)->Id : "android, back to ABL");
+  return EFI_SUCCESS;
+}
+
 EFI_STATUS
 RunBootManager (
   IN EFI_HANDLE  ImageHandle
@@ -1035,6 +1077,7 @@ RunBootManager (
   UINTN              Count;
   CHAR8              OneShot[MAX_ONESHOT];
   EFI_STATUS         OneShotStatus;
+  BOOLEAN            MenuWanted;
   EFI_STATUS         Status;
 
   Status = OpenFileSystem (LOADER_PARTITION, LOADER_LABEL, &mLoaderDevice, &Root);
@@ -1056,13 +1099,15 @@ RunBootManager (
     LoadEntries (Root, Entries, &Count);
   }
 
+  MenuWanted    = MenuKeysHeld ();
   OneShotStatus = ReadOneShot (Root, OneShot);
   Log (
-    "linuxboot: boot manager: %lu entries, default \"%a\", one-shot \"%a\" (%r)\n",
+    "linuxboot: boot manager: %lu entries, default \"%a\", one-shot \"%a\" (%r), menu keys %u\n",
     Count,
     Config.Default,
     OneShot,
-    OneShotStatus
+    OneShotStatus,
+    MenuWanted
     );
 
   OneShotEntry = NULL;
@@ -1074,13 +1119,11 @@ RunBootManager (
     }
 
     if (AsciiStrCmp (OneShot, ONESHOT_MENU) == 0) {
-      Log ("linuxboot: one-shot menu, no menu yet\n");
+      MenuWanted = TRUE;
     } else {
       OneShotEntry = FindEntry (Entries, Count, OneShot);
       if (OneShotEntry == NULL) {
         Log ("linuxboot: one-shot %a: no such entry\n", OneShot);
-      } else {
-        StartEntry (ImageHandle, Root, OneShotEntry);
       }
     }
   }
@@ -1089,6 +1132,15 @@ RunBootManager (
   if ((DefaultEntry == NULL) && (Count > 0)) {
     Log ("linuxboot: default %a: no such entry, using %a\n", Config.Default, Entries[0].Id);
     DefaultEntry = &Entries[0];
+  }
+
+  if (MenuWanted && !EFI_ERROR (ChooseEntry (Entries, Count, DefaultEntry, &OneShotEntry)) && (OneShotEntry == NULL)) {
+    Status = EFI_SUCCESS;
+    goto Done;
+  }
+
+  if (OneShotEntry != NULL) {
+    StartEntry (ImageHandle, Root, OneShotEntry);
   }
 
   if ((DefaultEntry != NULL) && (DefaultEntry != OneShotEntry)) {

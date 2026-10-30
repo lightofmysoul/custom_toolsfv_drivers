@@ -77,6 +77,13 @@ STATIC char         mEfiOptions[MAX_OPTIONS];
 STATIC EFI_LOADED_IMAGE_PROTOCOL  mEfiImage;
 STATIC BOOLEAN      mBootSendsRoot;
 STATIC BOOLEAN      mRootSent;
+STATIC BOOLEAN      mMenuKeys;
+STATIC int          mMenuRuns;
+STATIC EFI_STATUS   mMenuResult;
+STATIC UINTN        mMenuChoice;
+STATIC UINTN        mMenuSelected;
+STATIC UINTN        mMenuCount;
+STATIC char         mMenuItems[MAX_ENTRIES + 1][MAX_MENU_LABEL];
 STATIC FAKE_PART    mParts[MAX_PARTS];
 STATIC int          mPartCount;
 STATIC int          mFailures;
@@ -423,6 +430,35 @@ RootOfTrustSent (
   )
 {
   return mRootSent;
+}
+
+BOOLEAN
+MenuKeysHeld (
+  VOID
+  )
+{
+  return mMenuKeys;
+}
+
+EFI_STATUS
+RunMenu (
+  IN  CONST CHAR8  **Items,
+  IN  UINTN        Count,
+  IN  UINTN        Selected,
+  OUT UINTN        *Choice
+  )
+{
+  UINTN  Index;
+
+  mMenuRuns++;
+  mMenuCount    = Count;
+  mMenuSelected = Selected;
+  for (Index = 0; (Index < Count) && (Index < ARRAY_SIZE (mMenuItems)); Index++) {
+    snprintf (mMenuItems[Index], sizeof (mMenuItems[Index]), "%s", Items[Index]);
+  }
+
+  *Choice = mMenuChoice;
+  return mMenuResult;
 }
 
 EFI_DEVICE_PATH_PROTOCOL *
@@ -1114,18 +1150,22 @@ NewRoot (
 
   snprintf (mRoot, sizeof (mRoot), "/tmp/test_boot_manager.XXXXXX");
   CHECK (mkdtemp (mRoot) != NULL, "mkdtemp");
-  mLabel        = "LINUXBOOT";
-  mDeleteFails  = FALSE;
-  mBootCount    = 0;
-  mBootResult   = EFI_SUCCESS;
-  mEfiStarts    = 0;
+  mLabel         = "LINUXBOOT";
+  mDeleteFails   = FALSE;
+  mBootCount     = 0;
+  mBootResult    = EFI_SUCCESS;
+  mEfiStarts     = 0;
   mEfiOptions[0] = '\0';
   mBootSendsRoot = FALSE;
   mRootSent      = FALSE;
-  mLogUsed      = 0;
-  mLog[0]       = '\0';
-  mPartCount    = 0;
-  mKmRootStatus = EFI_NOT_STARTED;
+  mMenuKeys      = FALSE;
+  mMenuRuns      = 0;
+  mMenuResult    = EFI_SUCCESS;
+  mMenuChoice    = 0;
+  mLogUsed       = 0;
+  mLog[0]        = '\0';
+  mPartCount     = 0;
+  mKmRootStatus  = EFI_NOT_STARTED;
   WriteDtb ("dtb", "basedtb");
   WriteText ("cmdline", "base=1 quiet\n");
 }
@@ -1305,10 +1345,57 @@ TestOneShot (
   Run ("empty one-shot", &Started);
   CHECK (Started && (strcmp (mBoots[0].Kernel, "KDEF") == 0) && !Exists ("loader/oneshot"), "empty one-shot");
 
-  WriteText ("loader/oneshot", "menu");
-  mBootCount = 0;
+}
+
+STATIC
+void
+TestMenu (
+  void
+  )
+{
+  BOOLEAN     Started;
+  EFI_STATUS  Status;
+
+  NewRoot ();
+  WriteText ("kdef", "KDEF");
+  WriteText ("kdev", "KDEV");
+  WriteEntry ("ubuntu-1", "title Ubuntu\nversion 1\nlinux /kdef\n");
+  WriteEntry ("dev", "linux /kdev\n");
+  WriteText ("loader/loader.conf", "default ubuntu-*\n");
+  WriteText ("loader/oneshot", "menu\n");
+  mMenuChoice = 1;
   Run ("menu one-shot", &Started);
-  CHECK (Started && (strcmp (mBoots[0].Kernel, "KDEF") == 0), "menu one-shot: booted %s", mBoots[0].Kernel);
+  CHECK ((mMenuRuns == 1) && (mMenuCount == 3) && (mMenuSelected == 0), "menu one-shot: %d runs, %zu items, selected %zu", mMenuRuns, (size_t)mMenuCount, (size_t)mMenuSelected);
+  CHECK ((strcmp (mMenuItems[0], "Ubuntu (1)") == 0) && (strcmp (mMenuItems[1], "dev") == 0) && (strcmp (mMenuItems[2], "Android") == 0), "menu one-shot: items %s, %s, %s", mMenuItems[0], mMenuItems[1], mMenuItems[2]);
+  CHECK (Started && (strcmp (mBoots[0].Kernel, "KDEV") == 0) && !Exists ("loader/oneshot"), "menu one-shot: booted %s", mBoots[0].Kernel);
+
+  mBootCount  = 0;
+  mMenuKeys   = TRUE;
+  mMenuChoice = 2;
+  Status      = Run ("menu android", &Started);
+  CHECK (!Started && (mBootCount == 0) && (Status == EFI_SUCCESS) && (mMenuRuns == 2), "menu android: %s, %d boots", StatusName (Status), mBootCount);
+
+  mBootCount  = 0;
+  mMenuChoice = 0;
+  mMenuResult = EFI_TIMEOUT;
+  Run ("menu timeout", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Kernel, "KDEF") == 0), "menu timeout: booted %s", mBoots[0].Kernel);
+
+  WriteText ("loader/oneshot", "dev");
+  mBootCount = 0;
+  Run ("menu over one-shot", &Started);
+  CHECK ((mMenuRuns == 4) && (mMenuSelected == 1), "menu over one-shot: selected %zu", (size_t)mMenuSelected);
+  CHECK (Started && (strcmp (mBoots[0].Kernel, "KDEV") == 0), "menu over one-shot: booted %s", mBoots[0].Kernel);
+
+  mBootCount  = 0;
+  mMenuKeys   = FALSE;
+  mMenuResult = EFI_SUCCESS;
+  mMenuChoice = 1;
+  mBootResult = EFI_LOAD_ERROR;
+  WriteText ("loader/oneshot", "menu");
+  Run ("menu choice fails", &Started);
+  CHECK ((mBootCount == 2) && (strcmp (mBoots[0].Kernel, "KDEV") == 0) && (strcmp (mBoots[1].Kernel, "KDEF") == 0), "menu choice fails: %d attempts", mBootCount);
+  mBootResult = EFI_SUCCESS;
 }
 
 STATIC
@@ -1601,6 +1688,7 @@ main (
   TestPlain ();
   TestDefaultNewest ();
   TestOneShot ();
+  TestMenu ();
   TestEntryContents ();
   TestLimits ();
   if (Argc == 4) {

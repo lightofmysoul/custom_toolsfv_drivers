@@ -12,6 +12,7 @@
 #include <Protocol/LoadedImage.h>
 #include <Protocol/LoadFile2.h>
 #include <Protocol/SimpleFileSystem.h>
+#include <Protocol/SimpleTextInEx.h>
 #include <Library/ArmLib.h>
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
@@ -53,6 +54,9 @@
 #define BUNDLE_FLAG_LOG       BIT1
 #define KM_DIGEST_SIZE        32
 #define SHA256_DIGEST_SIZE    32
+#define FONT_GLYPHS           95
+#define FONT_WIDTH            8
+#define FONT_HEIGHT           19
 #define SCM_RESULTS           4
 #define HYP_GET_BOOT_INFO     0x02000609
 #define HYP_RTIC_NOTIFY       0x02001901
@@ -399,10 +403,25 @@ RunBootManager (
   IN EFI_HANDLE  ImageHandle
   );
 
+BOOLEAN
+MenuKeysHeld (
+  VOID
+  );
+
+EFI_STATUS
+RunMenu (
+  IN  CONST CHAR8  **Items,
+  IN  UINTN        Count,
+  IN  UINTN        Selected,
+  OUT UINTN        *Choice
+  );
+
 EFI_STATUS
 BootAndroid (
   IN EFI_HANDLE         ImageHandle,
   IN LINUX_BOOT_BUNDLE  *Bundle
   );
+
+extern CONST UINT8  gFont[FONT_GLYPHS][FONT_HEIGHT];
 
 #endif

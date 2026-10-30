@@ -153,6 +153,11 @@ manager for the `LINUXBOOT` partition:
 - `\loader\oneshot`: an entry name, `android` (straight to ABL) or
   `menu`. It is deleted before it is used, so a kernel that hangs or
   resets leaves the next boot to the default.
+- The menu: hold VolDown+Power while the headset starts and let go
+  when it shows (held about 8 s they reset the PMIC), or the one-shot
+  `menu`. Both eyes show the entries (`title (version)`) and Android;
+  VolUp/VolDown move, Power boots the choice like a one-shot entry.
+  After 60 s without a key the boot goes on without it.
 
 It tries the one-shot entry, the default entry, then `\Image.lzma`
 with `\initrd`, and otherwise returns to ABL. The KeyMint root of

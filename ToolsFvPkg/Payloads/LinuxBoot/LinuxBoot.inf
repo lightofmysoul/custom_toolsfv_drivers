@@ -14,8 +14,10 @@
   Bundle.c
   EfiStub.c
   Files.c
+  Font.c
   Log.c
   MemoryMap.c
+  Menu.c
   Platform.c
   Sha256.c
   Vbmeta.c
@@ -41,6 +43,7 @@
   gEfiLoadedImageProtocolGuid
   gEfiLoadFile2ProtocolGuid
   gEfiSimpleFileSystemProtocolGuid
+  gEfiSimpleTextInputExProtocolGuid
 
 [Guids]
   gEfiFileInfoGuid

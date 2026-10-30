@@ -189,6 +189,16 @@ All on 2026-10-25, each stage flashed and verified on the headset.
     commands 0, `/data` unlocked. One-shot `bundle` (`efi
     /linuxboot.efi`, the bundled payload `061471f9…`): chainloaded,
     Ubuntu up, `\loader\oneshot` gone.
+11. Review fixes and the menu (2026-10-30). A one-shot whose `linux`
+    is `HelloPayload.efi` loaded, got the root of trust and the
+    milestone and returned; the default then booted with them (no
+    second KeyMint exchange), `/data` unlocked. An `efi` entry given
+    its file path in `LoadImage` got Access Denied; loaded from memory
+    with `DeviceHandle` and `FilePath` set, it booted. The menu
+    (`194d5a28…`): one-shot `menu` → `bundle`; VolDown+Power (the
+    launcher's `keys 0x82`) → Ubuntu; VolDown+Power → Android
+    (`payload returned Success`, 0x14 written back). Both eyes fused,
+    the text readable.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -669,6 +679,19 @@ then cnss defers the driver for cold boot calibration (Android's
   deleted; only a `Delete` returning Success makes it count, so it can
   never run twice. A failing one-shot entry falls through to the
   default.
+- Menu (`Menu.c`): `MenuKeysHeld` reads ConIn the launcher's way
+  (`Reset`, five 20 ms samples, masks OR-ed); exactly VolDown+Power
+  (0x82), the one combination the launcher leaves to the payload, or
+  the one-shot `menu` opens it. EDK2's LaffStd 8x19 glyphs (`Font.c`,
+  printable ASCII) at 4x: 32x76 px cells, 37 columns by 15 rows in a
+  1200x1140 region, drawn into one buffer and blitted into both eyes,
+  GOP `Blt` on the left panel 324 px right of the centre,
+  `SecondaryBlt` on the right one 324 px left of it, 40 px below the
+  centre. It waits for the keys to be released before reading
+  presses (Power alone is still held after a power-key start) and
+  after the choice, then `Reset`s ConIn so ABL reads no key; the
+  screens are black when it ends. The choice replaces the one-shot
+  entry; Android returns to ABL.
 - A `linux` entry: the kernel (`.lzma` through the bundle's LZMA
   decoder), the initrds concatenated with each padded to 4 bytes, the
   entry's `devicetree` or `\dtb` (FDT magic and size checked), and
@@ -718,9 +741,10 @@ FAT volume (a temporary directory), fake partitions, `LoadImage` and
 `BootLinux`, and checks pool, page and file handle leaks: SHA-256
 vectors, patterns, versions, the selection, stale default and one-shot
 cases (with the one-shot `android` written after a root of trust),
-bad entries, initrd concatenation, `efi` device path and load
-options, and the root of trust from this headset's `vbmeta.img` and
-`dtbo.img` against `vbmeta.digest`. Clean under ASan and UBSan.
+the menu's items and choices, bad entries, initrd concatenation,
+`efi` device path and load options, and the root of trust from this
+headset's `vbmeta.img` and `dtbo.img` against `vbmeta.digest`. Clean
+under ASan and UBSan.
 
 ## Evidence
 
