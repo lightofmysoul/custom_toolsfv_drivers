@@ -1,6 +1,7 @@
 #include "LinuxBoot.h"
 
 #define MAX_FILE_SIZE  SIZE_256MB
+#define PACKED_SUFFIX  L".lzma"
 
 STATIC EFI_GUID  mPartitionRecordGuid = PARTITION_RECORD_GUID;
 
@@ -32,6 +33,7 @@ EFI_STATUS
 OpenFileSystem (
   IN  CONST CHAR16       *Partition,
   IN  CONST CHAR16       *Label OPTIONAL,
+  OUT EFI_HANDLE         *Device OPTIONAL,
   OUT EFI_FILE_PROTOCOL  **Root
   )
 {
@@ -63,6 +65,8 @@ OpenFileSystem (
     } else if ((Label != NULL) && !HasLabel (*Root, Label)) {
       (*Root)->Close (*Root);
       *Root = NULL;
+    } else if (Device != NULL) {
+      *Device = Handles[Index];
     }
   }
 
@@ -146,4 +150,115 @@ HasFile (
 
   File->Close (File);
   return TRUE;
+}
+
+STATIC
+BOOLEAN
+IsPacked (
+  IN CHAR16  *Name
+  )
+{
+  UINTN  Length;
+  UINTN  Suffix;
+  UINTN  Index;
+
+  Length = StrLen (Name);
+  Suffix = StrLen (PACKED_SUFFIX);
+  if (Length <= Suffix) {
+    return FALSE;
+  }
+
+  for (Index = 0; Index < Suffix; Index++) {
+    if ((Name[Length - Suffix + Index] | 0x20) != PACKED_SUFFIX[Index]) {
+      return FALSE;
+    }
+  }
+
+  return TRUE;
+}
+
+EFI_STATUS
+ReadKernelImage (
+  IN  EFI_FILE_PROTOCOL  *Root,
+  IN  CHAR16             *Name,
+  OUT UINT8              **Kernel,
+  OUT UINTN              *KernelSize,
+  OUT UINTN              *PackedSize
+  )
+{
+  UINT8       *Packed;
+  UINT32      Size;
+  EFI_STATUS  Status;
+
+  *PackedSize = 0;
+  if (!IsPacked (Name)) {
+    return ReadFile (Root, Name, Kernel, KernelSize);
+  }
+
+  Status = ReadFile (Root, Name, &Packed, PackedSize);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Status      = Unpack (Packed, *PackedSize, Kernel, &Size);
+  *KernelSize = Size;
+  gBS->FreePool (Packed);
+  return Status;
+}
+
+EFI_STATUS
+ReadDtb (
+  IN  EFI_FILE_PROTOCOL  *Root,
+  IN  CHAR16             *Name,
+  OUT UINT8              **Dtb,
+  OUT UINTN              *DtbSize
+  )
+{
+  EFI_STATUS  Status;
+
+  Status = ReadFile (Root, Name, Dtb, DtbSize);
+  if (!EFI_ERROR (Status) &&
+      ((*DtbSize < 8) || (SwapBytes32 (ReadUnaligned32 ((UINT32 *)*Dtb)) != FDT_MAGIC) ||
+       (SwapBytes32 (ReadUnaligned32 ((UINT32 *)(*Dtb + 4))) > *DtbSize)))
+  {
+    gBS->FreePool (*Dtb);
+    Status = EFI_COMPROMISED_DATA;
+  }
+
+  return Status;
+}
+
+EFI_STATUS
+ReadCommandLine (
+  IN  EFI_FILE_PROTOCOL  *Root,
+  IN  CHAR16             *Name,
+  OUT CHAR8              **Text,
+  OUT UINTN              *Length
+  )
+{
+  UINT8       *Data;
+  UINTN       Size;
+  UINTN       Index;
+  EFI_STATUS  Status;
+
+  Status = ReadFile (Root, Name, &Data, &Size);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  while ((Size > 0) && (Data[Size - 1] <= ' ')) {
+    Size--;
+  }
+
+  for (Index = 0; Index < Size; Index++) {
+    if ((Data[Index] < ' ') || (Data[Index] > '~')) {
+      gBS->FreePool (Data);
+      return EFI_INVALID_PARAMETER;
+    }
+  }
+
+  Data[Size] = '\0';
+  *Text      = (CHAR8 *)Data;
+  *Length    = Size;
+  return EFI_SUCCESS;
 }

@@ -36,7 +36,7 @@ Unpack (
   VOID        *Scratch;
   EFI_STATUS  Status;
 
-  if (Size > MAX_UINT32) {
+  if ((Size < LZMA_HEADER_SIZE) || (Size > MAX_UINT32)) {
     return EFI_BAD_BUFFER_SIZE;
   }
 
@@ -123,6 +123,18 @@ CheckBundle (
   }
 
   return EFI_SUCCESS;
+}
+
+VOID
+BundleKmRoot (
+  IN  LINUX_BOOT_BUNDLE  *Bundle,
+  OUT KM_ROOT            *Root
+  )
+{
+  Root->SecurityPatch = Bundle->KmSecurityPatch;
+  CopyMem (Root->RotDigest, Bundle->KmRotDigest, KM_DIGEST_SIZE);
+  CopyMem (Root->KeyDigest, Bundle->KmKeyDigest, KM_DIGEST_SIZE);
+  CopyMem (Root->Vbh, Bundle->KmVbh, KM_DIGEST_SIZE);
 }
 
 EFI_STATUS

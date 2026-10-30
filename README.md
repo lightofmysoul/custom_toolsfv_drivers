@@ -133,6 +133,39 @@ partition (FAT on `sde45`) through the kernel's EFI stub;
 `scripts/build_efi_stub.py` builds these files. `--log` copies the
 payload's output to `logfs:\linuxboot.log`, rewritten on every boot.
 
+## Boot manager
+
+`LinuxBootPayload.efi` as EDK2 builds it, without a bundle, is a boot
+manager for the `LINUXBOOT` partition:
+
+- `\loader\entries\*.conf`: Boot Loader Spec entries with `title`,
+  `version`, `sort-key`, `linux`, `initrd` (repeatable), `devicetree`,
+  `options` and `efi`. `linux` boots through the EFI stub (`.lzma` is
+  unpacked); without `devicetree` it gets `\dtb`, and its `options`
+  follow `\cmdline` unless it says `linuxboot-base-cmdline no`. `efi`
+  starts another application, with `DeviceHandle` and `FilePath`
+  pointing to its file and `options` as its load options. Entries
+  with a `sort-key` come first, then the newest `version`, compared
+  like systemd-boot does (`6.12~rc1` is older than `6.12`).
+- `\loader\loader.conf`: `default`, a pattern on the entry name (the
+  first match, otherwise the first entry), and `linuxboot-log yes`
+  for `logfs:\linuxboot.log`.
+- `\loader\oneshot`: an entry name, `android` (straight to ABL) or
+  `menu`. It is deleted before it is used, so a kernel that hangs or
+  resets leaves the next boot to the default.
+
+It tries the one-shot entry, the default entry, then `\Image.lzma`
+with `\initrd`, and otherwise returns to ABL. The KeyMint root of
+trust comes from `vbmeta` at boot, so an Android update needs no
+rebuild. It is sent once, for the first kernel that loads, and ABL
+can't send it again: if that kernel's EFI stub returns, the next
+entries boot with it, and when nothing boots the payload writes the
+one-shot `android` and resets instead of returning.
+
+```
+sudo ./tefi.py --install LinuxBootPayload.efi
+```
+
 ## Uninstall
 
 `sudo ./tefi.py --uninstall` removes the application and disarms. The
@@ -174,8 +207,17 @@ boot still ends in Linux.
 ## Tests
 
 `scripts/test_check_toolsfv.py` and `scripts/test_init.py` (needs user
-namespaces) on the build host. On the headset
-(copies and loop devices only):
+namespaces) on the build host, and the boot manager's sources against
+fakes (the vbmeta part needs the `vbmeta` and `dtbo` partitions in
+`build/linux/`):
+
+```
+gcc -fshort-wchar -DEFIAPI= -I tools/edk2/MdePkg/Include -I tools/edk2/MdePkg/Include/X64 \
+    -I ToolsFvPkg/Payloads/LinuxBoot -o build/test_boot_manager scripts/test_boot_manager.c
+build/test_boot_manager build/linux/vbmeta.img build/linux/dtbo.img build/linux/vbmeta.digest
+```
+
+On the headset (copies and loop devices only):
 
 ```
 gcc -O2 -o test_launcher_dxe test_launcher_dxe.c

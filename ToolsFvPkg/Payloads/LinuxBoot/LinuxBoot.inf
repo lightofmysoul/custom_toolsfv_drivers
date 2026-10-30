@@ -10,12 +10,15 @@
   LinuxBoot.h
   LinuxBoot.c
   Android.c
+  BootManager.c
   Bundle.c
   EfiStub.c
   Files.c
   Log.c
   MemoryMap.c
   Platform.c
+  Sha256.c
+  Vbmeta.c
 
 [Packages]
   MdePkg/MdePkg.dec
@@ -25,6 +28,7 @@
   BaseLib
   BaseMemoryLib
   CacheMaintenanceLib
+  DevicePathLib
   PrintLib
   UefiApplicationEntryPoint
   UefiBootServicesTableLib

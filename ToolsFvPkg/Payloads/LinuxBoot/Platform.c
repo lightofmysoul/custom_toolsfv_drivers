@@ -70,6 +70,9 @@ STATIC EFI_GUID  mNormalBootingGuid = NORMAL_BOOTING_EVENT_GUID;
 STATIC EFI_GUID  mQseecomGuid       = QSEECOM_PROTOCOL_GUID;
 STATIC EFI_GUID  mVerifiedBootGuid  = VERIFIED_BOOT_PROTOCOL_GUID;
 
+STATIC EFI_STATUS  mRootOfTrustStatus = EFI_NOT_STARTED;
+STATIC BOOLEAN     mRootOfTrustSent;
+
 UINT64
 CallSmc (
   IN UINT64  Function,
@@ -195,11 +198,11 @@ KeymasterCommand (
   return EFI_ERROR (Status) ? MAX_UINT32 : Response;
 }
 
-VOID
+EFI_STATUS
 SetKeymasterRoot (
   IN QSEECOM_PROTOCOL        *Qseecom,
   IN VERIFIED_BOOT_PROTOCOL  *VerifiedBoot,
-  IN LINUX_BOOT_BUNDLE       *Bundle,
+  IN KM_ROOT                 *Root,
   IN UINT32                  OsVersion
   )
 {
@@ -233,7 +236,11 @@ SetKeymasterRoot (
 
   if (EFI_ERROR (Status) || !Enabled || (Version.Status != 0) || (Version.Major <= 1)) {
     Log ("linuxboot: keymaster enabled %u: %r, version status 0x%x major %u\n", Enabled, Status, Version.Status, Version.Major);
-    return;
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+
+    return Enabled ? EFI_UNSUPPORTED : EFI_SUCCESS;
   }
 
   Command       = KM_GET_DATE_SUPPORT;
@@ -242,8 +249,9 @@ SetKeymasterRoot (
   Rot.CmdId     = KM_SET_ROT;
   Rot.RotOffset = OFFSET_OF (KM_SET_ROT_REQUEST, RotDigest);
   Rot.RotSize   = KM_DIGEST_SIZE;
-  CopyMem (Rot.RotDigest, Bundle->KmRotDigest, KM_DIGEST_SIZE);
-  RotStatus = KeymasterCommand (Qseecom, AppId, &Rot, sizeof (Rot));
+  CopyMem (Rot.RotDigest, Root->RotDigest, KM_DIGEST_SIZE);
+  mRootOfTrustSent = TRUE;
+  RotStatus        = KeymasterCommand (Qseecom, AppId, &Rot, sizeof (Rot));
 
   BootState.CmdId               = KM_SET_BOOT_STATE;
   BootState.Version             = 0;
@@ -252,14 +260,14 @@ SetKeymasterRoot (
   BootState.IsUnlocked          = 0;
   BootState.Color               = KM_GREEN;
   SystemVersion                 = OsVersion >> 11;
-  PatchLevel                    = (DateSupported && (Bundle->KmSecurityPatch != 0)) ? Bundle->KmSecurityPatch : OsVersion & 0x7FF;
+  PatchLevel                    = (DateSupported && (Root->SecurityPatch != 0)) ? Root->SecurityPatch : OsVersion & 0x7FF;
   BootState.SystemVersion       = SystemVersion;
   BootState.SystemSecurityLevel = PatchLevel;
-  CopyMem (BootState.PublicKey, Bundle->KmKeyDigest, KM_DIGEST_SIZE);
+  CopyMem (BootState.PublicKey, Root->KeyDigest, KM_DIGEST_SIZE);
   BootStateStatus = RotStatus == 0 ? KeymasterCommand (Qseecom, AppId, &BootState, sizeof (BootState)) : MAX_UINT32;
 
   Vbh.CmdId = KM_SET_VBH;
-  CopyMem (Vbh.Vbh, Bundle->KmVbh, KM_DIGEST_SIZE);
+  CopyMem (Vbh.Vbh, Root->Vbh, KM_DIGEST_SIZE);
   VbhStatus = BootStateStatus == 0 ? KeymasterCommand (Qseecom, AppId, &Vbh, sizeof (Vbh)) : MAX_UINT32;
 
   Log (
@@ -275,18 +283,36 @@ SetKeymasterRoot (
     BootStateStatus,
     VbhStatus
     );
-  Log ("linuxboot: keymaster milestone: %r\n", VerifiedBoot->SendMilestone (VerifiedBoot));
+  if (VbhStatus != 0) {
+    return EFI_DEVICE_ERROR;
+  }
+
+  Status = VerifiedBoot->SendMilestone (VerifiedBoot);
+  Log ("linuxboot: keymaster milestone: %r\n", Status);
+  return Status;
+}
+
+BOOLEAN
+RootOfTrustSent (
+  VOID
+  )
+{
+  return mRootOfTrustSent;
 }
 
 EFI_STATUS
 SetRootOfTrust (
-  IN LINUX_BOOT_BUNDLE  *Bundle
+  IN KM_ROOT  *Root
   )
 {
   QSEECOM_PROTOCOL        *Qseecom;
   VERIFIED_BOOT_PROTOCOL  *VerifiedBoot;
   UINT32                  OsVersion;
   EFI_STATUS              Status;
+
+  if (mRootOfTrustStatus != EFI_NOT_STARTED) {
+    return mRootOfTrustStatus;
+  }
 
   Status = ReadBootOsVersion (&OsVersion);
   if (!EFI_ERROR (Status)) {
@@ -298,9 +324,10 @@ SetRootOfTrust (
   }
 
   if (!EFI_ERROR (Status)) {
-    SetKeymasterRoot (Qseecom, VerifiedBoot, Bundle, OsVersion);
+    Status = SetKeymasterRoot (Qseecom, VerifiedBoot, Root, OsVersion);
   }
 
+  mRootOfTrustStatus = Status;
   return Status;
 }
 

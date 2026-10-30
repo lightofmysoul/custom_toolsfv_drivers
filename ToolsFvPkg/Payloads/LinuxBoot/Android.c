@@ -107,7 +107,6 @@ GetVariable64 (
   return Status;
 }
 
-STATIC
 EFI_STATUS
 OpenPartition (
   IN  CONST CHAR16           *Label,
@@ -442,6 +441,7 @@ BootAndroid (
   UINT64                     GuestBase;
   UINT64                     GuestSize;
   UINT8                      *Dtb;
+  KM_ROOT                    KmRoot;
   EFI_STATUS                 Status;
 
   Status = gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Image);
@@ -485,7 +485,8 @@ BootAndroid (
 
   VmEnabled = !EFI_ERROR (CallHyp (Scm, HYP_GET_BOOT_INFO, 0, 0, Results)) && (Results[1] != 0);
   PlaceImages (Kernel + BOOT_PAGE_SIZE, VendorRamdisk, Bundle, &Layout);
-  SetKeymasterRoot (Qseecom, VerifiedBoot, Bundle, OsVersion);
+  BundleKmRoot (Bundle, &KmRoot);
+  SetKeymasterRoot (Qseecom, VerifiedBoot, &KmRoot, OsVersion);
   WriteKaslrInfo ();
   HypStatus = CallHyp (Scm, HYP_RTIC_NOTIFY, HYP_RTIC_ARGS, Layout.KernelAddress, Results);
   Log ("linuxboot: VM %u, kernel base to hypervisor: %r\n", VmEnabled, HypStatus);

@@ -16,6 +16,7 @@
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/CacheMaintenanceLib.h>
+#include <Library/DevicePathLib.h>
 #include <Library/PrintLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
@@ -51,6 +52,7 @@
 #define BUNDLE_FLAG_EFI_STUB  BIT0
 #define BUNDLE_FLAG_LOG       BIT1
 #define KM_DIGEST_SIZE        32
+#define SHA256_DIGEST_SIZE    32
 #define SCM_RESULTS           4
 #define HYP_GET_BOOT_INFO     0x02000609
 #define HYP_RTIC_NOTIFY       0x02001901
@@ -75,6 +77,20 @@ typedef struct {
   UINT8     KmKeyDigest[KM_DIGEST_SIZE];
   UINT8     KmVbh[KM_DIGEST_SIZE];
 } LINUX_BOOT_BUNDLE;
+
+typedef struct {
+  UINT32    SecurityPatch;
+  UINT8     RotDigest[KM_DIGEST_SIZE];
+  UINT8     KeyDigest[KM_DIGEST_SIZE];
+  UINT8     Vbh[KM_DIGEST_SIZE];
+} KM_ROOT;
+
+typedef struct {
+  UINT32    State[8];
+  UINT64    Length;
+  UINT8     Buffer[64];
+  UINTN     Used;
+} SHA256_CONTEXT;
 
 typedef struct {
   UINT64    Base;
@@ -187,6 +203,7 @@ EFI_STATUS
 OpenFileSystem (
   IN  CONST CHAR16       *Partition,
   IN  CONST CHAR16       *Label OPTIONAL,
+  OUT EFI_HANDLE         *Device OPTIONAL,
   OUT EFI_FILE_PROTOCOL  **Root
   );
 
@@ -217,6 +234,12 @@ LoadBundle (
   IN  EFI_HANDLE         ImageHandle,
   OUT LINUX_BOOT_BUNDLE  **Bundle,
   OUT UINT32             *BundleSize
+  );
+
+VOID
+BundleKmRoot (
+  IN  LINUX_BOOT_BUNDLE  *Bundle,
+  OUT KM_ROOT            *Root
   );
 
 VOID
@@ -266,17 +289,51 @@ StartUh (
   OUT UINT64               *GuestSize
   );
 
-VOID
+EFI_STATUS
 SetKeymasterRoot (
   IN QSEECOM_PROTOCOL        *Qseecom,
   IN VERIFIED_BOOT_PROTOCOL  *VerifiedBoot,
-  IN LINUX_BOOT_BUNDLE       *Bundle,
+  IN KM_ROOT                 *Root,
   IN UINT32                  OsVersion
+  );
+
+BOOLEAN
+RootOfTrustSent (
+  VOID
   );
 
 EFI_STATUS
 SetRootOfTrust (
-  IN LINUX_BOOT_BUNDLE  *Bundle
+  IN KM_ROOT  *Root
+  );
+
+VOID
+Sha256Init (
+  OUT SHA256_CONTEXT  *Context
+  );
+
+VOID
+Sha256Update (
+  IN OUT SHA256_CONTEXT  *Context,
+  IN     CONST VOID      *Data,
+  IN     UINTN           Size
+  );
+
+VOID
+Sha256Final (
+  IN OUT SHA256_CONTEXT  *Context,
+  OUT    UINT8           Digest[SHA256_DIGEST_SIZE]
+  );
+
+EFI_STATUS
+OpenPartition (
+  IN  CONST CHAR16           *Label,
+  OUT EFI_BLOCK_IO_PROTOCOL  **BlockIo
+  );
+
+EFI_STATUS
+ReadVerifiedBootRoot (
+  OUT KM_ROOT  *Root
   );
 
 EFI_STATUS
@@ -295,9 +352,51 @@ SignalNormalBooting (
   );
 
 EFI_STATUS
+ReadKernelImage (
+  IN  EFI_FILE_PROTOCOL  *Root,
+  IN  CHAR16             *Name,
+  OUT UINT8              **Kernel,
+  OUT UINTN              *KernelSize,
+  OUT UINTN              *PackedSize
+  );
+
+EFI_STATUS
+ReadDtb (
+  IN  EFI_FILE_PROTOCOL  *Root,
+  IN  CHAR16             *Name,
+  OUT UINT8              **Dtb,
+  OUT UINTN              *DtbSize
+  );
+
+EFI_STATUS
+ReadCommandLine (
+  IN  EFI_FILE_PROTOCOL  *Root,
+  IN  CHAR16             *Name,
+  OUT CHAR8              **Text,
+  OUT UINTN              *Length
+  );
+
+EFI_STATUS
+BootLinux (
+  IN EFI_HANDLE  ImageHandle,
+  IN UINT8       *Kernel,
+  IN UINTN       KernelSize,
+  IN UINT8       *Dtb,
+  IN UINT8       *Initrd OPTIONAL,
+  IN UINTN       InitrdSize,
+  IN CHAR8       *CommandLine OPTIONAL,
+  IN KM_ROOT     *KmRoot OPTIONAL
+  );
+
+EFI_STATUS
 BootEfiStub (
   IN EFI_HANDLE         ImageHandle,
   IN LINUX_BOOT_BUNDLE  *Bundle
+  );
+
+EFI_STATUS
+RunBootManager (
+  IN EFI_HANDLE  ImageHandle
   );
 
 EFI_STATUS

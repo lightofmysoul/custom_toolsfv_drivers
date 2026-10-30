@@ -1,0 +1,1616 @@
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <setjmp.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#undef NULL
+
+#include "Files.c"
+#include "Sha256.c"
+#include "Vbmeta.c"
+#include "BootManager.c"
+
+#define MAX_BOOTS   8
+#define MAX_PARTS   4
+#define LOG_SIZE    65536
+#define BLOCK_SIZE  4096
+
+EFI_GUID  gEfiBlockIoProtocolGuid          = EFI_BLOCK_IO_PROTOCOL_GUID;
+EFI_GUID  gEfiSimpleFileSystemProtocolGuid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
+EFI_GUID  gEfiFileInfoGuid                 = EFI_FILE_INFO_ID;
+EFI_GUID  gEfiFileSystemInfoGuid           = EFI_FILE_SYSTEM_INFO_ID;
+EFI_GUID  gEfiLoadedImageProtocolGuid      = EFI_LOADED_IMAGE_PROTOCOL_GUID;
+
+typedef struct {
+  EFI_FILE_PROTOCOL    Protocol;
+  char                 Path[2048];
+  DIR                  *Dir;
+  FILE                 *Stream;
+} FAKE_FILE;
+
+typedef struct {
+  EFI_BLOCK_IO_PROTOCOL    Protocol;
+  EFI_BLOCK_IO_MEDIA       Media;
+  const char               *Label;
+  const char               *Path;
+} FAKE_PART;
+
+typedef struct {
+  EFI_DEVICE_PATH_PROTOCOL    Header;
+  CHAR16                      Name[MAX_PATH];
+} FAKE_DEVICE_PATH;
+
+typedef struct {
+  char       Kernel[64];
+  char       CommandLine[MAX_COMMAND_LINE];
+  UINT8      Initrd[64];
+  UINTN      InitrdSize;
+  char       Dtb[16];
+  BOOLEAN    HasKmRoot;
+} BOOT_RECORD;
+
+STATIC EFI_BOOT_SERVICES  mFakeBootServices;
+EFI_BOOT_SERVICES         *gBS = &mFakeBootServices;
+EFI_SYSTEM_TABLE          *gST;
+
+STATIC char         mRoot[512];
+STATIC const char   *mLabel = "LINUXBOOT";
+STATIC BOOLEAN      mDeleteFails;
+STATIC long         mPools;
+STATIC long         mPages;
+STATIC long         mFiles;
+STATIC char         mLog[LOG_SIZE];
+STATIC size_t       mLogUsed;
+STATIC BOOT_RECORD  mBoots[MAX_BOOTS];
+STATIC int          mBootCount;
+STATIC EFI_STATUS   mBootResult;
+STATIC jmp_buf      mStarted;
+STATIC int          mEfiStarts;
+STATIC EFI_HANDLE   mEfiDevice;
+STATIC char         mEfiPath[MAX_PATH];
+STATIC char         mEfiOptions[MAX_OPTIONS];
+STATIC EFI_LOADED_IMAGE_PROTOCOL  mEfiImage;
+STATIC BOOLEAN      mBootSendsRoot;
+STATIC BOOLEAN      mRootSent;
+STATIC FAKE_PART    mParts[MAX_PARTS];
+STATIC int          mPartCount;
+STATIC int          mFailures;
+
+#define CHECK(Condition, ...)  do { if (!(Condition)) { mFailures++; printf ("FAIL %s:%d: ", __FILE__, __LINE__); printf (__VA_ARGS__); printf ("\n"); } } while (0)
+
+UINTN EFIAPI AsciiStrLen (CONST CHAR8 *String) { return strlen (String); }
+INTN EFIAPI AsciiStrCmp (CONST CHAR8 *First, CONST CHAR8 *Second) { return strcmp (First, Second); }
+INTN EFIAPI AsciiStriCmp (CONST CHAR8 *First, CONST CHAR8 *Second) { return strcasecmp (First, Second); }
+VOID * EFIAPI CopyMem (VOID *Destination, CONST VOID *Source, UINTN Length) { return memmove (Destination, Source, Length); }
+VOID * EFIAPI ZeroMem (VOID *Buffer, UINTN Length) { return memset (Buffer, 0, Length); }
+INTN EFIAPI CompareMem (CONST VOID *First, CONST VOID *Second, UINTN Length) { return memcmp (First, Second, Length); }
+UINT32 EFIAPI SwapBytes32 (UINT32 Value) { return __builtin_bswap32 (Value); }
+UINT64 EFIAPI SwapBytes64 (UINT64 Value) { return __builtin_bswap64 (Value); }
+UINT32 EFIAPI ReadUnaligned32 (CONST VOID *Buffer) { UINT32 Value; memcpy (&Value, Buffer, sizeof (Value)); return Value; }
+UINT64 EFIAPI ReadUnaligned64 (CONST VOID *Buffer) { UINT64 Value; memcpy (&Value, Buffer, sizeof (Value)); return Value; }
+UINT32 EFIAPI WriteUnaligned32 (VOID *Buffer, UINT32 Value) { memcpy (Buffer, &Value, sizeof (Value)); return Value; }
+UINT64 EFIAPI WriteUnaligned64 (VOID *Buffer, UINT64 Value) { memcpy (Buffer, &Value, sizeof (Value)); return Value; }
+UINT64 EFIAPI MultU64x32 (UINT64 Multiplicand, UINT32 Multiplier) { return Multiplicand * Multiplier; }
+UINT64 EFIAPI DivU64x32 (UINT64 Dividend, UINT32 Divisor) { return Dividend / Divisor; }
+
+UINTN
+EFIAPI
+StrLen (
+  CONST CHAR16  *String
+  )
+{
+  UINTN  Length;
+
+  for (Length = 0; String[Length] != 0; Length++) {
+  }
+
+  return Length;
+}
+
+INTN
+EFIAPI
+StrCmp (
+  CONST CHAR16  *First,
+  CONST CHAR16  *Second
+  )
+{
+  while ((*First != 0) && (*First == *Second)) {
+    First++;
+    Second++;
+  }
+
+  return (INTN)*First - (INTN)*Second;
+}
+
+INTN
+EFIAPI
+StrnCmp (
+  CONST CHAR16  *First,
+  CONST CHAR16  *Second,
+  UINTN         Length
+  )
+{
+  for ( ; Length > 0; Length--, First++, Second++) {
+    if ((*First != *Second) || (*First == 0)) {
+      return (INTN)*First - (INTN)*Second;
+    }
+  }
+
+  return 0;
+}
+
+RETURN_STATUS
+EFIAPI
+StrCpyS (
+  CHAR16        *Destination,
+  UINTN         Size,
+  CONST CHAR16  *Source
+  )
+{
+  if (StrLen (Source) >= Size) {
+    return RETURN_BUFFER_TOO_SMALL;
+  }
+
+  memcpy (Destination, Source, (StrLen (Source) + 1) * sizeof (CHAR16));
+  return RETURN_SUCCESS;
+}
+
+RETURN_STATUS
+EFIAPI
+AsciiStrCpyS (
+  CHAR8        *Destination,
+  UINTN        Size,
+  CONST CHAR8  *Source
+  )
+{
+  if (strlen (Source) >= Size) {
+    return RETURN_BUFFER_TOO_SMALL;
+  }
+
+  strcpy (Destination, Source);
+  return RETURN_SUCCESS;
+}
+
+RETURN_STATUS
+EFIAPI
+AsciiStrToUnicodeStrS (
+  CONST CHAR8  *Source,
+  CHAR16       *Destination,
+  UINTN        Size
+  )
+{
+  UINTN  Index;
+
+  for (Index = 0; Source[Index] != '\0'; Index++) {
+    if (Index + 1 >= Size) {
+      return RETURN_BUFFER_TOO_SMALL;
+    }
+
+    Destination[Index] = (CHAR16)Source[Index];
+  }
+
+  Destination[Index] = 0;
+  return RETURN_SUCCESS;
+}
+
+STATIC
+void
+Narrow (
+  const CHAR16  *Wide,
+  char          *Out,
+  size_t        Size
+  )
+{
+  size_t  Index;
+
+  for (Index = 0; (Index + 1 < Size) && (Wide[Index] != 0); Index++) {
+    Out[Index] = (char)Wide[Index];
+  }
+
+  Out[Index] = '\0';
+}
+
+UINTN
+EFIAPI
+UnicodeSPrint (
+  CHAR16        *Buffer,
+  UINTN         Size,
+  CONST CHAR16  *Format,
+  ...
+  )
+{
+  va_list       Marker;
+  UINTN         Used;
+  UINTN         Max;
+  CONST CHAR16  *Text;
+
+  Max  = Size / sizeof (CHAR16);
+  Used = 0;
+  va_start (Marker, Format);
+  for ( ; (*Format != 0) && (Used + 1 < Max); Format++) {
+    if ((Format[0] == L'%') && (Format[1] == L's')) {
+      for (Text = va_arg (Marker, CONST CHAR16 *); (*Text != 0) && (Used + 1 < Max); Text++) {
+        Buffer[Used++] = *Text;
+      }
+
+      Format++;
+    } else {
+      Buffer[Used++] = *Format;
+    }
+  }
+
+  va_end (Marker);
+  Buffer[Used] = 0;
+  return Used;
+}
+
+UINTN
+EFIAPI
+AsciiSPrint (
+  CHAR8        *Buffer,
+  UINTN        Size,
+  CONST CHAR8  *Format,
+  ...
+  )
+{
+  va_list      Marker;
+  UINTN        Used;
+  CONST CHAR8  *Text;
+
+  Used = 0;
+  va_start (Marker, Format);
+  for ( ; (*Format != 0) && (Used + 1 < Size); Format++) {
+    if ((Format[0] == '%') && (Format[1] == 'a')) {
+      for (Text = va_arg (Marker, CONST CHAR8 *); (*Text != 0) && (Used + 1 < Size); Text++) {
+        Buffer[Used++] = *Text;
+      }
+
+      Format++;
+    } else {
+      Buffer[Used++] = *Format;
+    }
+  }
+
+  va_end (Marker);
+  Buffer[Used] = 0;
+  return Used;
+}
+
+STATIC
+const char *
+StatusName (
+  EFI_STATUS  Status
+  )
+{
+  static char  Other[32];
+
+  switch (Status) {
+    case EFI_SUCCESS: return "Success";
+    case EFI_NOT_FOUND: return "Not Found";
+    case EFI_INVALID_PARAMETER: return "Invalid Parameter";
+    case EFI_UNSUPPORTED: return "Unsupported";
+    case EFI_ACCESS_DENIED: return "Access Denied";
+    case EFI_COMPROMISED_DATA: return "Compromised Data";
+    case EFI_LOAD_ERROR: return "Load Error";
+    case EFI_BAD_BUFFER_SIZE: return "Bad Buffer Size";
+    case EFI_WARN_DELETE_FAILURE: return "Warning Delete Failure";
+  }
+
+  snprintf (Other, sizeof (Other), "0x%llx", (unsigned long long)Status);
+  return Other;
+}
+
+VOID
+EFIAPI
+Log (
+  CONST CHAR8  *Format,
+  ...
+  )
+{
+  va_list  Marker;
+  char     Spec[16];
+  char     Text[512];
+  size_t   Length;
+  size_t   First;
+  int      Long;
+  char     Conversion;
+
+  First = mLogUsed;
+  va_start (Marker, Format);
+  while (*Format != '\0') {
+    if (*Format != '%') {
+      if (mLogUsed + 1 < LOG_SIZE) {
+        mLog[mLogUsed++] = *Format;
+      }
+
+      Format++;
+      continue;
+    }
+
+    Format++;
+    Length         = 0;
+    Spec[Length++] = '%';
+    while ((*Format >= '0') && (*Format <= '9') && (Length < 8)) {
+      Spec[Length++] = *Format++;
+    }
+
+    for (Long = 0; *Format == 'l'; Format++) {
+      Long = 1;
+    }
+
+    Conversion = *Format++;
+    switch (Conversion) {
+      case 'a':
+        snprintf (Text, sizeof (Text), "%s", va_arg (Marker, const char *));
+        break;
+      case 's':
+        Narrow (va_arg (Marker, const CHAR16 *), Text, sizeof (Text));
+        break;
+      case 'r':
+        snprintf (Text, sizeof (Text), "%s", StatusName (va_arg (Marker, EFI_STATUS)));
+        break;
+      case 'p':
+        snprintf (Text, sizeof (Text), "%p", va_arg (Marker, void *));
+        break;
+      case 'u':
+      case 'x':
+      case 'd':
+        Spec[Length++] = 'l';
+        Spec[Length++] = 'l';
+        Spec[Length++] = Conversion;
+        Spec[Length]   = '\0';
+        if (Conversion == 'd') {
+          snprintf (Text, sizeof (Text), Spec, Long ? va_arg (Marker, long long) : (long long)va_arg (Marker, int));
+        } else {
+          snprintf (Text, sizeof (Text), Spec, Long ? va_arg (Marker, unsigned long long) : (unsigned long long)va_arg (Marker, unsigned int));
+        }
+
+        break;
+      default:
+        snprintf (Text, sizeof (Text), "?");
+        break;
+    }
+
+    Length = strlen (Text);
+    if (mLogUsed + Length < LOG_SIZE) {
+      memcpy (mLog + mLogUsed, Text, Length);
+      mLogUsed += Length;
+    }
+  }
+
+  va_end (Marker);
+  mLog[mLogUsed] = '\0';
+  if (getenv ("VERBOSE") != NULL) {
+    fputs (mLog + First, stdout);
+  }
+}
+
+VOID
+StartFileLog (
+  VOID
+  )
+{
+}
+
+EFI_STATUS
+Unpack (
+  IN  CONST UINT8  *Data,
+  IN  UINTN        Size,
+  OUT UINT8        **Buffer,
+  OUT UINT32       *UnpackedSize
+  )
+{
+  EFI_STATUS  Status;
+
+  Status = gBS->AllocatePool (EfiLoaderData, Size + 9, (VOID **)Buffer);
+  if (!EFI_ERROR (Status)) {
+    memcpy (*Buffer, "unpacked:", 9);
+    memcpy (*Buffer + 9, Data, Size);
+    *UnpackedSize = (UINT32)Size + 9;
+  }
+
+  return Status;
+}
+
+BOOLEAN
+RootOfTrustSent (
+  VOID
+  )
+{
+  return mRootSent;
+}
+
+EFI_DEVICE_PATH_PROTOCOL *
+EFIAPI
+FileDevicePath (
+  IN EFI_HANDLE    Device OPTIONAL,
+  IN CONST CHAR16  *FileName
+  )
+{
+  FAKE_DEVICE_PATH  *Path;
+
+  if (EFI_ERROR (gBS->AllocatePool (EfiBootServicesData, sizeof (*Path), (VOID **)&Path))) {
+    return NULL;
+  }
+
+  memset (Path, 0, sizeof (*Path));
+  StrCpyS (Path->Name, MAX_PATH, FileName);
+  return &Path->Header;
+}
+
+EFI_STATUS
+BootLinux (
+  IN EFI_HANDLE  ImageHandle,
+  IN UINT8       *Kernel,
+  IN UINTN       KernelSize,
+  IN UINT8       *Dtb,
+  IN UINT8       *Initrd OPTIONAL,
+  IN UINTN       InitrdSize,
+  IN CHAR8       *CommandLine OPTIONAL,
+  IN KM_ROOT     *KmRoot OPTIONAL
+  )
+{
+  BOOT_RECORD  *Record;
+
+  if (mBootCount == MAX_BOOTS) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  Record = &mBoots[mBootCount++];
+  memset (Record, 0, sizeof (*Record));
+  snprintf (Record->Kernel, sizeof (Record->Kernel), "%.*s", (int)MIN (KernelSize, sizeof (Record->Kernel) - 1), (char *)Kernel);
+  snprintf (Record->CommandLine, sizeof (Record->CommandLine), "%s", (CommandLine != NULL) ? CommandLine : "");
+  Record->InitrdSize = InitrdSize;
+  memcpy (Record->Initrd, (Initrd != NULL) ? Initrd : (UINT8 *)"", MIN (InitrdSize, sizeof (Record->Initrd)));
+  snprintf (Record->Dtb, sizeof (Record->Dtb), "%.*s", 8, (char *)Dtb + 8);
+  Record->HasKmRoot = KmRoot != NULL;
+  mRootSent        |= mBootSendsRoot;
+  if (mBootResult == EFI_SUCCESS) {
+    longjmp (mStarted, 1);
+  }
+
+  return mBootResult;
+}
+
+STATIC EFI_STATUS EFIAPI FileClose (EFI_FILE_PROTOCOL *This);
+
+STATIC
+EFI_STATUS
+EFIAPI
+FileUnsupported (
+  VOID
+  )
+{
+  return EFI_UNSUPPORTED;
+}
+
+STATIC
+FAKE_FILE *
+NewFile (
+  const char  *Path
+  );
+
+STATIC
+EFI_STATUS
+EFIAPI
+FileOpen (
+  EFI_FILE_PROTOCOL  *This,
+  EFI_FILE_PROTOCOL  **NewHandle,
+  CHAR16             *FileName,
+  UINT64             OpenMode,
+  UINT64             Attributes
+  )
+{
+  FAKE_FILE    *Parent;
+  FAKE_FILE    *File;
+  char         Name[512];
+  char         Path[2048];
+  char         *Slash;
+  struct stat  Info;
+
+  Parent = (FAKE_FILE *)This;
+  Narrow (FileName, Name, sizeof (Name));
+  for (Slash = Name; *Slash != '\0'; Slash++) {
+    if (*Slash == '\\') {
+      *Slash = '/';
+    }
+  }
+
+  if (snprintf (Path, sizeof (Path), "%s/%s", (Name[0] == '/') ? mRoot : Parent->Path, Name + (Name[0] == '/')) >= (int)sizeof (Path)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  if (stat (Path, &Info) != 0) {
+    if ((OpenMode & EFI_FILE_MODE_CREATE) == 0) {
+      return EFI_NOT_FOUND;
+    }
+
+    File         = NewFile (Path);
+    File->Stream = fopen (Path, "w+b");
+    if (File->Stream == NULL) {
+      FileClose (&File->Protocol);
+      return EFI_NOT_FOUND;
+    }
+
+    *NewHandle = &File->Protocol;
+    return EFI_SUCCESS;
+  }
+
+  File = NewFile (Path);
+  if (S_ISDIR (Info.st_mode)) {
+    File->Dir = opendir (Path);
+  } else {
+    File->Stream = fopen (Path, ((OpenMode & EFI_FILE_MODE_WRITE) != 0) ? "r+b" : "rb");
+  }
+
+  *NewHandle = &File->Protocol;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FileClose (
+  EFI_FILE_PROTOCOL  *This
+  )
+{
+  FAKE_FILE  *File;
+
+  File = (FAKE_FILE *)This;
+  if (File->Dir != NULL) {
+    closedir (File->Dir);
+  }
+
+  if (File->Stream != NULL) {
+    fclose (File->Stream);
+  }
+
+  free (File);
+  mFiles--;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FileDelete (
+  EFI_FILE_PROTOCOL  *This
+  )
+{
+  FAKE_FILE   *File;
+  EFI_STATUS  Status;
+
+  File   = (FAKE_FILE *)This;
+  Status = (mDeleteFails || (unlink (File->Path) != 0)) ? EFI_WARN_DELETE_FAILURE : EFI_SUCCESS;
+  FileClose (This);
+  return Status;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FileWrite (
+  EFI_FILE_PROTOCOL  *This,
+  UINTN              *BufferSize,
+  VOID               *Buffer
+  )
+{
+  FAKE_FILE  *File;
+
+  File = (FAKE_FILE *)This;
+  if (File->Stream == NULL) {
+    return EFI_UNSUPPORTED;
+  }
+
+  *BufferSize = fwrite (Buffer, 1, *BufferSize, File->Stream);
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FileFlush (
+  EFI_FILE_PROTOCOL  *This
+  )
+{
+  FAKE_FILE  *File;
+
+  File = (FAKE_FILE *)This;
+  return ((File->Stream != NULL) && (fflush (File->Stream) == 0)) ? EFI_SUCCESS : EFI_DEVICE_ERROR;
+}
+
+STATIC
+UINTN
+FillInfo (
+  const char     *Path,
+  const char     *Name,
+  EFI_FILE_INFO  *Info,
+  UINTN          Size
+  )
+{
+  struct stat  Status;
+  UINTN        Needed;
+  UINTN        Index;
+
+  Needed = SIZE_OF_EFI_FILE_INFO + (strlen (Name) + 1) * sizeof (CHAR16);
+  if ((Info == NULL) || (Size < Needed)) {
+    return Needed;
+  }
+
+  stat (Path, &Status);
+  memset (Info, 0, Needed);
+  Info->Size         = Needed;
+  Info->FileSize     = Status.st_size;
+  Info->PhysicalSize = Status.st_size;
+  Info->Attribute    = S_ISDIR (Status.st_mode) ? EFI_FILE_DIRECTORY : 0;
+  for (Index = 0; Name[Index] != '\0'; Index++) {
+    Info->FileName[Index] = (CHAR16)Name[Index];
+  }
+
+  return 0;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FileRead (
+  EFI_FILE_PROTOCOL  *This,
+  UINTN              *BufferSize,
+  VOID               *Buffer
+  )
+{
+  FAKE_FILE      *File;
+  struct dirent  *Entry;
+  char           Path[4096];
+  long           Position;
+  UINTN          Needed;
+
+  File = (FAKE_FILE *)This;
+  if (File->Stream != NULL) {
+    *BufferSize = fread (Buffer, 1, *BufferSize, File->Stream);
+    return EFI_SUCCESS;
+  }
+
+  do {
+    Position = telldir (File->Dir);
+    Entry    = readdir (File->Dir);
+  } while ((Entry != NULL) && ((strcmp (Entry->d_name, ".") == 0) || (strcmp (Entry->d_name, "..") == 0)));
+
+  if (Entry == NULL) {
+    *BufferSize = 0;
+    return EFI_SUCCESS;
+  }
+
+  snprintf (Path, sizeof (Path), "%s/%s", File->Path, Entry->d_name);
+  Needed = FillInfo (Path, Entry->d_name, Buffer, *BufferSize);
+  if (Needed != 0) {
+    seekdir (File->Dir, Position);
+    *BufferSize = Needed;
+    return EFI_BUFFER_TOO_SMALL;
+  }
+
+  *BufferSize = ((EFI_FILE_INFO *)Buffer)->Size;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FileGetInfo (
+  EFI_FILE_PROTOCOL  *This,
+  EFI_GUID           *Type,
+  UINTN              *BufferSize,
+  VOID               *Buffer
+  )
+{
+  FAKE_FILE             *File;
+  EFI_FILE_SYSTEM_INFO  *System;
+  UINTN                 Needed;
+  UINTN                 Index;
+  const char            *Name;
+
+  File = (FAKE_FILE *)This;
+  if (memcmp (Type, &gEfiFileSystemInfoGuid, sizeof (EFI_GUID)) == 0) {
+    Needed = SIZE_OF_EFI_FILE_SYSTEM_INFO + (strlen (mLabel) + 1) * sizeof (CHAR16);
+    if ((Buffer == NULL) || (*BufferSize < Needed)) {
+      *BufferSize = Needed;
+      return EFI_BUFFER_TOO_SMALL;
+    }
+
+    System       = Buffer;
+    memset (System, 0, Needed);
+    System->Size = Needed;
+    for (Index = 0; mLabel[Index] != '\0'; Index++) {
+      System->VolumeLabel[Index] = (CHAR16)mLabel[Index];
+    }
+
+    return EFI_SUCCESS;
+  }
+
+  if (memcmp (Type, &gEfiFileInfoGuid, sizeof (EFI_GUID)) != 0) {
+    return EFI_UNSUPPORTED;
+  }
+
+  Name   = strrchr (File->Path, '/') + 1;
+  Needed = FillInfo (File->Path, Name, (Buffer != NULL) ? Buffer : NULL, (Buffer != NULL) ? *BufferSize : 0);
+  if (Needed != 0) {
+    *BufferSize = Needed;
+    return EFI_BUFFER_TOO_SMALL;
+  }
+
+  return EFI_SUCCESS;
+}
+
+STATIC
+FAKE_FILE *
+NewFile (
+  const char  *Path
+  )
+{
+  FAKE_FILE  *File;
+
+  File = calloc (1, sizeof (*File));
+  snprintf (File->Path, sizeof (File->Path), "%s", Path);
+  File->Protocol.Revision    = EFI_FILE_PROTOCOL_REVISION;
+  File->Protocol.Open        = FileOpen;
+  File->Protocol.Close       = FileClose;
+  File->Protocol.Delete      = FileDelete;
+  File->Protocol.Read        = FileRead;
+  File->Protocol.Write       = FileWrite;
+  File->Protocol.GetPosition = (EFI_FILE_GET_POSITION)FileUnsupported;
+  File->Protocol.SetPosition = (EFI_FILE_SET_POSITION)FileUnsupported;
+  File->Protocol.GetInfo     = FileGetInfo;
+  File->Protocol.SetInfo     = (EFI_FILE_SET_INFO)FileUnsupported;
+  File->Protocol.Flush       = FileFlush;
+  mFiles++;
+  return File;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+OpenVolume (
+  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL  *This,
+  EFI_FILE_PROTOCOL                **Root
+  )
+{
+  *Root = &NewFile (mRoot)->Protocol;
+  return EFI_SUCCESS;
+}
+
+STATIC EFI_SIMPLE_FILE_SYSTEM_PROTOCOL  mFileSystem = { EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_REVISION, OpenVolume };
+STATIC EFI_PARTITION_ENTRY              mPadEntry;
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeAllocatePool (
+  EFI_MEMORY_TYPE  Type,
+  UINTN            Size,
+  VOID             **Buffer
+  )
+{
+  *Buffer = malloc (Size + 1);
+  mPools++;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeFreePool (
+  VOID  *Buffer
+  )
+{
+  free (Buffer);
+  mPools--;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeAllocatePages (
+  EFI_ALLOCATE_TYPE     Type,
+  EFI_MEMORY_TYPE       MemoryType,
+  UINTN                 Pages,
+  EFI_PHYSICAL_ADDRESS  *Memory
+  )
+{
+  *Memory = (EFI_PHYSICAL_ADDRESS)(UINTN)aligned_alloc (EFI_PAGE_SIZE, Pages * EFI_PAGE_SIZE);
+  mPages++;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeFreePages (
+  EFI_PHYSICAL_ADDRESS  Memory,
+  UINTN                 Pages
+  )
+{
+  free ((VOID *)(UINTN)Memory);
+  mPages--;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeLocateHandleBuffer (
+  EFI_LOCATE_SEARCH_TYPE  SearchType,
+  EFI_GUID                *Protocol,
+  VOID                    *SearchKey,
+  UINTN                   *Count,
+  EFI_HANDLE              **Buffer
+  )
+{
+  FakeAllocatePool (EfiBootServicesData, sizeof (EFI_HANDLE), (VOID **)Buffer);
+  (*Buffer)[0] = (EFI_HANDLE)&mPadEntry;
+  *Count       = 1;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeHandleProtocol (
+  EFI_HANDLE  Handle,
+  EFI_GUID    *Protocol,
+  VOID        **Interface
+  )
+{
+  if (memcmp (Protocol, &mPartitionRecordGuid, sizeof (EFI_GUID)) == 0) {
+    *Interface = &mPadEntry;
+  } else if (memcmp (Protocol, &gEfiSimpleFileSystemProtocolGuid, sizeof (EFI_GUID)) == 0) {
+    *Interface = &mFileSystem;
+  } else if ((Handle == (EFI_HANDLE)0x1234) && (memcmp (Protocol, &gEfiLoadedImageProtocolGuid, sizeof (EFI_GUID)) == 0)) {
+    *Interface = &mEfiImage;
+  } else {
+    return EFI_UNSUPPORTED;
+  }
+
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeConnectController (
+  EFI_HANDLE                Controller,
+  EFI_HANDLE                *Drivers,
+  EFI_DEVICE_PATH_PROTOCOL  *Remaining,
+  BOOLEAN                   Recursive
+  )
+{
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeLoadImage (
+  BOOLEAN                   BootPolicy,
+  EFI_HANDLE                Parent,
+  EFI_DEVICE_PATH_PROTOCOL  *Path,
+  VOID                      *Source,
+  UINTN                     Size,
+  EFI_HANDLE                *Image
+  )
+{
+  CHECK (Path == NULL, "LoadImage: device path given");
+  memset (&mEfiImage, 0, sizeof (mEfiImage));
+  *Image = (EFI_HANDLE)0x1234;
+  return ((Size >= 2) && (memcmp (Source, "MZ", 2) == 0)) ? EFI_SUCCESS : EFI_LOAD_ERROR;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeStartImage (
+  EFI_HANDLE  Image,
+  UINTN       *ExitDataSize,
+  CHAR16      **ExitData
+  )
+{
+  FAKE_DEVICE_PATH  *File;
+
+  mEfiStarts++;
+  File       = (FAKE_DEVICE_PATH *)mEfiImage.FilePath;
+  mEfiDevice = mEfiImage.DeviceHandle;
+  Narrow ((File != NULL) ? File->Name : L"", mEfiPath, sizeof (mEfiPath));
+  if (File != NULL) {
+    gBS->FreePool (File);
+  }
+
+  Narrow ((mEfiImage.LoadOptions != NULL) ? mEfiImage.LoadOptions : L"", mEfiOptions, sizeof (mEfiOptions));
+  CHECK ((mEfiImage.LoadOptions == NULL) || (mEfiImage.LoadOptionsSize == (strlen (mEfiOptions) + 1) * sizeof (CHAR16)), "efi: load options size %u", mEfiImage.LoadOptionsSize);
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeUnloadImage (
+  EFI_HANDLE  Image
+  )
+{
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+PartReadBlocks (
+  EFI_BLOCK_IO_PROTOCOL  *This,
+  UINT32                 MediaId,
+  EFI_LBA                Lba,
+  UINTN                  Size,
+  VOID                   *Buffer
+  )
+{
+  FAKE_PART  *Part;
+  FILE       *Stream;
+  size_t     Read;
+
+  Part = (FAKE_PART *)This;
+  if ((Size % BLOCK_SIZE) != 0) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  Stream = fopen (Part->Path, "rb");
+  fseek (Stream, (long)(Lba * BLOCK_SIZE), SEEK_SET);
+  Read = fread (Buffer, 1, Size, Stream);
+  fclose (Stream);
+  return (Read == Size) ? EFI_SUCCESS : EFI_DEVICE_ERROR;
+}
+
+EFI_STATUS
+OpenPartition (
+  IN  CONST CHAR16           *Label,
+  OUT EFI_BLOCK_IO_PROTOCOL  **BlockIo
+  )
+{
+  char  Name[64];
+  int   Index;
+
+  Narrow (Label, Name, sizeof (Name));
+  for (Index = 0; Index < mPartCount; Index++) {
+    if (strcmp (mParts[Index].Label, Name) == 0) {
+      *BlockIo = &mParts[Index].Protocol;
+      return EFI_SUCCESS;
+    }
+  }
+
+  return EFI_NOT_FOUND;
+}
+
+STATIC
+void
+AddPart (
+  const char  *Label,
+  const char  *Path
+  )
+{
+  FAKE_PART    *Part;
+  struct stat  Info;
+
+  Part = &mParts[mPartCount++];
+  memset (Part, 0, sizeof (*Part));
+  stat (Path, &Info);
+  Part->Label                  = Label;
+  Part->Path                   = Path;
+  Part->Media.BlockSize        = BLOCK_SIZE;
+  Part->Media.LastBlock        = Info.st_size / BLOCK_SIZE - 1;
+  Part->Media.LogicalPartition = TRUE;
+  Part->Media.MediaPresent     = TRUE;
+  Part->Protocol.Media         = &Part->Media;
+  Part->Protocol.ReadBlocks    = PartReadBlocks;
+}
+
+STATIC
+void
+WriteData (
+  const char  *Name,
+  const void  *Data,
+  size_t      Size
+  )
+{
+  char  Path[1024];
+  char  *Slash;
+  FILE  *Stream;
+
+  snprintf (Path, sizeof (Path), "%s/%s", mRoot, Name);
+  for (Slash = strchr (Path + strlen (mRoot) + 1, '/'); Slash != NULL; Slash = strchr (Slash + 1, '/')) {
+    *Slash = '\0';
+    mkdir (Path, 0755);
+    *Slash = '/';
+  }
+
+  Stream = fopen (Path, "wb");
+  fwrite (Data, 1, Size, Stream);
+  fclose (Stream);
+}
+
+STATIC
+void
+WriteText (
+  const char  *Name,
+  const char  *Text
+  )
+{
+  WriteData (Name, Text, strlen (Text));
+}
+
+STATIC
+void
+WriteDtb (
+  const char  *Name,
+  const char  *Tag
+  )
+{
+  UINT8  Dtb[24];
+
+  memset (Dtb, 0, sizeof (Dtb));
+  WriteUnaligned32 ((UINT32 *)Dtb, SwapBytes32 (FDT_MAGIC));
+  WriteUnaligned32 ((UINT32 *)(Dtb + 4), SwapBytes32 (sizeof (Dtb)));
+  memcpy (Dtb + 8, Tag, MIN (strlen (Tag), 8));
+  WriteData (Name, Dtb, sizeof (Dtb));
+}
+
+STATIC
+BOOLEAN
+Exists (
+  const char  *Name
+  )
+{
+  char  Path[1024];
+
+  snprintf (Path, sizeof (Path), "%s/%s", mRoot, Name);
+  return access (Path, F_OK) == 0;
+}
+
+STATIC
+const char *
+ReadText (
+  const char  *Name
+  )
+{
+  static char  Text[256];
+  char         Path[1024];
+  FILE         *Stream;
+  size_t       Size;
+
+  snprintf (Path, sizeof (Path), "%s/%s", mRoot, Name);
+  Stream = fopen (Path, "rb");
+  if (Stream == NULL) {
+    return "(missing)";
+  }
+
+  Size = fread (Text, 1, sizeof (Text) - 1, Stream);
+  fclose (Stream);
+  Text[Size] = '\0';
+  return Text;
+}
+
+STATIC
+void
+NewRoot (
+  void
+  )
+{
+  char  Command[1024];
+
+  if (mRoot[0] != '\0') {
+    snprintf (Command, sizeof (Command), "rm -rf '%s'", mRoot);
+    CHECK (system (Command) == 0, "rm %s", mRoot);
+  }
+
+  snprintf (mRoot, sizeof (mRoot), "/tmp/test_boot_manager.XXXXXX");
+  CHECK (mkdtemp (mRoot) != NULL, "mkdtemp");
+  mLabel        = "LINUXBOOT";
+  mDeleteFails  = FALSE;
+  mBootCount    = 0;
+  mBootResult   = EFI_SUCCESS;
+  mEfiStarts    = 0;
+  mEfiOptions[0] = '\0';
+  mBootSendsRoot = FALSE;
+  mRootSent      = FALSE;
+  mLogUsed      = 0;
+  mLog[0]       = '\0';
+  mPartCount    = 0;
+  mKmRootStatus = EFI_NOT_STARTED;
+  WriteDtb ("dtb", "basedtb");
+  WriteText ("cmdline", "base=1 quiet\n");
+}
+
+STATIC
+EFI_STATUS
+Run (
+  const char  *Name,
+  BOOLEAN     *Started
+  )
+{
+  EFI_STATUS  Status;
+  long        Pools;
+  long        Pages;
+  long        Files;
+
+  Pools    = mPools;
+  Pages    = mPages;
+  Files    = mFiles;
+  *Started = FALSE;
+  Status   = EFI_ABORTED;
+  if (setjmp (mStarted) == 0) {
+    Status = RunBootManager ((EFI_HANDLE)0x42);
+    CHECK (mPools == Pools, "%s: %ld pool buffers leaked", Name, mPools - Pools);
+    CHECK (mPages == Pages, "%s: %ld page allocations leaked", Name, mPages - Pages);
+    CHECK (mFiles == Files, "%s: %ld file handles left open", Name, mFiles - Files);
+  } else {
+    *Started = TRUE;
+    mPools   = Pools;
+    mPages   = Pages;
+    mFiles   = Files;
+  }
+
+  return Status;
+}
+
+STATIC
+void
+WriteEntry (
+  const char  *Id,
+  const char  *Body
+  )
+{
+  char  Name[256];
+
+  snprintf (Name, sizeof (Name), "loader/entries/%s.conf", Id);
+  WriteText (Name, Body);
+}
+
+STATIC
+void
+TestPlain (
+  void
+  )
+{
+  BOOLEAN  Started;
+
+  NewRoot ();
+  WriteText ("Image.lzma", "KPLAIN");
+  WriteText ("initrd", "IPLAIN");
+  Run ("plain", &Started);
+  CHECK (Started && (mBootCount == 1), "plain: not booted");
+  CHECK (strcmp (mBoots[0].Kernel, "unpacked:KPLAIN") == 0, "plain: kernel %s", mBoots[0].Kernel);
+  CHECK ((mBoots[0].InitrdSize == 6) && (memcmp (mBoots[0].Initrd, "IPLAIN", 6) == 0), "plain: initrd");
+  CHECK (strcmp (mBoots[0].CommandLine, "base=1 quiet") == 0, "plain: command line %s", mBoots[0].CommandLine);
+  CHECK (strcmp (mBoots[0].Dtb, "basedtb") == 0, "plain: dtb %s", mBoots[0].Dtb);
+  CHECK (!mBoots[0].HasKmRoot, "plain: root of trust without vbmeta");
+}
+
+STATIC
+void
+TestDefaultNewest (
+  void
+  )
+{
+  BOOLEAN  Started;
+
+  NewRoot ();
+  WriteText ("k1", "K1");
+  WriteText ("k2", "K2");
+  WriteText ("k10", "K10");
+  WriteText ("other", "OTHER");
+  WriteEntry ("ubuntu-5.10.240-1", "title Ubuntu\nversion 5.10.240-1\nlinux /k1\n");
+  WriteEntry ("ubuntu-5.10.240-10", "title Ubuntu\nversion 5.10.240-10\nlinux /k10\n");
+  WriteEntry ("ubuntu-5.10.240-2", "title Ubuntu\nversion 5.10.240-2\nlinux /k2\n");
+  WriteEntry ("zz-other", "linux /other\n");
+  WriteText ("loader/loader.conf", "# default\ndefault ubuntu-*\n");
+  Run ("newest", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Kernel, "K10") == 0), "newest: booted %s", mBoots[0].Kernel);
+
+  NewRoot ();
+  WriteText ("ka", "KA");
+  WriteText ("kb", "KB");
+  WriteEntry ("a", "sort-key zzz\nversion 9\nlinux ka\n");
+  WriteEntry ("b", "sort-key aaa\nversion 1\nlinux kb\n");
+  Run ("sort-key", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Kernel, "KB") == 0), "sort-key: booted %s", mBoots[0].Kernel);
+
+  NewRoot ();
+  WriteText ("rc", "KRC");
+  WriteText ("final", "KFINAL");
+  WriteEntry ("linux-6.12~rc1", "version 6.12~rc1\nlinux /rc\n");
+  WriteEntry ("linux-6.12", "version 6.12\nlinux /final\n");
+  Run ("prerelease", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Kernel, "KFINAL") == 0), "prerelease: booted %s", mBoots[0].Kernel);
+}
+
+STATIC
+void
+TestOneShot (
+  void
+  )
+{
+  BOOLEAN     Started;
+  EFI_STATUS  Status;
+
+  NewRoot ();
+  WriteText ("kdef", "KDEF");
+  WriteText ("kdev", "KDEV");
+  WriteEntry ("ubuntu-1", "version 1\nlinux /kdef\n");
+  WriteEntry ("dev-6.18", "linux /kdev\noptions rd.shell\n");
+  WriteText ("loader/loader.conf", "default ubuntu-*\n");
+  WriteText ("loader/oneshot", "dev-6.18\n");
+  Run ("one-shot", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Kernel, "KDEV") == 0), "one-shot: booted %s", mBoots[0].Kernel);
+  CHECK (!Exists ("loader/oneshot"), "one-shot: file not deleted");
+  CHECK (strcmp (mBoots[0].CommandLine, "base=1 quiet rd.shell") == 0, "one-shot: command line %s", mBoots[0].CommandLine);
+
+  mBootCount = 0;
+  Run ("one-shot consumed", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Kernel, "KDEF") == 0), "one-shot consumed: booted %s", mBoots[0].Kernel);
+
+  WriteText ("loader/oneshot", "dev-6.18");
+  mBootCount  = 0;
+  mBootResult = EFI_LOAD_ERROR;
+  Status      = Run ("one-shot fails", &Started);
+  CHECK (!Started && (mBootCount == 2), "one-shot fails: %d attempts", mBootCount);
+  CHECK ((strcmp (mBoots[0].Kernel, "KDEV") == 0) && (strcmp (mBoots[1].Kernel, "KDEF") == 0), "one-shot fails: order %s %s", mBoots[0].Kernel, mBoots[1].Kernel);
+  CHECK (Status == EFI_NOT_FOUND, "one-shot fails: status %s", StatusName (Status));
+  CHECK (!Exists ("loader/oneshot"), "one-shot fails: one-shot written without a root of trust");
+
+  WriteText ("loader/oneshot", "dev-6.18");
+  mBootCount     = 0;
+  mBootSendsRoot = TRUE;
+  Status         = Run ("root of trust sent", &Started);
+  CHECK (!Started && (mBootCount == 2) && (Status == EFI_NOT_FOUND), "root of trust sent: %s, %d attempts", StatusName (Status), mBootCount);
+  CHECK (strcmp (ReadText ("loader/oneshot"), "android\n") == 0, "root of trust sent: one-shot '%s'", ReadText ("loader/oneshot"));
+  mBootSendsRoot = FALSE;
+  mRootSent      = FALSE;
+
+  mBootResult = EFI_SUCCESS;
+  mBootCount  = 0;
+  Status      = Run ("android after root of trust", &Started);
+  CHECK (!Started && (mBootCount == 0) && (Status == EFI_SUCCESS), "android after root of trust: %s, %d boots", StatusName (Status), mBootCount);
+  CHECK (!Exists ("loader/oneshot"), "android after root of trust: file not deleted");
+
+  WriteText ("loader/oneshot", "android\n");
+  mBootCount = 0;
+  Status     = Run ("android", &Started);
+  CHECK (!Started && (mBootCount == 0) && (Status == EFI_SUCCESS), "android: status %s, %d boots", StatusName (Status), mBootCount);
+  CHECK (!Exists ("loader/oneshot"), "android: file not deleted");
+
+  WriteText ("loader/oneshot", "nosuch");
+  mBootCount = 0;
+  Run ("unknown one-shot", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Kernel, "KDEF") == 0), "unknown one-shot: booted %s", mBoots[0].Kernel);
+
+  WriteText ("loader/oneshot", "dev-6.18");
+  mDeleteFails = TRUE;
+  mBootCount   = 0;
+  Run ("undeletable one-shot", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Kernel, "KDEF") == 0), "undeletable one-shot: booted %s", mBoots[0].Kernel);
+  mDeleteFails = FALSE;
+
+  WriteText ("loader/oneshot", "   \n");
+  mBootCount = 0;
+  Run ("empty one-shot", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Kernel, "KDEF") == 0) && !Exists ("loader/oneshot"), "empty one-shot");
+
+  WriteText ("loader/oneshot", "menu");
+  mBootCount = 0;
+  Run ("menu one-shot", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Kernel, "KDEF") == 0), "menu one-shot: booted %s", mBoots[0].Kernel);
+}
+
+STATIC
+void
+TestEntryContents (
+  void
+  )
+{
+  BOOLEAN  Started;
+  char     Long[MAX_OPTIONS + 16];
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteText ("a", "AAAAA");
+  WriteText ("b", "BB");
+  WriteDtb ("custom.dtb", "custom");
+  WriteEntry ("two", "linux /k\ninitrd /a\ninitrd /b\ndevicetree /custom.dtb\noptions root=x\noptions  ro \nlinuxboot-base-cmdline no\n");
+  Run ("contents", &Started);
+  CHECK (Started && (mBoots[0].InitrdSize == 12), "contents: initrd size %zu", (size_t)mBoots[0].InitrdSize);
+  CHECK (memcmp (mBoots[0].Initrd, "AAAAA\0\0\0BB\0\0", 12) == 0, "contents: initrd bytes");
+  CHECK (strcmp (mBoots[0].Dtb, "custom") == 0, "contents: dtb %s", mBoots[0].Dtb);
+  CHECK (strcmp (mBoots[0].CommandLine, "root=x ro") == 0, "contents: command line '%s'", mBoots[0].CommandLine);
+
+  NewRoot ();
+  WriteText ("k", "K");
+  memset (Long, 'x', sizeof (Long));
+  memcpy (Long, "options ", 8);
+  Long[sizeof (Long) - 2] = '\n';
+  Long[sizeof (Long) - 1] = '\0';
+  WriteEntry ("a-both", "linux /k\nefi /tool.efi\n");
+  WriteEntry ("b-neither", "title nothing\n");
+  WriteEntry ("c-initrds", "linux /k\ninitrd /k\ninitrd /k\ninitrd /k\ninitrd /k\ninitrd /k\n");
+  WriteEntry ("d-long", Long);
+  WriteEntry ("e-control", "linux /k\noptions a\tb\x01\n");
+  WriteEntry ("f-good", "linux /k\n");
+  WriteText ("loader/entries/notes.txt", "linux /k\n");
+  Run ("bad entries", &Started);
+  CHECK (Started && (mBootCount == 1) && (strstr (mLog, "booting f-good") != NULL), "bad entries: log %s", mLog);
+  CHECK (strstr (mLog, "1 entries") != NULL, "bad entries: count");
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteText ("loader/entries/broken.conf", "linux /missing\n");
+  WriteEntry ("tool", "efi /tool.efi\noptions -v x\n");
+  WriteText ("tool.efi", "MZtool");
+  WriteText ("loader/loader.conf", "default tool\n");
+  WriteText ("loader/oneshot", "broken");
+  WriteText ("Image.lzma", "KPLAIN");
+  Run ("efi and fallback", &Started);
+  CHECK (Started && (mEfiStarts == 1) && (strcmp (mBoots[0].Kernel, "unpacked:KPLAIN") == 0), "efi and fallback: %d efi starts, %s", mEfiStarts, mBoots[0].Kernel);
+  CHECK ((mEfiDevice == (EFI_HANDLE)&mPadEntry) && (strcmp (mEfiPath, "\\tool.efi") == 0), "efi and fallback: path %s", mEfiPath);
+  CHECK (strcmp (mEfiOptions, "-v x") == 0, "efi and fallback: options '%s'", mEfiOptions);
+
+  NewRoot ();
+  WriteEntry ("tool", "efi /tool.efi\n");
+  WriteText ("tool.efi", "MZtool");
+  mBootResult = EFI_LOAD_ERROR;
+  Run ("efi without options", &Started);
+  CHECK ((mEfiStarts == 1) && (mEfiImage.LoadOptions == NULL) && (mEfiOptions[0] == '\0'), "efi without options: '%s'", mEfiOptions);
+  mBootResult = EFI_SUCCESS;
+}
+
+STATIC
+void
+TestLimits (
+  void
+  )
+{
+  BOOLEAN     Started;
+  EFI_STATUS  Status;
+  char        Id[32];
+  int         Index;
+
+  NewRoot ();
+  WriteText ("k", "K");
+  for (Index = 0; Index < 40; Index++) {
+    snprintf (Id, sizeof (Id), "e%02d", Index);
+    WriteEntry (Id, "linux /k\n");
+  }
+
+  Run ("many entries", &Started);
+  CHECK (Started && (strstr (mLog, "32 entries") != NULL), "many entries: log %s", mLog);
+
+  NewRoot ();
+  mLabel = "OTHER";
+  WriteText ("Image.lzma", "K");
+  Status = Run ("wrong label", &Started);
+  CHECK (!Started && (Status == EFI_NOT_FOUND), "wrong label: %s", StatusName (Status));
+
+  NewRoot ();
+  Status = Run ("nothing", &Started);
+  CHECK (!Started && (Status == EFI_NOT_FOUND) && (mBootCount == 0), "nothing: %s", StatusName (Status));
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\n");
+  WriteText ("dtb", "not a dtb");
+  mBootResult = EFI_SUCCESS;
+  Status      = Run ("bad dtb", &Started);
+  CHECK (!Started && (Status == EFI_NOT_FOUND), "bad dtb: %s", StatusName (Status));
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteEntry ("good", "linux /k\n");
+  WriteText ("loader/loader.conf", "default removed-kernel\n");
+  Run ("stale default", &Started);
+  CHECK (Started && (mBootCount == 1) && (strstr (mLog, "default removed-kernel: no such entry, using good") != NULL), "stale default: log %s", mLog);
+}
+
+STATIC
+void
+TestHelpers (
+  void
+  )
+{
+  STATIC CONST CHAR8  *Ordered[] = {
+    "122.1", "123~rc1-1", "123", "123-a", "123-a.1", "123-1", "123-1.1", "123^post1", "123.a-1", "123.1-1", "123a-1", "124-1"
+  };
+  UINTN               Index;
+
+  CHECK (MatchGlob ("ubuntu-*", "ubuntu-5.10"), "glob 1");
+  CHECK (MatchGlob ("UBUNTU-*", "ubuntu-5.10"), "glob 2");
+  CHECK (!MatchGlob ("ubuntu-*", "dev-ubuntu-5"), "glob 3");
+  CHECK (MatchGlob ("*", ""), "glob 4");
+  CHECK (MatchGlob ("a?c*", "abcdef"), "glob 5");
+  CHECK (!MatchGlob ("a?c", "ac"), "glob 6");
+  CHECK (MatchGlob ("*-*-*", "a-b-c"), "glob 7");
+  CHECK (!MatchGlob ("abc", "abcd"), "glob 8");
+  CHECK (CompareVersions ("5.10.240-10", "5.10.240-2") > 0, "version 1");
+  CHECK (CompareVersions ("6.1", "5.10") > 0, "version 2");
+  CHECK (CompareVersions ("1.02", "1.2") == 0, "version 3");
+  CHECK (CompareVersions ("1.2", "1.2a") < 0, "version 4");
+  CHECK (CompareVersions ("", "") == 0, "version 5");
+  CHECK (CompareVersions ("6.12", "6.12~rc1") > 0, "version 6");
+  CHECK (CompareVersions ("6.18.0-1", "6.18.0-rc3") > 0, "version 7");
+  CHECK (CompareVersions ("123_a", "123a") == 0, "version 8");
+  for (Index = 1; Index < ARRAY_SIZE (Ordered); Index++) {
+    CHECK (CompareVersions (Ordered[Index - 1], Ordered[Index]) < 0, "version order %s < %s", Ordered[Index - 1], Ordered[Index]);
+    CHECK (CompareVersions (Ordered[Index], Ordered[Index - 1]) > 0, "version order %s > %s", Ordered[Index], Ordered[Index - 1]);
+  }
+}
+
+STATIC
+void
+TestSha256 (
+  void
+  )
+{
+  static const struct {
+    const char    *Text;
+    size_t        Repeat;
+    const char    *Digest;
+  } Vectors[] = {
+    { "", 1, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" },
+    { "abc", 1, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" },
+    { "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", 1, "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1" },
+    { "a", 1000000, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0" },
+    { "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd", 3, "" },
+  };
+  SHA256_CONTEXT  Context;
+  UINT8           Digest[SHA256_DIGEST_SIZE];
+  UINT8           Whole[SHA256_DIGEST_SIZE];
+  char            Hex[65];
+  size_t          Index;
+  size_t          Round;
+  size_t          Byte;
+  char            *Joined;
+
+  for (Index = 0; Index < ARRAY_SIZE (Vectors); Index++) {
+    Sha256Init (&Context);
+    for (Round = 0; Round < Vectors[Index].Repeat; Round++) {
+      Sha256Update (&Context, Vectors[Index].Text, strlen (Vectors[Index].Text));
+    }
+
+    Sha256Final (&Context, Digest);
+    if (Vectors[Index].Digest[0] == '\0') {
+      Joined = calloc (Vectors[Index].Repeat, strlen (Vectors[Index].Text) + 1);
+      for (Round = 0; Round < Vectors[Index].Repeat; Round++) {
+        strcat (Joined, Vectors[Index].Text);
+      }
+
+      Sha256Init (&Context);
+      for (Byte = 0; Joined[Byte] != '\0'; Byte++) {
+        Sha256Update (&Context, Joined + Byte, 1);
+      }
+
+      Sha256Final (&Context, Whole);
+      free (Joined);
+      CHECK (memcmp (Digest, Whole, sizeof (Digest)) == 0, "sha256 chunking of a 63-byte block");
+      continue;
+    }
+
+    for (Byte = 0; Byte < sizeof (Digest); Byte++) {
+      sprintf (Hex + Byte * 2, "%02x", Digest[Byte]);
+    }
+
+    CHECK (strcmp (Hex, Vectors[Index].Digest) == 0, "sha256 vector %zu: %s", Index, Hex);
+  }
+}
+
+STATIC
+void
+TestVbmeta (
+  const char  *VbmetaPath,
+  const char  *DtboPath,
+  const char  *DigestPath
+  )
+{
+  KM_ROOT     Root;
+  EFI_STATUS  Status;
+  FILE        *Stream;
+  char        Want[80];
+  char        Have[80];
+  size_t      Byte;
+
+  NewRoot ();
+  AddPart ("vbmeta", VbmetaPath);
+  AddPart ("dtbo", DtboPath);
+  Status = ReadVerifiedBootRoot (&Root);
+  CHECK (Status == EFI_SUCCESS, "vbmeta: %s, log %s", StatusName (Status), mLog);
+  CHECK (Root.SecurityPatch == 0x29A2, "vbmeta: patch 0x%x", Root.SecurityPatch);
+  Stream = fopen (DigestPath, "r");
+  CHECK ((Stream != NULL) && (fscanf (Stream, "%64s", Want) == 1), "vbmeta: digest file");
+  if (Stream != NULL) {
+    fclose (Stream);
+  }
+
+  for (Byte = 0; Byte < sizeof (Root.Vbh); Byte++) {
+    sprintf (Have + Byte * 2, "%02x", Root.Vbh[Byte]);
+  }
+
+  CHECK (strcmp (Have, Want) == 0, "vbmeta: vbh %s, want %s", Have, Want);
+  CHECK (memcmp (Root.KeyDigest, Root.RotDigest, sizeof (Root.KeyDigest)) != 0, "vbmeta: key and rot digests equal");
+  for (Byte = 0; Byte < sizeof (Root.KeyDigest); Byte++) {
+    printf ("%02x", Root.KeyDigest[Byte]);
+  }
+
+  printf (" key digest\n");
+  for (Byte = 0; Byte < sizeof (Root.RotDigest); Byte++) {
+    printf ("%02x", Root.RotDigest[Byte]);
+  }
+
+  printf (" rot digest\n");
+
+  NewRoot ();
+  AddPart ("vbmeta", VbmetaPath);
+  Status = ReadVerifiedBootRoot (&Root);
+  CHECK (Status == EFI_NOT_FOUND, "vbmeta without dtbo: %s", StatusName (Status));
+
+  NewRoot ();
+  AddPart ("vbmeta", DtboPath);
+  Status = ReadVerifiedBootRoot (&Root);
+  CHECK (EFI_ERROR (Status), "dtbo as vbmeta: %s", StatusName (Status));
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\n");
+  AddPart ("vbmeta", VbmetaPath);
+  AddPart ("dtbo", DtboPath);
+  {
+    BOOLEAN  Started;
+
+    Run ("entry with vbmeta", &Started);
+    CHECK (Started && mBoots[0].HasKmRoot, "entry with vbmeta: no root of trust");
+  }
+}
+
+int
+main (
+  int   Argc,
+  char  **Argv
+  )
+{
+  char  Command[1024];
+
+  memcpy (mPadEntry.PartitionName, L"pad", sizeof (L"pad"));
+  mFakeBootServices.AllocatePool       = FakeAllocatePool;
+  mFakeBootServices.FreePool           = FakeFreePool;
+  mFakeBootServices.AllocatePages      = FakeAllocatePages;
+  mFakeBootServices.FreePages          = FakeFreePages;
+  mFakeBootServices.LocateHandleBuffer = FakeLocateHandleBuffer;
+  mFakeBootServices.HandleProtocol     = FakeHandleProtocol;
+  mFakeBootServices.ConnectController  = FakeConnectController;
+  mFakeBootServices.LoadImage          = FakeLoadImage;
+  mFakeBootServices.StartImage         = FakeStartImage;
+  mFakeBootServices.UnloadImage        = FakeUnloadImage;
+
+  TestHelpers ();
+  TestSha256 ();
+  TestPlain ();
+  TestDefaultNewest ();
+  TestOneShot ();
+  TestEntryContents ();
+  TestLimits ();
+  if (Argc == 4) {
+    TestVbmeta (Argv[1], Argv[2], Argv[3]);
+  } else {
+    printf ("skipped vbmeta (usage: %s vbmeta.img dtbo.img vbmeta.digest)\n", Argv[0]);
+  }
+
+  snprintf (Command, sizeof (Command), "rm -rf '%s'", mRoot);
+  CHECK (system (Command) == 0, "rm %s", mRoot);
+  printf ("%s: %d failures\n", mFailures == 0 ? "OK" : "FAILED", mFailures);
+  return mFailures == 0 ? 0 : 1;
+}

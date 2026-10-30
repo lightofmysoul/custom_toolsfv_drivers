@@ -29,22 +29,32 @@ LinuxBootEntryPoint (
   }
 
   Status = LoadBundle (ImageHandle, &Bundle, &BundleSize);
-  if (EFI_ERROR (Status)) {
+  if (Status == EFI_NOT_FOUND) {
+    Status = RunBootManager (ImageHandle);
+  } else if (EFI_ERROR (Status)) {
     Log ("linuxboot: bundle: %r\n", Status);
     return Status;
-  }
-
-  if ((Bundle->Flags & BUNDLE_FLAG_LOG) != 0) {
-    StartFileLog ();
-  }
-
-  if ((Bundle->Flags & BUNDLE_FLAG_EFI_STUB) != 0) {
-    Status = BootEfiStub (ImageHandle, Bundle);
   } else {
-    Status = BootAndroid (ImageHandle, Bundle);
+    if ((Bundle->Flags & BUNDLE_FLAG_LOG) != 0) {
+      StartFileLog ();
+    }
+
+    if ((Bundle->Flags & BUNDLE_FLAG_EFI_STUB) != 0) {
+      Status = BootEfiStub (ImageHandle, Bundle);
+    } else {
+      Status = BootAndroid (ImageHandle, Bundle);
+    }
+
+    gBS->FreePool (Bundle);
+  }
+
+  if (RootOfTrustSent ()) {
+    Log ("linuxboot: root of trust sent, ABL can't set it again, resetting\n");
+    StopFileLog ();
+    gRT->ResetSystem (EfiResetCold, Status, 0, NULL);
+    CpuDeadLoop ();
   }
 
   StopFileLog ();
-  gBS->FreePool (Bundle);
   return Status;
 }

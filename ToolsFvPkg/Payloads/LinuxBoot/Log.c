@@ -75,7 +75,7 @@ StartFileLog (
   EFI_FILE_PROTOCOL  *Root;
   EFI_FILE_PROTOCOL  *File;
 
-  if ((gST->ConOut == NULL) || EFI_ERROR (OpenFileSystem (LOG_PARTITION, NULL, &Root))) {
+  if ((gST->ConOut == NULL) || EFI_ERROR (OpenFileSystem (LOG_PARTITION, NULL, NULL, &Root))) {
     return;
   }
 

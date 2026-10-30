@@ -181,6 +181,14 @@ All on 2026-10-25, each stage flashed and verified on the headset.
    from 252 to 388 px in 8 px steps and settled at 316 to 324. Key
    events as in Keys; the chain into LinuxBoot and Ubuntu worked every
    time.
+10. Boot manager (2026-10-30, `LinuxBootPayload.efi` `9d9ff255…`
+    without a bundle). With `\loader\entries\linuxboot.conf`
+    (`/Image.lzma`, `/initrd`) as the default: the same Ubuntu boot,
+    the root of trust from `vbmeta` at boot (patch 0x29A2, VBH
+    `65B407E1…` = `androidboot.vbmeta.digest`), all three KeyMint
+    commands 0, `/data` unlocked. One-shot `bundle` (`efi
+    /linuxboot.efi`, the bundled payload `061471f9…`): chainloaded,
+    Ubuntu up, `\loader\oneshot` gone.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -637,6 +645,82 @@ then cnss defers the driver for cold boot calibration (Android's
 - Run 9: `LINUXBOOT` on `sde45`, the files copied from `sdd4`, which
   was then zeroed: the same boot, no failed unit, both DRM cards. The
   boot wrote to neither pad.
+
+## Boot manager (`LinuxBoot` without a bundle)
+
+`LoadBundle` returning Not Found (no `.bundle` section) runs
+`RunBootManager` (`BootManager.c`) instead of the bundle modes.
+
+- Entries: up to 32 `.conf` files in `\loader\entries`, the name
+  without `.conf` (printable ASCII, under 64) is the id. Unknown keys
+  are ignored; a bad value, more than 4 `initrd`, options over 1023
+  characters or not exactly one of `linux` and `efi` drops the entry
+  with a log line. Paths are made absolute and get backslashes.
+- Order: entries with a `sort-key` first (by it), then the newer
+  `version`, then the newer id. Versions and ids compare like
+  systemd's `strverscmp_improved` (the UAPI version format): a `~`
+  segment is older than anything, then `-`, `^` and `.` segments, a
+  number is newer than letters, numbers compare by value, other
+  characters only separate. 3484 pairs agree with `systemd-analyze
+  compare-versions` (systemd 261). `default` is a `*`/`?` pattern,
+  case-insensitive; if it matches nothing (a removed entry), the
+  first entry is the default.
+- One-shot: `\loader\oneshot` is read (63 bytes, first line) and
+  deleted; only a `Delete` returning Success makes it count, so it can
+  never run twice. A failing one-shot entry falls through to the
+  default.
+- A `linux` entry: the kernel (`.lzma` through the bundle's LZMA
+  decoder), the initrds concatenated with each padded to 4 bytes, the
+  entry's `devicetree` or `\dtb` (FDT magic and size checked), and
+  `\cmdline` + `options` under 2048 characters, then `BootLinux`
+  (`EfiStub.c`, shared with the bundle's EFI stub mode). An `.lzma`
+  under 13 bytes (its header) is refused before the decoder.
+- An `efi` entry: `LoadImage` from the read buffer without a device
+  path. With `FileDevicePath (LINUXBOOT handle, path)` DxeCore's
+  `CoreLoadImageCommon` 0x65dc gets Access Denied from the Security2
+  `FileAuthentication` handler (tried on the headset), so the boot
+  manager sets the child's `DeviceHandle` (LINUXBOOT) and `FilePath`
+  (a file path node, freed by `CoreUnloadAndCloseImage` 0x63a8)
+  itself; `options` become its UTF-16 `LoadOptions` (no `\cmdline`).
+- Root of trust, once per boot: `vbmeta`'s public key gives the
+  key digest (SHA-256 of the key) and the RoT digest (SHA-256 of the
+  key and a zero byte), `com.android.build.boot.security_patch` the
+  patch level ((16·Y − 32000) | D << 11 | M). Each chain partition
+  descriptor names a partition whose vbmeta is at offset 0 or behind
+  the AVB footer (the last 64 bytes: offset at 20, size at 28). Here
+  that is `dtbo` (footer, 2112 bytes at 0xA34000). The VBH is SHA-256
+  over the top-level vbmeta (header + authentication + auxiliary
+  blocks, 5632 bytes) followed by the chained ones, equal to
+  `androidboot.vbmeta.digest`. Without it the kernel boots without
+  the KeyMint replay.
+- `BootLinux` sends the root of trust after the kernel's `LoadImage`
+  succeeded, right before `StartImage`, so a kernel that doesn't load
+  doesn't spend the milestone. The milestone only follows `SET_ROT`,
+  `SET_BOOT_STATE` and `SET_VBH` all answering 0, and
+  `SetRootOfTrust` returns that result (a failure is logged and the
+  kernel still boots, as without vbmeta).
+- It is sent once per run: a kernel whose EFI stub returns (it can
+  fail after `LoadImage`: relocation, initrd, FDT, ExitBootServices)
+  leaves the TA set, and the next entries boot with the same digests.
+  ABL can't follow: a failed `KeyMasterSetRotAndBootState` in
+  LinuxLoader `LoadImageAndAuth` makes the boot RED ("Unbootable
+  entering fastboot mode") and `SetDdiBootAuthStateByte (1)` 0x5e890
+  writes `boot_auth_state` = 1 into the `btd` partition (last block
+  but one, `SaveDDIData` 0x5dd80; nothing in ABL sets it back). So
+  once `SET_ROT` was sent the payload never returns: the boot manager
+  writes the one-shot `android` and `LinuxBootEntryPoint` resets
+  (`ResetSystem` without data keeps the reason), and the next boot
+  goes to ABL with a fresh TA. A bundle returning there just resets.
+
+`scripts/test_boot_manager.c` compiles `Files.c`, `Sha256.c`,
+`Vbmeta.c` and `BootManager.c` against MdePkg's headers with a fake
+FAT volume (a temporary directory), fake partitions, `LoadImage` and
+`BootLinux`, and checks pool, page and file handle leaks: SHA-256
+vectors, patterns, versions, the selection, stale default and one-shot
+cases (with the one-shot `android` written after a root of trust),
+bad entries, initrd concatenation, `efi` device path and load
+options, and the root of trust from this headset's `vbmeta.img` and
+`dtbo.img` against `vbmeta.digest`. Clean under ASan and UBSan.
 
 ## Evidence
 
