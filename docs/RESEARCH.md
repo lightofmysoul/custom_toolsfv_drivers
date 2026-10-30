@@ -173,6 +173,14 @@ All on 2026-10-25, each stage flashed and verified on the headset.
    Hello line, ABL `jig_status = 0` and a normal boot, Quefi 2. Then
    `LinuxBootEfiStub.efi` (`061471f9…`) on every boot: our kernel,
    sshd about 30 s after `reboot`.
+9. Display and keys (2026-10-30, `Payloads/GopProbe` chainloading
+   `LINUXBOOT:\linuxboot.efi` = `LinuxBootEfiStub.efi`). The GOP alone
+   drew only in the left eye; with `SecondaryBlt` both eyes showed the
+   picture, but centered on both panels it didn't fuse. Placed like
+   ABL's boot logo (324 px toward the nose) it did: the offset swept
+   from 252 to 388 px in 8 px steps and settled at 316 to 324. Key
+   events as in Keys; the chain into LinuxBoot and Ubuntu worked every
+   time.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -252,6 +260,47 @@ reads (history 8). The SDAM keypress latch was always 0.
 - PON reasons (PwrOn `GetPonReasons` +0x78): battery attach
   0x20008340, warm reboot 0xA0010001, power key 0x60800180. With the
   battery attached the headset powers on by itself.
+- In an application (history 9): one event per press without a
+  `Reset`, presses 200 ms apart all arrive. ScanCode VolUp 0x1, VolDown
+  0x2, Power 0x80, no Unicode character, no shift or toggle state.
+
+## Display (DisplayDxe)
+
+`firmware/azci/UEFI/modules/DisplayDxe.efi.i64`, ABL's side in
+`firmware/azci/abl/modules/LinuxLoader.efi.i64`. One GOP handle,
+device path `VenHw(9042A9DE-…)` (the GOP GUID itself): 3552x3840,
+PixelBlueGreenRedReserved8BitPerColor, 3552 pixels per line, frame
+buffer 0xBFC00000, 0x3408000 bytes. It is the left panel only.
+
+- The first `SetMode` (`DisplayDxe_SetMode` 0x23B8, done before the
+  launcher runs) lays out one frame buffer per panel in "Display
+  Reserved" (the DT's `splash_region`, 0x7E90000 bytes), 256-byte
+  aligned, zeroes the region and sets both displays' mode count to 1.
+  `MaxMode` stays 7, so `QueryMode` fails for modes 1 to 6.
+- The GOP interface has two more entries: +0x20
+  `QuerySecondaryMode (This, Mode, &SizeOfInfo, &Info, UINT8 Flags[4])`
+  for the right panel's mode (3552x3840, the same format) and +0x28
+  `SecondaryBlt`, Blt's signature for display 1. ABL calls them
+  `QueryModeSS` and `BltSS` (`GlibBltOperationInit`). Flags 2 and 3
+  are the left and right display's state 16, in which Blt does
+  nothing; both were 0.
+- Blt writes the frame buffer of its display
+  (`gDisplayCtx.FrameBuffers`) and only cleans the cache when the
+  region is mapped cached: no panel kick, the panels scan out
+  continuously.
+- ConOut (modes 80x25, 80x50, 100x31) isn't on the GOP handle, so text
+  lands in the RAM log only. The HII font protocol is there.
+- At 2.7 s, where the application runs, the left panel is dark but for
+  a little at its top left (x 27-693, y 30-270), the right one black.
+
+The display modules are canted outward (about 6°), so one picture
+centered on both panels doesn't fuse, which is what Odin's download
+screen shows. ABL's boot logo (`GlibDrawBootImage`, `gImgBootBlack`
+and `gImgBootBlackSub`, its own JPEGs per eye) is centered at x 2100
+on the left panel and x 1452 on the right one: 324 px toward the nose
+from the panel center, the same rows (1760-2160), no distortion
+correction. That fuses as a plane a little ahead, and so does
+GopProbe's target placed the same way.
 
 ## LinuxBoot payload (`ToolsFvPkg/Payloads/LinuxBoot`)
 

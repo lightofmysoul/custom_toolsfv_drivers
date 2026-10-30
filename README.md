@@ -144,6 +144,11 @@ launcher does nothing without a quest boot; to remove it, flash
 An AArch64 PE32+ UEFI application (or boot service driver),
 relocatable, no imports, up to 4 MiB; see `ToolsFvPkg/Payloads/Hello`
 and list new modules in `ToolsFvPkg/ToolsFvPkg.dsc`.
+`ToolsFvPkg/Payloads/GopProbe` is the reference for the display and
+the keys: it logs the GOP, draws an alignment target in both eyes
+(VolUp/VolDown move it, Power ends) and then chainloads
+`LINUXBOOT:\linuxboot.efi`, a copy of the LinuxBoot payload, so the
+boot still ends in Linux.
 
 - It runs in DXE before ABL, with all boot services: QcomBds.efi
   `BdsConnectAllDrivers` 0x12e3c dispatches the launcher, which starts
@@ -159,6 +164,12 @@ and list new modules in `ToolsFvPkg/ToolsFvPkg.dsc`.
   application is unloaded when it returns.
 - VolDown+Power reaches the application, for a menu for example.
   Held for about 8 s it resets the PMIC.
+- Keys: one ConIn event per press, no `Reset` needed; the ScanCode is
+  0x1 for VolUp, 0x2 for VolDown, 0x80 for Power.
+- The GOP draws on the left panel, DisplayDxe's extension
+  `SecondaryBlt` (GOP+0x28) on the right one. The same picture centered
+  on both panels doesn't fuse: put each eye's copy 324 px toward the
+  nose, as ABL's boot logo does.
 
 ## Tests
 

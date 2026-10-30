@@ -30,6 +30,7 @@
   ToolsFvPkg/Payloads/Hello/Hello.inf
   ToolsFvPkg/Payloads/Crash/Crash.inf
   ToolsFvPkg/Payloads/Hang/Hang.inf
+  ToolsFvPkg/Payloads/GopProbe/GopProbe.inf
   ToolsFvPkg/Payloads/LinuxBoot/LinuxBoot.inf {
     <LibraryClasses>
       NULL|MdeModulePkg/Library/LzmaCustomDecompressLib/LzmaCustomDecompressLib.inf
