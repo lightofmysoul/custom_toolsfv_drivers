@@ -39,23 +39,16 @@ one-shot on `LINUXBOOT`. The same boot can also start
 scripts/build_busybox.py
 scripts/build_efi_stub.py --recovery-modules --busybox build/busybox/busybox \
     --vendor-ramdisk build/linux/vendor_boot.img \
-    --qsee-source ../dev/qsee_cli --output build/linux/shell
+    --qsee-source ../dev/qsee_cli --rootimg
 ```
 
-Leave out `--qsee-source` for a boot that doesn't touch `/data`. Copy
-`Image.lzma` and `initrd` from `build/linux/shell` to `\shell\` on
-`LINUXBOOT` (`/dev/sde45`; its `\dtb` and `\cmdline` are the same as
-the build's, copy them too if it has none) with an entry
-`\loader\entries\shell.conf`:
-
-```
-title   USB shell
-linux   /shell/Image.lzma
-initrd  /shell/initrd
-```
-
-and boot it once: `shell` in `\loader\oneshot`, or the menu
-(VolDown+Power).
+Leave out `--qsee-source` (and `--rootimg`) for a boot that doesn't
+touch `/data`. Copy `build/linux/LINUXBOOT` onto `LINUXBOOT`
+(`/dev/sde45`, for example mounted at `/efi`): a directory named
+after the kernel release with `Image.lzma`, `initrd` and `dtb`, and
+the entries `loader/entries/shell-RELEASE.conf` and, with
+`--rootimg`, `ubuntu-RELEASE.conf`. Boot the shell once: its entry
+name in `\loader\oneshot`, or the menu (VolDown+Power).
 
 ## Connect
 
@@ -109,23 +102,16 @@ never answers, the headset reboots after 5 minutes; then look at
 
 ## Ubuntu
 
-`--ubuntu` boots the [new_world](../../dev/galaxy_xr_new_world)
-Ubuntu image instead of staying in the shell:
-
-```
-scripts/build_efi_stub.py --recovery-modules --busybox build/busybox/busybox \
-    --vendor-ramdisk build/linux/vendor_boot.img \
-    --qsee-source ../dev/qsee_cli --ubuntu
-```
-
-Its four files in `build/linux/efi_stub` go into the root of
-`LINUXBOOT`, which boots them as the default (`\Image.lzma` with
-`\initrd`, or an entry for them). `rc` maps and mounts `/data`
-read-write, runs new_world's `e2fsck -f -y` on
-`/data/local/tmp/new-world/default.ext4` (or `--ubuntu IMAGE`),
+The entry `ubuntu-RELEASE` boots the
+[new_world](../../dev/galaxy_xr_new_world) Ubuntu image instead of
+staying in the shell: the same kernel and initrd, with
+`toolsfv.rootimg=/data/local/tmp/new-world/default.ext4` (or
+`--rootimg IMAGE`) on its command line. `default ubuntu-*` in
+`\loader\loader.conf` boots it every time. `rc` maps and mounts
+`/data` read-write, runs new_world's `e2fsck -f -y` on the image,
 mounts it and hands over to its systemd. sshd answers on 10.66.0.2
 about 20 s after `reboot`. If a step fails before the switch, the
-shell stays (`toolsfv rc: ubuntu:` lines in `dmesg`).
+shell stays (`toolsfv rc: rootimg:` lines in `dmesg`).
 
 Ubuntu gets all of the RAM, the USB network, `/data`, `/vendor` (with
 `/vendor/firmware_mnt`) and, read-only at Android's paths, the

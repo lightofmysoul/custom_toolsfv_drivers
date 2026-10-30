@@ -144,7 +144,7 @@ LogMemoryMap (
 
 EFI_STATUS
 OpenFileSystem (
-  IN  CONST CHAR16       *Partition,
+  IN  CONST CHAR16       *Partition OPTIONAL,
   IN  CONST CHAR16       *Label OPTIONAL,
   OUT EFI_HANDLE         *Device OPTIONAL,
   OUT EFI_FILE_PROTOCOL  **Root
@@ -156,12 +156,6 @@ ReadFile (
   IN  CHAR16             *Name,
   OUT UINT8              **Buffer,
   OUT UINTN              *Size
-  );
-
-BOOLEAN
-HasFile (
-  IN EFI_FILE_PROTOCOL  *Root,
-  IN CHAR16             *Name
   );
 
 EFI_STATUS
@@ -256,14 +250,6 @@ ReadDtb (
   );
 
 EFI_STATUS
-ReadCommandLine (
-  IN  EFI_FILE_PROTOCOL  *Root,
-  IN  CHAR16             *Name,
-  OUT CHAR8              **Text,
-  OUT UINTN              *Length
-  );
-
-EFI_STATUS
 BootLinux (
   IN EFI_HANDLE  ImageHandle,
   IN UINT8       *Kernel,
@@ -290,6 +276,7 @@ RunMenu (
   IN  CONST CHAR8  **Items,
   IN  UINTN        Count,
   IN  UINTN        Selected,
+  IN  BOOLEAN      TimesOut,
   OUT UINTN        *Choice
   );
 

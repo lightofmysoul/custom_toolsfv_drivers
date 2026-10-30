@@ -27,6 +27,8 @@ SYSTEM_PATCH = "com.android.build.system.security_patch"
 VENDOR_PATCH = "com.android.build.vendor.security_patch"
 INITRD_PROPERTIES = ("linux,initrd-start", "linux,initrd-end")
 LOG_BUF_LEN = "log_buf_len=4M"
+MAX_COMMAND_LINE = 2048
+MAX_ID = 64
 MODULE_DIR = "lib/modules/"
 MODULE_LIST = "toolsfv/modules"
 LATE_MODULE_LIST = "toolsfv/modules.late"
@@ -195,29 +197,24 @@ def stripped_module(work, module):
     return out.read_bytes()
 
 
-def kernel_arguments(dtb, append):
+def abl_arguments(dtb):
     bootargs = subprocess.run(["fdtget", "-t", "s", dtb, "/chosen", "bootargs"], capture_output=True, text=True,
                               check=True).stdout.split()
-    bootargs = [arg for arg in bootargs if arg != "bootconfig" and not arg.startswith("log_buf_len=")]
-    return " ".join([*bootargs, LOG_BUF_LEN, *append])
+    return [arg for arg in bootargs if arg != "bootconfig" and not arg.startswith("log_buf_len=")]
 
 
-def shell_entries(work, busybox, musl_cc, blocked):
+def shell_entries(work, busybox, musl_cc):
     return [("bin", 0o040755, b"", (0, 0)), ("bin/busybox", 0o100755, busybox.read_bytes(), (0, 0)),
             ("etc", 0o040755, b"", (0, 0)), ("etc/inittab", 0o100644, (INIT_DIR / "inittab").read_bytes(), (0, 0)),
             ("toolsfv/rc", 0o100644, (INIT_DIR / "rc").read_bytes(), (0, 0)),
             ("bin/map_super", 0o100755, build_tool(work, musl_cc, "map_super", "dm.c"), (0, 0)),
-            ("bin/panels_off", 0o100755, build_tool(work, musl_cc, "panels_off"), (0, 0)),
-            ("toolsfv/blocklist", 0o100644, "".join(f"{name}\n" for name in sorted(blocked)).encode(), (0, 0))]
+            ("bin/panels_off", 0o100755, build_tool(work, musl_cc, "panels_off"), (0, 0))]
 
 
-def data_entries(work, musl_cc, qsee_module, vbmeta, ubuntu):
-    entries = [("bin/unlock_data", 0o100755, build_tool(work, musl_cc, "unlock_data", "dm.c"), (0, 0)),
-               ("toolsfv/user_qsee.ko", 0o100644, stripped_module(work, qsee_module), (0, 0)),
-               ("toolsfv/keymint", 0o100644, keymint_configuration(vbmeta), (0, 0))]
-    if ubuntu:
-        entries.append(("toolsfv/ubuntu", 0o100644, f"{ubuntu}\n".encode(), (0, 0)))
-    return entries
+def data_entries(work, musl_cc, qsee_module, vbmeta):
+    return [("bin/unlock_data", 0o100755, build_tool(work, musl_cc, "unlock_data", "dm.c"), (0, 0)),
+            ("toolsfv/user_qsee.ko", 0o100644, stripped_module(work, qsee_module), (0, 0)),
+            ("toolsfv/keymint", 0o100644, keymint_configuration(vbmeta), (0, 0))]
 
 
 def initrd_entries(init, modules, late):
@@ -238,14 +235,15 @@ def compress(work, image):
         raise SystemExit("LzmaCompress output does not round-trip")
     return data
 
+
 def kernel_make(tree, out, *targets):
     stage1.run("make", "-s", "-C", tree, f"O={out}", "ARCH=arm64", "LLVM=1", "LLVM_IAS=1",
                "CROSS_COMPILE=aarch64-linux-gnu-", *targets)
 
 
-def kernel_modules(tree, out, work):
+def kernel_modules(tree, out, release, work):
     kernel_make(tree, out, f"INSTALL_MOD_PATH={work}", "INSTALL_MOD_STRIP=1", "modules_install")
-    root = work / "lib/modules" / (out / "include/config/kernel.release").read_text().strip()
+    root = work / "lib/modules" / release
     files = {MODULE_DIR + name: (root / name).read_bytes() for name in ("modules.dep", "modules.softdep")}
     files.update((MODULE_DIR + module.name, module.read_bytes()) for module in root.rglob("*.ko"))
     builtin = {canonical(name) for name in (root / "modules.builtin").read_text().split()}
@@ -261,10 +259,23 @@ def qsee_module(tree, out, source, work):
     return module / f"{QSEE_MODULE}.ko"
 
 
+def boot_entry(name, release, title, options):
+    if len(f"{name}-{release}") >= MAX_ID:
+        raise SystemExit(f"{name}-{release}: entry names and versions must stay under {MAX_ID} characters")
+    lines = [("title", title), ("version", release), ("linux", f"/{release}/Image.lzma"),
+             ("initrd", f"/{release}/initrd"), ("devicetree", f"/{release}/dtb"),
+             *(("options", " ".join(group)) for group in options if group)]
+    command_line = " ".join(word for group in options for word in group)
+    if len(command_line) >= MAX_COMMAND_LINE:
+        raise SystemExit(f"{title}: the command line has {len(command_line)} characters, the limit is "
+                         f"{MAX_COMMAND_LINE - 1}")
+    return "".join(f"{key:<11}{value}\n" for key, value in lines).encode()
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Build the files of the LINUXBOOT partition (the FAT filesystem "
-                                                 "on sde45) that the LinuxBoot boot manager starts through the "
-                                                 "kernel's EFI stub: Image.lzma, dtb, initrd and cmdline")
+    parser = argparse.ArgumentParser(description="Build a tree for the LINUXBOOT partition (the FAT filesystem on "
+                                                 "sde45): RELEASE/Image.lzma, initrd and dtb of a galaxyxr_defconfig "
+                                                 "kernel and Boot Loader Spec entries for them in loader/entries")
     parser.add_argument("--kernel-tree", type=pathlib.Path, default=KERNEL_TREE)
     parser.add_argument("--kernel-out", type=pathlib.Path, help="kernel build directory (default: TREE/out/galaxyxr)")
     parser.add_argument("--dtb", type=pathlib.Path, default=LINUX / "abl.dtb",
@@ -275,27 +286,33 @@ def main():
                         help="load modules.load.recovery as recovery does (USB among them), not modules.load")
     parser.add_argument("--busybox", type=pathlib.Path,
                         help="static aarch64 busybox: /init then starts busybox init with the USB network shell "
-                             "and mounts vendor")
+                             "and mounts vendor; the entry is shell-RELEASE, without it log-RELEASE")
     parser.add_argument("--qsee-source", type=pathlib.Path,
                         help=f"directory with {QSEE_MODULE}.c and its Makefile, built against this kernel: the "
                              "shell then unlocks and mounts /data read-only")
     parser.add_argument("--vbmeta", type=pathlib.Path, default=LINUX / "vbmeta.img",
                         help="the device's vbmeta partition, for the KeyMint version and patch levels")
-    parser.add_argument("--ubuntu", nargs="?", const=UBUNTU_IMAGE, metavar="IMAGE",
-                        help=f"boot this ext4 image on /data with systemd (default {UBUNTU_IMAGE}), "
-                             "with this kernel's modules in /usr/lib/modules; /data is then read-write")
+    parser.add_argument("--rootimg", nargs="?", const=UBUNTU_IMAGE, metavar="IMAGE",
+                        help=f"also write the entry ubuntu-RELEASE, which boots this ext4 image on /data with "
+                             f"systemd (toolsfv.rootimg=, default {UBUNTU_IMAGE}); the initrd then has all of "
+                             "this kernel's modules for its /usr/lib/modules, and /data is read-write")
     parser.add_argument("--musl-cc", type=pathlib.Path,
                         help="aarch64 musl C compiler for map_super, panels_off and unlock_data (default: Bootlin's "
                              "toolchain, which build_busybox.py downloads into build/toolchain)")
-    parser.add_argument("--output", type=pathlib.Path, default=LINUX / "efi_stub")
+    parser.add_argument("--output", type=pathlib.Path, default=LINUX / "LINUXBOOT",
+                        help="the tree to copy onto LINUXBOOT (default build/linux/LINUXBOOT); entries of this "
+                             "release that the build doesn't write are removed from it")
     parser.add_argument("--append", action="append", default=[], metavar="ARG", help="extra kernel argument")
     args = parser.parse_args()
     out = args.kernel_out or args.kernel_tree / "out/galaxyxr"
     if args.qsee_source and not args.busybox:
         raise SystemExit("--qsee-source needs --busybox")
-    if args.ubuntu and not args.qsee_source:
-        raise SystemExit("--ubuntu needs --qsee-source")
+    if args.rootimg and not args.qsee_source:
+        raise SystemExit("--rootimg needs --qsee-source")
+    if args.rootimg and any(char.isspace() or char == '"' for char in args.rootimg):
+        raise SystemExit("--rootimg: the kernel command line can't carry spaces or quotes")
 
+    release = (out / "include/config/kernel.release").read_text().strip()
     _, stock = ramdisk_files(args.vendor_ramdisk)
     blocked = blocked_modules(stock)
     load_list = "modules.load.recovery" if args.recovery_modules else "modules.load"
@@ -303,7 +320,7 @@ def main():
     musl_cc = (args.musl_cc or build_busybox.musl_cc()) if args.busybox else None
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
-        files, builtin = kernel_modules(args.kernel_tree, out, work)
+        files, builtin = kernel_modules(args.kernel_tree, out, release, work)
         known = {canonical(line.partition(":")[0])
                  for line in files[MODULE_DIR + "modules.dep"].decode().splitlines()}
         missing = [name for name in wanted if canonical(name) not in known | builtin]
@@ -315,20 +332,17 @@ def main():
             modules, late = module_stages(files, load_list, blocked)
         else:
             modules, late = module_order(files, load_list, blocked), []
-        shell = [*shell_entries(work, args.busybox, musl_cc, blocked),
-                 ("toolsfv/kernel_modules", 0o100644, b"", (0, 0))] if args.busybox else []
+        shell = shell_entries(work, args.busybox, musl_cc) if args.busybox else []
         if args.qsee_source:
-            shell += data_entries(work, musl_cc,
-                                            qsee_module(args.kernel_tree, out, args.qsee_source, work),
-                                            args.vbmeta, args.ubuntu)
+            shell += data_entries(work, musl_cc, qsee_module(args.kernel_tree, out, args.qsee_source, work),
+                                  args.vbmeta)
         shipped = modules + late
-        if args.ubuntu:
+        if args.rootimg:
             shipped = sorted(name.removeprefix(MODULE_DIR) for name in files if name.endswith(".ko") and
                              canonical(name) not in blocked)
         initrd = cpio([*initrd_entries(build_init(work), modules, late), *shell,
-                                 ("lib", 0o040755, b"", (0, 0)), ("lib/modules", 0o040755, b"", (0, 0)),
-                                 *((MODULE_DIR + name, 0o100644, files[MODULE_DIR + name], (0, 0))
-                                   for name in shipped)])
+                       ("lib", 0o040755, b"", (0, 0)), ("lib/modules", 0o040755, b"", (0, 0)),
+                       *((MODULE_DIR + name, 0o100644, files[MODULE_DIR + name], (0, 0)) for name in shipped)])
         packed_initrd = subprocess.run(["zstd", "-19", "-q", "-c"], input=initrd, capture_output=True,
                                        check=True).stdout
         kernel = compress(work, out / "arch/arm64/boot/Image")
@@ -336,19 +350,27 @@ def main():
         dtb.write_bytes(args.dtb.read_bytes())
         for name in INITRD_PROPERTIES:
             stage1.run("fdtput", "-d", dtb, "/chosen", name)
-        cmdline = kernel_arguments(dtb, [EFI_ARGUMENTS, *args.append])
-        files = {"Image.lzma": kernel, "dtb": dtb.read_bytes(), "initrd": packed_initrd,
-                 "cmdline": f"{cmdline}\n".encode()}
+        options = [abl_arguments(dtb), [LOG_BUF_LEN, EFI_ARGUMENTS, *args.append]]
+        dtb = dtb.read_bytes()
 
-    used = sum(align(len(data), 4096) for data in files.values())
+    entries = {"shell": ("USB shell", options)} if args.busybox else {"log": ("Kernel log", options)}
+    if args.rootimg:
+        entries["ubuntu"] = ("Ubuntu", [*options, [f"toolsfv.rootimg={args.rootimg}"]])
+    tree = {f"{release}/Image.lzma": kernel, f"{release}/initrd": packed_initrd, f"{release}/dtb": dtb,
+            **{f"loader/entries/{name}-{release}.conf": boot_entry(name, release, *entry)
+               for name, entry in entries.items()}}
+    used = sum(align(len(data), 4096) for data in tree.values())
     if used > FAT_CAPACITY:
         raise SystemExit(f"{used} bytes do not fit the {FAT_CAPACITY} bytes of LINUXBOOT")
-    args.output.mkdir(parents=True, exist_ok=True)
-    for name, data in files.items():
+    for name in ("log", "shell", "ubuntu"):
+        if name not in entries:
+            (args.output / f"loader/entries/{name}-{release}.conf").unlink(missing_ok=True)
+    for name, data in tree.items():
+        (args.output / name).parent.mkdir(parents=True, exist_ok=True)
         (args.output / name).write_bytes(data)
     print(f"{len(modules) + len(late)} modules from {load_list} ({len(late)} once /vendor is mounted, "
-          f"{len(shipped)} in the initrd), initrd {len(initrd)} -> "
-          f"{len(packed_initrd)}, kernel -> {len(kernel)}, {used} of {FAT_CAPACITY} bytes in {args.output}")
+          f"{len(shipped)} in the initrd), initrd {len(initrd)} -> {len(packed_initrd)}, kernel -> {len(kernel)}, "
+          f"{used} of {FAT_CAPACITY} bytes; {', '.join(f'{name}-{release}' for name in entries)} in {args.output}")
     if missing:
         print(f"not built: {' '.join(missing)}")
 

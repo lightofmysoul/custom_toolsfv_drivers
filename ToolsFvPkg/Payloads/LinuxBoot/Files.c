@@ -31,7 +31,7 @@ HasLabel (
 
 EFI_STATUS
 OpenFileSystem (
-  IN  CONST CHAR16       *Partition,
+  IN  CONST CHAR16       *Partition OPTIONAL,
   IN  CONST CHAR16       *Label OPTIONAL,
   OUT EFI_HANDLE         *Device OPTIONAL,
   OUT EFI_FILE_PROTOCOL  **Root
@@ -52,7 +52,7 @@ OpenFileSystem (
   *Root = NULL;
   for (Index = 0; (Index < Count) && (*Root == NULL); Index++) {
     if (EFI_ERROR (gBS->HandleProtocol (Handles[Index], &mPartitionRecordGuid, (VOID **)&Entry)) ||
-        (StrnCmp (Entry->PartitionName, Partition, ARRAY_SIZE (Entry->PartitionName)) != 0))
+        ((Partition != NULL) && (StrnCmp (Entry->PartitionName, Partition, ARRAY_SIZE (Entry->PartitionName)) != 0)))
     {
       continue;
     }
@@ -136,22 +136,6 @@ ReadFile (
   return Status;
 }
 
-BOOLEAN
-HasFile (
-  IN EFI_FILE_PROTOCOL  *Root,
-  IN CHAR16             *Name
-  )
-{
-  EFI_FILE_PROTOCOL  *File;
-
-  if (EFI_ERROR (Root->Open (Root, &File, Name, EFI_FILE_MODE_READ, 0))) {
-    return FALSE;
-  }
-
-  File->Close (File);
-  return TRUE;
-}
-
 STATIC
 BOOLEAN
 IsPacked (
@@ -226,39 +210,4 @@ ReadDtb (
   }
 
   return Status;
-}
-
-EFI_STATUS
-ReadCommandLine (
-  IN  EFI_FILE_PROTOCOL  *Root,
-  IN  CHAR16             *Name,
-  OUT CHAR8              **Text,
-  OUT UINTN              *Length
-  )
-{
-  UINT8       *Data;
-  UINTN       Size;
-  UINTN       Index;
-  EFI_STATUS  Status;
-
-  Status = ReadFile (Root, Name, &Data, &Size);
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
-
-  while ((Size > 0) && (Data[Size - 1] <= ' ')) {
-    Size--;
-  }
-
-  for (Index = 0; Index < Size; Index++) {
-    if ((Data[Index] < ' ') || (Data[Index] > '~')) {
-      gBS->FreePool (Data);
-      return EFI_INVALID_PARAMETER;
-    }
-  }
-
-  Data[Size] = '\0';
-  *Text      = (CHAR8 *)Data;
-  *Length    = Size;
-  return EFI_SUCCESS;
 }

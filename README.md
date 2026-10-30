@@ -110,26 +110,29 @@ and starts other applications.
 - `\loader\entries\*.conf`: Boot Loader Spec entries with `title`,
   `version`, `sort-key`, `linux`, `initrd` (repeatable), `devicetree`,
   `options` and `efi`. `linux` boots through the EFI stub (`.lzma` is
-  unpacked); without `devicetree` it gets `\dtb`, and its `options`
-  follow `\cmdline` unless it says `linuxboot-base-cmdline no`. `efi`
-  starts another application, with `DeviceHandle` and `FilePath`
-  pointing to its file and `options` as its load options. Entries
+  unpacked) and needs `devicetree`; its `options` lines, joined, are
+  the whole command line (up to 2047 characters). `efi` starts
+  another application, with `DeviceHandle` and `FilePath` pointing to
+  its file and `options` as its load options. Entries
   with a `sort-key` come first, then the newest `version`, compared
   like systemd-boot does (`6.12~rc1` is older than `6.12`).
 - `\loader\loader.conf`: `default`, a pattern on the entry name (the
-  first match, otherwise the first entry), and `linuxboot-log yes`
-  for `logfs:\linuxboot.log`.
+  first match, otherwise the first entry; `ubuntu-*` is the newest
+  Ubuntu), and `linuxboot-log yes` for `logfs:\linuxboot.log`.
 - `\loader\oneshot`: an entry name, `android` (straight to ABL) or
   `menu`. It is deleted before it is used, so a kernel that hangs or
   resets leaves the next boot to the default.
 - The menu: hold VolDown+Power while the headset starts and let go
   when it shows (held about 8 s they reset the PMIC), or the one-shot
-  `menu`. Both eyes show the entries (`title (version)`) and Android;
-  VolUp/VolDown move, Power boots the choice like a one-shot entry.
-  After 60 s without a key the boot goes on without it.
+  `menu`. Both eyes show the entries' titles (with the version where
+  titles repeat) and Android; VolUp/VolDown move, Power boots the
+  choice like a one-shot entry.
+  Opened with the keys it waits for a choice; the one-shot `menu`
+  boots on after 60 s unless a key is pressed. After 2 min without a
+  key both panels go black until the next one.
 
-It tries the one-shot entry, the default entry, then `\Image.lzma`
-with `\initrd`, and otherwise returns to ABL. The KeyMint root of
+It tries the one-shot entry, then the default entry, and otherwise
+returns to ABL. The KeyMint root of
 trust comes from `vbmeta` at boot, so an Android update needs no
 rebuild. It is sent once, for the first kernel that loads, and ABL
 can't send it again: if that kernel's EFI stub returns, the next
@@ -140,16 +143,19 @@ one-shot `android` and resets instead of returning.
 sudo ./tefi.py --install LinuxBootPayload.efi
 ```
 
-`scripts/build_efi_stub.py` builds `Image.lzma`, `dtb`, `initrd` and
-`cmdline` for it from a `galaxyxr_defconfig` build of the Samsung
-kernel tree in `out/galaxyxr`. The initrd's `/init` loads the
-first-stage modules, writes the kernel log to `logfs:\linuxboot.log`
-and reboots, which boots it again: hold VolUp for a normal boot and
-`--uninstall` there. With busybox it gives a shell over USB instead,
-or boots Ubuntu from `/data`, see [docs/SHELL.md](docs/SHELL.md). The
-build needs three files from this headset in `build/linux/` (not in
-git): `abl.dtb` (`/sys/firmware/fdt`), the `vendor_boot` partition
-(or just its ramdisk) and the `vbmeta` partition as `vbmeta.img`.
+`scripts/build_efi_stub.py` makes a tree to copy onto `LINUXBOOT`
+from a `galaxyxr_defconfig` build of the Samsung kernel tree in
+`out/galaxyxr`: `RELEASE/Image.lzma`, `initrd` and `dtb` (`RELEASE`
+is the kernel release) and an entry for them in `loader/entries`
+with ABL's command line. The initrd's `/init` loads the first-stage
+modules, writes the kernel log to `logfs:\linuxboot.log` and reboots,
+which boots it again: hold VolUp for a normal boot and `--uninstall`
+there. With busybox it gives a shell over USB instead, and
+`--rootimg` adds an entry that boots Ubuntu from `/data`, see
+[docs/SHELL.md](docs/SHELL.md). The build needs three files from this
+headset in `build/linux/` (not in git): `abl.dtb`
+(`/sys/firmware/fdt`), the `vendor_boot` partition (or just its
+ramdisk) and the `vbmeta` partition as `vbmeta.img`.
 
 ## Uninstall
 

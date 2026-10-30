@@ -1,21 +1,15 @@
 #include "LinuxBoot.h"
 
-#define LOADER_PARTITION  L"pad"
 #define LOADER_LABEL      L"LINUXBOOT"
 #define LOADER_CONF       L"\\loader\\loader.conf"
 #define ENTRIES_DIR       L"\\loader\\entries"
 #define ONESHOT_FILE      L"\\loader\\oneshot"
-#define BASE_DTB          L"\\dtb"
-#define BASE_CMDLINE      L"\\cmdline"
-#define PLAIN_KERNEL      L"\\Image.lzma"
-#define PLAIN_INITRD      L"\\initrd"
 #define ENTRY_SUFFIX      L".conf"
 #define MAX_ENTRIES       32
 #define MAX_INITRDS       4
 #define MAX_ID            64
 #define MAX_PATH          128
 #define MAX_TEXT          96
-#define MAX_OPTIONS       1024
 #define MAX_ONESHOT       64
 #define MAX_COMMAND_LINE  2048
 #define INFO_SIZE         (SIZE_OF_EFI_FILE_INFO + 512)
@@ -34,8 +28,7 @@ typedef struct {
   UINTN      InitrdCount;
   CHAR16     Devicetree[MAX_PATH];
   CHAR16     Efi[MAX_PATH];
-  CHAR8      Options[MAX_OPTIONS];
-  BOOLEAN    BaseCmdline;
+  CHAR8      Options[MAX_COMMAND_LINE];
 } BOOT_ENTRY;
 
 typedef struct {
@@ -235,17 +228,19 @@ AppendOptions (
   )
 {
   UINTN  Length;
+  UINTN  Separator;
 
-  Length = AsciiStrLen (Options);
-  if (!IsPrintable (Value) || (Length + 1 + AsciiStrLen (Value) >= MAX_OPTIONS)) {
+  Length    = AsciiStrLen (Options);
+  Separator = ((Length > 0) && (*Value != '\0')) ? 1 : 0;
+  if (!IsPrintable (Value) || (Length + Separator + AsciiStrLen (Value) >= MAX_COMMAND_LINE)) {
     return FALSE;
   }
 
-  if ((Length > 0) && (*Value != '\0')) {
+  if (Separator != 0) {
     Options[Length++] = ' ';
   }
 
-  AsciiStrCpyS (Options + Length, MAX_OPTIONS - Length, Value);
+  AsciiStrCpyS (Options + Length, MAX_COMMAND_LINE - Length, Value);
   return TRUE;
 }
 
@@ -262,8 +257,7 @@ ParseEntry (
   CHAR8    *Value;
   BOOLEAN  Valid;
 
-  Entry->BaseCmdline = TRUE;
-  Cursor             = Text;
+  Cursor = Text;
   while ((Line = NextLine (&Cursor)) != NULL) {
     if (!SplitLine (Line, &Key, &Value)) {
       continue;
@@ -287,8 +281,6 @@ ParseEntry (
       Valid = CopyPath (Entry->Efi, Value);
     } else if (AsciiStrCmp (Key, "options") == 0) {
       Valid = AppendOptions (Entry->Options, Value);
-    } else if (AsciiStrCmp (Key, "linuxboot-base-cmdline") == 0) {
-      Entry->BaseCmdline = !IsNo (Value);
     }
 
     if (!Valid) {
@@ -299,6 +291,11 @@ ParseEntry (
 
   if ((Entry->Linux[0] == L'\0') == (Entry->Efi[0] == L'\0')) {
     Log ("linuxboot: entry %a: needs either linux or efi\n", Entry->Id);
+    return EFI_UNSUPPORTED;
+  }
+
+  if ((Entry->Linux[0] != L'\0') && (Entry->Devicetree[0] == L'\0')) {
+    Log ("linuxboot: entry %a: needs devicetree\n", Entry->Id);
     return EFI_UNSUPPORTED;
   }
 
@@ -799,49 +796,6 @@ ReadInitrds (
 }
 
 STATIC
-EFI_STATUS
-BuildCommandLine (
-  IN  EFI_FILE_PROTOCOL  *Root,
-  IN  BOOT_ENTRY         *Entry,
-  OUT CHAR8              **CommandLine
-  )
-{
-  CHAR8       *Base;
-  UINTN       BaseLength;
-  UINTN       Length;
-  EFI_STATUS  Status;
-
-  Base       = NULL;
-  BaseLength = 0;
-  if (Entry->BaseCmdline) {
-    Status = ReadCommandLine (Root, BASE_CMDLINE, &Base, &BaseLength);
-    if (EFI_ERROR (Status) && (Status != EFI_NOT_FOUND)) {
-      return Status;
-    }
-  }
-
-  Length = BaseLength + 1 + AsciiStrLen (Entry->Options);
-  Status = (Length < MAX_COMMAND_LINE) ? gBS->AllocatePool (EfiLoaderData, Length + 1, (VOID **)CommandLine)
-                                       : EFI_BAD_BUFFER_SIZE;
-  if (!EFI_ERROR (Status)) {
-    AsciiSPrint (
-      *CommandLine,
-      Length + 1,
-      "%a%a%a",
-      (Base != NULL) ? Base : "",
-      ((BaseLength > 0) && (Entry->Options[0] != '\0')) ? " " : "",
-      Entry->Options
-      );
-  }
-
-  if (Base != NULL) {
-    gBS->FreePool (Base);
-  }
-
-  return Status;
-}
-
-STATIC
 KM_ROOT *
 GetKmRoot (
   VOID
@@ -869,8 +823,6 @@ StartLinuxEntry (
   UINTN       InitrdSize;
   UINT8       *Dtb;
   UINTN       DtbSize;
-  CHAR16      *DtbName;
-  CHAR8       *CommandLine;
   EFI_STATUS  Status;
 
   Status = ReadKernelImage (Root, Entry->Linux, &Kernel, &KernelSize, &PackedSize);
@@ -879,22 +831,15 @@ StartLinuxEntry (
     return Status;
   }
 
-  DtbName = (Entry->Devicetree[0] != L'\0') ? Entry->Devicetree : BASE_DTB;
-  Status  = ReadDtb (Root, DtbName, &Dtb, &DtbSize);
+  Status = ReadDtb (Root, Entry->Devicetree, &Dtb, &DtbSize);
   if (EFI_ERROR (Status)) {
-    Log ("linuxboot: entry %a: %s: %r\n", Entry->Id, DtbName, Status);
+    Log ("linuxboot: entry %a: %s: %r\n", Entry->Id, Entry->Devicetree, Status);
     goto FreeKernel;
   }
 
   Status = ReadInitrds (Root, Entry, &Initrd, &InitrdSize);
   if (EFI_ERROR (Status)) {
     goto FreeDtb;
-  }
-
-  Status = BuildCommandLine (Root, Entry, &CommandLine);
-  if (EFI_ERROR (Status)) {
-    Log ("linuxboot: entry %a: command line: %r\n", Entry->Id, Status);
-    goto FreeInitrd;
   }
 
   Log (
@@ -904,11 +849,9 @@ StartLinuxEntry (
     PackedSize,
     InitrdSize,
     DtbSize,
-    AsciiStrLen (CommandLine)
+    AsciiStrLen (Entry->Options)
     );
-  Status = BootLinux (ImageHandle, Kernel, KernelSize, Dtb, Initrd, InitrdSize, CommandLine, GetKmRoot ());
-  gBS->FreePool (CommandLine);
-FreeInitrd:
+  Status = BootLinux (ImageHandle, Kernel, KernelSize, Dtb, Initrd, InitrdSize, Entry->Options, GetKmRoot ());
   if (Initrd != NULL) {
     gBS->FreePool (Initrd);
   }
@@ -1003,24 +946,12 @@ StartEntry (
 }
 
 STATIC
-EFI_STATUS
-StartPlainFiles (
-  IN EFI_HANDLE         ImageHandle,
-  IN EFI_FILE_PROTOCOL  *Root,
-  IN BOOT_ENTRY         *Entry
+CONST CHAR8 *
+DisplayName (
+  IN BOOT_ENTRY  *Entry
   )
 {
-  ZeroMem (Entry, sizeof (*Entry));
-  AsciiStrCpyS (Entry->Id, sizeof (Entry->Id), "plain");
-  AsciiStrCpyS (Entry->Title, sizeof (Entry->Title), "LINUXBOOT files");
-  StrCpyS (Entry->Linux, MAX_PATH, PLAIN_KERNEL);
-  Entry->BaseCmdline = TRUE;
-  if (HasFile (Root, PLAIN_INITRD)) {
-    StrCpyS (Entry->Initrd[0], MAX_PATH, PLAIN_INITRD);
-    Entry->InitrdCount = 1;
-  }
-
-  return HasFile (Root, PLAIN_KERNEL) ? StartEntry (ImageHandle, Root, Entry) : EFI_NOT_FOUND;
+  return (Entry->Title[0] != '\0') ? Entry->Title : Entry->Id;
 }
 
 STATIC
@@ -1029,6 +960,7 @@ ChooseEntry (
   IN     BOOT_ENTRY  *Entries,
   IN     UINTN       Count,
   IN     BOOT_ENTRY  *Default OPTIONAL,
+  IN     BOOLEAN     TimesOut,
   IN OUT BOOT_ENTRY  **Choice
   )
 {
@@ -1036,15 +968,22 @@ ChooseEntry (
   CONST CHAR8  *Items[MAX_ENTRIES + 1];
   BOOT_ENTRY   *Selected;
   UINTN        Index;
+  UINTN        Other;
+  BOOLEAN      Shared;
   UINTN        Chosen;
   EFI_STATUS   Status;
 
   for (Index = 0; Index < Count; Index++) {
+    Shared = FALSE;
+    for (Other = 0; Other < Count; Other++) {
+      Shared |= (Other != Index) && (AsciiStrCmp (DisplayName (&Entries[Other]), DisplayName (&Entries[Index])) == 0);
+    }
+
     AsciiSPrint (
       Labels[Index],
       MAX_MENU_LABEL,
-      (Entries[Index].Version[0] != '\0') ? "%a (%a)" : "%a",
-      (Entries[Index].Title[0] != '\0') ? Entries[Index].Title : Entries[Index].Id,
+      (Shared && (Entries[Index].Version[0] != '\0')) ? "%a (%a)" : "%a",
+      DisplayName (&Entries[Index]),
       Entries[Index].Version
       );
     Items[Index] = Labels[Index];
@@ -1052,7 +991,7 @@ ChooseEntry (
 
   Items[Count] = MENU_ANDROID;
   Selected     = (*Choice != NULL) ? *Choice : Default;
-  Status       = RunMenu (Items, Count + 1, (Selected != NULL) ? (UINTN)(Selected - Entries) : 0, &Chosen);
+  Status       = RunMenu (Items, Count + 1, (Selected != NULL) ? (UINTN)(Selected - Entries) : 0, TimesOut, &Chosen);
   if (EFI_ERROR (Status)) {
     Log ("linuxboot: menu: %r\n", Status);
     return Status;
@@ -1073,14 +1012,14 @@ RunBootManager (
   BOOT_ENTRY         *Entries;
   BOOT_ENTRY         *OneShotEntry;
   BOOT_ENTRY         *DefaultEntry;
-  BOOT_ENTRY         Plain;
   UINTN              Count;
   CHAR8              OneShot[MAX_ONESHOT];
   EFI_STATUS         OneShotStatus;
+  BOOLEAN            MenuKeys;
   BOOLEAN            MenuWanted;
   EFI_STATUS         Status;
 
-  Status = OpenFileSystem (LOADER_PARTITION, LOADER_LABEL, &mLoaderDevice, &Root);
+  Status = OpenFileSystem (NULL, LOADER_LABEL, &mLoaderDevice, &Root);
   if (EFI_ERROR (Status)) {
     Log ("linuxboot: LINUXBOOT partition: %r\n", Status);
     return Status;
@@ -1099,7 +1038,8 @@ RunBootManager (
     LoadEntries (Root, Entries, &Count);
   }
 
-  MenuWanted    = MenuKeysHeld ();
+  MenuKeys      = MenuKeysHeld ();
+  MenuWanted    = MenuKeys;
   OneShotStatus = ReadOneShot (Root, OneShot);
   Log (
     "linuxboot: boot manager: %lu entries, default \"%a\", one-shot \"%a\" (%r), menu keys %u\n",
@@ -1107,7 +1047,7 @@ RunBootManager (
     Config.Default,
     OneShot,
     OneShotStatus,
-    MenuWanted
+    MenuKeys
     );
 
   OneShotEntry = NULL;
@@ -1134,7 +1074,9 @@ RunBootManager (
     DefaultEntry = &Entries[0];
   }
 
-  if (MenuWanted && !EFI_ERROR (ChooseEntry (Entries, Count, DefaultEntry, &OneShotEntry)) && (OneShotEntry == NULL)) {
+  if (MenuWanted && !EFI_ERROR (ChooseEntry (Entries, Count, DefaultEntry, !MenuKeys, &OneShotEntry)) &&
+      (OneShotEntry == NULL))
+  {
     Status = EFI_SUCCESS;
     goto Done;
   }
@@ -1147,7 +1089,6 @@ RunBootManager (
     StartEntry (ImageHandle, Root, DefaultEntry);
   }
 
-  StartPlainFiles (ImageHandle, Root, &Plain);
   if (RootOfTrustSent ()) {
     Log ("linuxboot: nothing booted, one-shot android for the next boot: %r\n", WriteOneShot (Root, ONESHOT_ANDROID));
   } else {

@@ -73,7 +73,7 @@ STATIC jmp_buf      mStarted;
 STATIC int          mEfiStarts;
 STATIC EFI_HANDLE   mEfiDevice;
 STATIC char         mEfiPath[MAX_PATH];
-STATIC char         mEfiOptions[MAX_OPTIONS];
+STATIC char         mEfiOptions[MAX_COMMAND_LINE];
 STATIC EFI_LOADED_IMAGE_PROTOCOL  mEfiImage;
 STATIC BOOLEAN      mBootSendsRoot;
 STATIC BOOLEAN      mRootSent;
@@ -83,6 +83,7 @@ STATIC EFI_STATUS   mMenuResult;
 STATIC UINTN        mMenuChoice;
 STATIC UINTN        mMenuSelected;
 STATIC UINTN        mMenuCount;
+STATIC BOOLEAN      mMenuTimesOut;
 STATIC char         mMenuItems[MAX_ENTRIES + 1][MAX_MENU_LABEL];
 STATIC FAKE_PART    mParts[MAX_PARTS];
 STATIC int          mPartCount;
@@ -445,6 +446,7 @@ RunMenu (
   IN  CONST CHAR8  **Items,
   IN  UINTN        Count,
   IN  UINTN        Selected,
+  IN  BOOLEAN      TimesOut,
   OUT UINTN        *Choice
   )
 {
@@ -453,6 +455,7 @@ RunMenu (
   mMenuRuns++;
   mMenuCount    = Count;
   mMenuSelected = Selected;
+  mMenuTimesOut = TimesOut;
   for (Index = 0; (Index < Count) && (Index < ARRAY_SIZE (mMenuItems)); Index++) {
     snprintf (mMenuItems[Index], sizeof (mMenuItems[Index]), "%s", Items[Index]);
   }
@@ -1167,7 +1170,6 @@ NewRoot (
   mPartCount     = 0;
   mKmRootStatus  = EFI_NOT_STARTED;
   WriteDtb ("dtb", "basedtb");
-  WriteText ("cmdline", "base=1 quiet\n");
 }
 
 STATIC
@@ -1210,29 +1212,40 @@ WriteEntry (
   )
 {
   char  Name[256];
+  char  Text[MAX_COMMAND_LINE * 2];
 
   snprintf (Name, sizeof (Name), "loader/entries/%s.conf", Id);
-  WriteText (Name, Body);
+  snprintf (Text, sizeof (Text), "%s%s", ((strstr (Body, "linux ") != NULL) && (strstr (Body, "devicetree ") == NULL)) ? "devicetree /dtb\n" : "", Body);
+  WriteText (Name, Text);
 }
 
 STATIC
 void
-TestPlain (
+TestEntryFiles (
   void
   )
 {
-  BOOLEAN  Started;
+  BOOLEAN     Started;
+  EFI_STATUS  Status;
 
   NewRoot ();
   WriteText ("Image.lzma", "KPLAIN");
   WriteText ("initrd", "IPLAIN");
-  Run ("plain", &Started);
-  CHECK (Started && (mBootCount == 1), "plain: not booted");
-  CHECK (strcmp (mBoots[0].Kernel, "unpacked:KPLAIN") == 0, "plain: kernel %s", mBoots[0].Kernel);
-  CHECK ((mBoots[0].InitrdSize == 6) && (memcmp (mBoots[0].Initrd, "IPLAIN", 6) == 0), "plain: initrd");
-  CHECK (strcmp (mBoots[0].CommandLine, "base=1 quiet") == 0, "plain: command line %s", mBoots[0].CommandLine);
-  CHECK (strcmp (mBoots[0].Dtb, "basedtb") == 0, "plain: dtb %s", mBoots[0].Dtb);
-  CHECK (!mBoots[0].HasKmRoot, "plain: root of trust without vbmeta");
+  Status = Run ("files without entries", &Started);
+  CHECK (!Started && (Status == EFI_NOT_FOUND) && (mBootCount == 0), "files without entries: %s", StatusName (Status));
+
+  WriteText ("loader/entries/nodt.conf", "linux /Image.lzma\ninitrd /initrd\n");
+  Status = Run ("no devicetree", &Started);
+  CHECK (!Started && (mBootCount == 0) && (strstr (mLog, "entry nodt: needs devicetree") != NULL), "no devicetree: log %s", mLog);
+
+  WriteEntry ("packed", "linux /Image.lzma\ninitrd /initrd\n");
+  Run ("packed kernel", &Started);
+  CHECK (Started && (mBootCount == 1), "packed kernel: not booted");
+  CHECK (strcmp (mBoots[0].Kernel, "unpacked:KPLAIN") == 0, "packed kernel: kernel %s", mBoots[0].Kernel);
+  CHECK ((mBoots[0].InitrdSize == 6) && (memcmp (mBoots[0].Initrd, "IPLAIN", 6) == 0), "packed kernel: initrd");
+  CHECK (mBoots[0].CommandLine[0] == '\0', "packed kernel: command line %s", mBoots[0].CommandLine);
+  CHECK (strcmp (mBoots[0].Dtb, "basedtb") == 0, "packed kernel: dtb %s", mBoots[0].Dtb);
+  CHECK (!mBoots[0].HasKmRoot, "packed kernel: root of trust without vbmeta");
 }
 
 STATIC
@@ -1292,7 +1305,7 @@ TestOneShot (
   Run ("one-shot", &Started);
   CHECK (Started && (strcmp (mBoots[0].Kernel, "KDEV") == 0), "one-shot: booted %s", mBoots[0].Kernel);
   CHECK (!Exists ("loader/oneshot"), "one-shot: file not deleted");
-  CHECK (strcmp (mBoots[0].CommandLine, "base=1 quiet rd.shell") == 0, "one-shot: command line %s", mBoots[0].CommandLine);
+  CHECK (strcmp (mBoots[0].CommandLine, "rd.shell") == 0, "one-shot: command line %s", mBoots[0].CommandLine);
 
   mBootCount = 0;
   Run ("one-shot consumed", &Started);
@@ -1366,7 +1379,8 @@ TestMenu (
   mMenuChoice = 1;
   Run ("menu one-shot", &Started);
   CHECK ((mMenuRuns == 1) && (mMenuCount == 3) && (mMenuSelected == 0), "menu one-shot: %d runs, %zu items, selected %zu", mMenuRuns, (size_t)mMenuCount, (size_t)mMenuSelected);
-  CHECK ((strcmp (mMenuItems[0], "Ubuntu (1)") == 0) && (strcmp (mMenuItems[1], "dev") == 0) && (strcmp (mMenuItems[2], "Android") == 0), "menu one-shot: items %s, %s, %s", mMenuItems[0], mMenuItems[1], mMenuItems[2]);
+  CHECK (mMenuTimesOut, "menu one-shot: no timeout");
+  CHECK ((strcmp (mMenuItems[0], "Ubuntu") == 0) && (strcmp (mMenuItems[1], "dev") == 0) && (strcmp (mMenuItems[2], "Android") == 0), "menu one-shot: items %s, %s, %s", mMenuItems[0], mMenuItems[1], mMenuItems[2]);
   CHECK (Started && (strcmp (mBoots[0].Kernel, "KDEV") == 0) && !Exists ("loader/oneshot"), "menu one-shot: booted %s", mBoots[0].Kernel);
 
   mBootCount  = 0;
@@ -1374,6 +1388,7 @@ TestMenu (
   mMenuChoice = 2;
   Status      = Run ("menu android", &Started);
   CHECK (!Started && (mBootCount == 0) && (Status == EFI_SUCCESS) && (mMenuRuns == 2), "menu android: %s, %d boots", StatusName (Status), mBootCount);
+  CHECK (!mMenuTimesOut, "menu keys: timeout");
 
   mBootCount  = 0;
   mMenuChoice = 0;
@@ -1396,6 +1411,15 @@ TestMenu (
   Run ("menu choice fails", &Started);
   CHECK ((mBootCount == 2) && (strcmp (mBoots[0].Kernel, "KDEV") == 0) && (strcmp (mBoots[1].Kernel, "KDEF") == 0), "menu choice fails: %d attempts", mBootCount);
   mBootResult = EFI_SUCCESS;
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteEntry ("ubuntu-1", "title Ubuntu\nversion 1\nlinux /k\n");
+  WriteEntry ("ubuntu-2", "title Ubuntu\nversion 2\nlinux /k\n");
+  WriteEntry ("shell-2", "title Shell\nversion 2\nlinux /k\n");
+  WriteText ("loader/oneshot", "menu");
+  Run ("menu titles", &Started);
+  CHECK ((mMenuCount == 4) && (strcmp (mMenuItems[0], "Ubuntu (2)") == 0) && (strcmp (mMenuItems[1], "Shell") == 0) && (strcmp (mMenuItems[2], "Ubuntu (1)") == 0), "menu titles: %s, %s, %s", mMenuItems[0], mMenuItems[1], mMenuItems[2]);
 }
 
 STATIC
@@ -1404,20 +1428,31 @@ TestEntryContents (
   void
   )
 {
-  BOOLEAN  Started;
-  char     Long[MAX_OPTIONS + 16];
+  BOOLEAN     Started;
+  EFI_STATUS  Status;
+  char        Long[MAX_COMMAND_LINE + 32];
 
   NewRoot ();
   WriteText ("k", "K");
   WriteText ("a", "AAAAA");
   WriteText ("b", "BB");
   WriteDtb ("custom.dtb", "custom");
-  WriteEntry ("two", "linux /k\ninitrd /a\ninitrd /b\ndevicetree /custom.dtb\noptions root=x\noptions  ro \nlinuxboot-base-cmdline no\n");
+  WriteEntry ("two", "linux /k\ninitrd /a\ninitrd /b\ndevicetree /custom.dtb\noptions root=x\noptions  ro \n");
   Run ("contents", &Started);
   CHECK (Started && (mBoots[0].InitrdSize == 12), "contents: initrd size %zu", (size_t)mBoots[0].InitrdSize);
   CHECK (memcmp (mBoots[0].Initrd, "AAAAA\0\0\0BB\0\0", 12) == 0, "contents: initrd bytes");
   CHECK (strcmp (mBoots[0].Dtb, "custom") == 0, "contents: dtb %s", mBoots[0].Dtb);
   CHECK (strcmp (mBoots[0].CommandLine, "root=x ro") == 0, "contents: command line '%s'", mBoots[0].CommandLine);
+
+  NewRoot ();
+  WriteText ("k", "K");
+  memset (Long, 'x', sizeof (Long));
+  memcpy (Long, "linux /k\noptions ", 17);
+  Long[17 + MAX_COMMAND_LINE - 1] = '\n';
+  Long[17 + MAX_COMMAND_LINE]     = '\0';
+  WriteEntry ("longest", Long);
+  Run ("longest options", &Started);
+  CHECK (Started && (strlen (mBoots[0].CommandLine) == MAX_COMMAND_LINE - 1), "longest options: %zu characters", strlen (mBoots[0].CommandLine));
 
   NewRoot ();
   WriteText ("k", "K");
@@ -1437,17 +1472,15 @@ TestEntryContents (
   CHECK (strstr (mLog, "1 entries") != NULL, "bad entries: count");
 
   NewRoot ();
-  WriteText ("k", "K");
-  WriteText ("loader/entries/broken.conf", "linux /missing\n");
+  WriteEntry ("broken", "linux /missing\n");
   WriteEntry ("tool", "efi /tool.efi\noptions -v x\n");
   WriteText ("tool.efi", "MZtool");
   WriteText ("loader/loader.conf", "default tool\n");
   WriteText ("loader/oneshot", "broken");
-  WriteText ("Image.lzma", "KPLAIN");
-  Run ("efi and fallback", &Started);
-  CHECK (Started && (mEfiStarts == 1) && (strcmp (mBoots[0].Kernel, "unpacked:KPLAIN") == 0), "efi and fallback: %d efi starts, %s", mEfiStarts, mBoots[0].Kernel);
-  CHECK ((mEfiDevice == (EFI_HANDLE)&mPadEntry) && (strcmp (mEfiPath, "\\tool.efi") == 0), "efi and fallback: path %s", mEfiPath);
-  CHECK (strcmp (mEfiOptions, "-v x") == 0, "efi and fallback: options '%s'", mEfiOptions);
+  Status = Run ("efi default", &Started);
+  CHECK (!Started && (mEfiStarts == 1) && (Status == EFI_NOT_FOUND) && (strstr (mLog, "\\missing: Not Found") != NULL), "efi default: %d efi starts, %s", mEfiStarts, StatusName (Status));
+  CHECK ((mEfiDevice == (EFI_HANDLE)&mPadEntry) && (strcmp (mEfiPath, "\\tool.efi") == 0), "efi default: path %s", mEfiPath);
+  CHECK (strcmp (mEfiOptions, "-v x") == 0, "efi default: options '%s'", mEfiOptions);
 
   NewRoot ();
   WriteEntry ("tool", "efi /tool.efi\n");
@@ -1481,9 +1514,18 @@ TestLimits (
 
   NewRoot ();
   mLabel = "OTHER";
-  WriteText ("Image.lzma", "K");
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\n");
   Status = Run ("wrong label", &Started);
   CHECK (!Started && (Status == EFI_NOT_FOUND), "wrong label: %s", StatusName (Status));
+
+  NewRoot ();
+  memcpy (mPadEntry.PartitionName, L"other", sizeof (L"other"));
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\n");
+  Run ("any partition name", &Started);
+  CHECK (Started, "any partition name: not booted");
+  memcpy (mPadEntry.PartitionName, L"pad", sizeof (L"pad"));
 
   NewRoot ();
   Status = Run ("nothing", &Started);
@@ -1685,7 +1727,7 @@ main (
 
   TestHelpers ();
   TestSha256 ();
-  TestPlain ();
+  TestEntryFiles ();
   TestDefaultNewest ();
   TestOneShot ();
   TestMenu ();

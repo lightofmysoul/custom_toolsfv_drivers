@@ -206,6 +206,26 @@ All on 2026-10-25, each stage flashed and verified on the headset.
     `LINUXBOOT` without `bundle.conf` and `linuxboot.efi`: Ubuntu as
     before, os_version 0x38000 from the `boot` header, patch 0x29A2,
     all three KeyMint commands 0, `/data` unlocked.
+13. `LINUXBOOT` without defaults (2026-10-30, `LinuxBootPayload.efi`
+    `bbbc3ec7…`): `linux` entries need `devicetree` and their `options`
+    are the whole command line; `\dtb`, `\cmdline` and the
+    `\Image.lzma` fallback are gone, and the partition is found by its
+    FAT label alone. `build_efi_stub.py` writes `RELEASE/` and the
+    entries `ubuntu-RELEASE` (`toolsfv.rootimg=`) and `shell-RELEASE`
+    over one initrd; `rc` lost the stock kernel's branches. Ubuntu
+    booted twice from `ubuntu-5.10.240-lightofmysoul-galaxyxr+` (1337
+    characters, the old `cmdline` plus `toolsfv.rootimg=`), root of
+    trust and `/data` as before; the old `linuxboot.conf` was dropped
+    for lacking `devicetree`. `shell-RELEASE` as a one-shot: the USB
+    shell answered 17 s after `reboot`, devtmpfs, `/vendor`, `apnhlos`
+    and `/data` (read-only, `/data/local/tmp` readable), 337 modules,
+    both DRM cards with the panels off; its `reboot` went back to
+    Ubuntu. The one-shot `menu` without a key timed out into the
+    default (the kernel started 71 s after `reboot`). Opened by the
+    keys, the menu stayed up, went black after 2 min and came back
+    on a volume key; `USB shell` chosen from it booted (337 modules,
+    both DSI connectors disabled). Not tried: a key stopping the
+    one-shot's 60 s.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -604,8 +624,9 @@ ABL's uH setup.
   were zeros and no LUN is write-protected (`lun_write_protect` 0 on
   all six). `LINUXBOOT` was on `sdd4` first, which neither a normal
   boot nor Android wrote to; it is zeros again. UEFI's FAT driver binds
-  to a pad after `ConnectController`; the payload takes the `pad`
-  whose FAT label is `LINUXBOOT`.
+  to a pad after `ConnectController`; the boot manager connects the
+  partitions in turn and takes the first FAT volume labelled
+  `LINUXBOOT`, whatever its GPT name.
 - Handover: the DTB as the FDT configuration table (the stock UEFI
   installs none), the initrd through `LoadFile2` on the
   `LINUX_EFI_INITRD_MEDIA_GUID` device path, the command line as
@@ -675,9 +696,10 @@ ABL's uH setup.
 
 - Entries: up to 32 `.conf` files in `\loader\entries`, the name
   without `.conf` (printable ASCII, under 64) is the id. Unknown keys
-  are ignored; a bad value, more than 4 `initrd`, options over 1023
-  characters or not exactly one of `linux` and `efi` drops the entry
-  with a log line. Paths are made absolute and get backslashes.
+  are ignored; a bad value, more than 4 `initrd`, options over 2047
+  characters, not exactly one of `linux` and `efi` or a `linux`
+  without `devicetree` drops the entry with a log line. Paths are made
+  absolute and get backslashes.
 - Order: entries with a `sort-key` first (by it), then the newer
   `version`, then the newer id. Versions and ids compare like
   systemd's `strverscmp_improved` (the UAPI version format): a `~`
@@ -702,14 +724,21 @@ ABL's uH setup.
   centre. It waits for the keys to be released before reading
   presses (Power alone is still held after a power-key start) and
   after the choice, then `Reset`s ConIn so ABL reads no key; the
-  screens are black when it ends. The choice replaces the one-shot
-  entry; Android returns to ABL.
+  screens are black when it ends. The items are the titles, with the
+  version where titles repeat (as systemd-boot does), then Android.
+  The choice replaces the one-shot entry; Android returns to ABL.
+  Opened by the keys it has no timeout; the one-shot's 60 s stop at
+  the first key. After 2 min without a key it blanks both panels
+  (nothing static may stay on the OLEDs) and the next key only
+  redraws.
 - A `linux` entry: the kernel (`.lzma` through EDK2's LZMA decoder,
   `Lzma.c`), the initrds concatenated with each padded to 4 bytes, the
-  entry's `devicetree` or `\dtb` (FDT magic and size checked), and
-  `\cmdline` + `options` under 2048 characters, then `BootLinux`
-  (`EfiStub.c`). An `.lzma` under 13 bytes (its header) is refused
-  before the decoder.
+  entry's `devicetree` (FDT magic and size checked) and its `options`
+  as the command line, then `BootLinux` (`EfiStub.c`). An `.lzma`
+  under 13 bytes (its header) is refused before the decoder. There
+  are no defaults on the partition: until history 13, entries got
+  `\dtb` and `\cmdline`, and `\Image.lzma` with `\initrd` booted
+  without an entry.
 - An `efi` entry: `LoadImage` from the read buffer without a device
   path. With `FileDevicePath (LINUXBOOT handle, path)` DxeCore's
   `CoreLoadImageCommon` 0x65dc gets Access Denied from the Security2

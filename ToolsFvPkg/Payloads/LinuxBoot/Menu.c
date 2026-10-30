@@ -9,6 +9,7 @@
 #define RELEASE_POLLS    100
 #define POLL_US          10000
 #define TIMEOUT_POLLS    6000
+#define BLANK_POLLS      12000
 #define MAX_SURFACES     2
 #define NOSE_OFFSET      324
 #define CENTER_DY        40
@@ -359,6 +360,7 @@ RunMenu (
   IN  CONST CHAR8  **Items,
   IN  UINTN        Count,
   IN  UINTN        Selected,
+  IN  BOOLEAN      TimesOut,
   OUT UINTN        *Choice
   )
 {
@@ -367,7 +369,8 @@ RunMenu (
   EFI_KEY_DATA                       Key;
   UINTN                              Visible;
   UINTN                              First;
-  UINTN                              Polls;
+  UINTN                              Idle;
+  BOOLEAN                            Blank;
   EFI_STATUS                         Status;
 
   Input = GetInput ();
@@ -397,21 +400,30 @@ RunMenu (
   DrawMenu (&Screen, Items, Count, Selected, First);
   WaitForRelease (Input);
 
+  Idle   = 0;
+  Blank  = FALSE;
   Status = EFI_TIMEOUT;
-  for (Polls = 0; Polls < TIMEOUT_POLLS; Polls++) {
+  while (!TimesOut || (Idle < TIMEOUT_POLLS)) {
     ZeroMem (&Key, sizeof (Key));
     if (EFI_ERROR (Input->ReadKeyStrokeEx (Input, &Key))) {
       gBS->Stall (POLL_US);
+      if (++Idle == BLANK_POLLS) {
+        ClearSurfaces (&Screen);
+        Blank = TRUE;
+      }
+
       continue;
     }
 
-    if ((Key.Key.ScanCode & KEY_POWER) != 0) {
+    TimesOut = FALSE;
+    Idle     = 0;
+    if (Blank) {
+      Blank = FALSE;
+    } else if ((Key.Key.ScanCode & KEY_POWER) != 0) {
       *Choice = Selected;
       Status  = EFI_SUCCESS;
       break;
-    }
-
-    if (Key.Key.ScanCode == KEY_VOLUP) {
+    } else if (Key.Key.ScanCode == KEY_VOLUP) {
       Selected = (Selected + Count - 1) % Count;
     } else if (Key.Key.ScanCode == KEY_VOLDOWN) {
       Selected = (Selected + 1) % Count;
@@ -424,7 +436,6 @@ RunMenu (
     }
 
     DrawMenu (&Screen, Items, Count, Selected, First);
-    Polls = 0;
   }
 
   ClearSurfaces (&Screen);
