@@ -21,11 +21,13 @@
 
 [Guids]
   gEfiFileInfoGuid
+  gEfiHobListGuid
 
 [Protocols]
   gEfiBlockIoProtocolGuid
   gEfiLoadedImageProtocolGuid
   gEfiSimpleFileSystemProtocolGuid
+  gEfiSimpleTextInputExProtocolGuid
 
 [Depex]
   TRUE

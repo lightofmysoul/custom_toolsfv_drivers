@@ -147,6 +147,32 @@ All on 2026-10-25, each stage flashed and verified on the headset.
      failed. `sec_efs` and `persist` mounted.
    - Run 19 (`39efddf1…`): both panels off at 5.07 s and still off with
      the desktop running.
+8. Re-arming launcher (2026-10-29/30). First a test application
+   started by launcher 5 (`Payloads/Probe`, since removed) did what the
+   new launcher would: Quefi 3 gave 3 quest boots, also across a
+   battery pull; keys read ABL's way still let ABL enter Odin
+   (VolUp+VolDown, after `reboot` and after a battery power-on) and
+   recovery (VolUp+Power); the reason before quest came from the RAM
+   log; a Quefi write from UEFI held; the reason written back made ABL
+   log `BootReason: 0x14`. Then the launcher itself (image
+   `c2f20e61…`, `ToolsFvLauncherDxe.efi` `5268df52…`) with Hello:
+
+   ```
+   toolsfv: launcher at 0xBC550000, counter 0x2FA631B, reset reason 0x41 -> 0x0 (Success)
+   toolsfv: keys 0x00 (Success), misc command "" (Success), reset reason before quest 0x14
+   toolsfv: payload.efi: 16384 bytes, crc32 0x86DB17D2
+   toolsfv: quest_param re-armed for 3 quest boots (Success)
+   toolsfv: payload loaded at 0xBEB98000, 0x4000 bytes, starting
+   hello from payload: EL1, firmware Qualcomm Technologies, Inc. 0x60260330, UEFI 0x00020046
+   toolsfv: payload returned Success
+   toolsfv: reset reason 0x14 written back (Success)
+   ```
+
+   ABL `BootReason: 0x14` at 3.0 s, Ubuntu up, Quefi 3. With VolUp
+   held: `keys 0x01`, `cancelled, not started`, 0x14 written back, no
+   Hello line, ABL `jig_status = 0` and a normal boot, Quefi 2. Then
+   `LinuxBootEfiStub.efi` (`061471f9…`) on every boot: our kernel,
+   sshd about 30 s after `reboot`.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -192,8 +218,40 @@ Other Dispatch callers: `BootFromRemovableMedia`,
   `BLGetStatus(EM_MODE_QUEST_BOOT)` needs an `ENG` EM token. Retail
   has none (`[EM]BLInitToken : Token not exist`) →
   `QUEST_TOKEN_FAIL` → normal boot, no QuestUSB.
-- Keys are read before that: VolUp+VolDown → Odin, VolUp+Power →
-  recovery (also clears the reason).
+- Keys are read before that, once: ConIn `ReadKeyStrokeEx`, then
+  `Reset`. The ScanCode is a mask: VolUp 1, VolDown 2, Power 0x80.
+  VolUp+VolDown (with or without Power) → Odin, VolUp+Power →
+  recovery (also clears the reason). VolUp alone only matters with
+  the factory UART jig (`SecUpdateKernelCmdline`, `console=ttyMSM0`);
+  otherwise `jig_status = 0` and a normal boot.
+- `RecoveryInit` boots recovery for `boot-recovery` or
+  `boot-fastboot` in the `misc` BCB, whatever the reason.
+- `LinuxLoaderEntry` calls `LongPressPwrKeyCheck` 0x4d800 only while
+  the timer reads under 2000 ms: without a cable it shuts down unless
+  Power stays held until then. In a quest boot ABL starts at about
+  3.0 s, so an application may take as long as it likes.
+- Kernel, ramdisk and DTB go to the "Kernel" region (0xA8000000,
+  256 MiB, see below), `Reserv` in `uefiplat.cfg`: no allocation of
+  an application can overlap it.
+
+## Keys (ButtonsDxe)
+
+`firmware/azci/UEFI/modules/ButtonsDxe.efi.i64`. VolUp is a GPIO,
+VolDown and Power come from the PMIC PON real-time status. ConIn
+queues one key per press, the mask held at its first change; a read
+consumes it and `Reset` re-arms it, so a held key is reported again
+after a `Reset`. Reading ABL's way (read, `Reset`) therefore hides
+nothing from ABL: Odin and recovery still worked after the launcher's
+reads (history 8). The SDAM keypress latch was always 0.
+
+- Booted by the power key: Power still held at 2.6 s (where the
+  launcher runs) and released at 5.0 s, so Power alone means no key.
+- VolDown+Power held about 7.9 s resets the PMIC, also in UEFI; the
+  next boot's reason is 0x13 (`MANUAL_RESET`). Under Linux Samsung's
+  `sec_crashkey_long` panics first, at 6.6 s.
+- PON reasons (PwrOn `GetPonReasons` +0x78): battery attach
+  0x20008340, warm reboot 0xA0010001, power key 0x60800180. With the
+  battery attached the headset powers on by itself.
 
 ## LinuxBoot payload (`ToolsFvPkg/Payloads/LinuxBoot`)
 
@@ -707,11 +765,20 @@ Reversing: `firmware/azci/UEFI/modules/DxeCore.efi.i64`,
 | 0xE8 | ParamImportRequest   | 0     |
 
 The other bytes (factory results) are kept. Step 3 with Quefi != 0
-(asm 0x18720 → 0x18820): prints "quefi will start", Quefi → 0, saves
-logfs, `SetResetReason(0x41)`. CurrStep 1 is reset to 0 on retail
-("wrong step at user binary"). States used by `tefi.py`: disarmed
-(step 0, counts 0), armed (step 3, Quefi 1), consumed (step 3,
-counts 0: what a quest boot leaves; nothing scheduled).
+(`QuestScheduleNextTest` 0x185ec, asm 0x18720 → 0x18820): prints
+"quefi will start", decrements Quefi, saves logfs and calls
+`SetResetReason(0x41)`, which also sets `mQuestResetReason`: the same
+boot dispatches. So Quefi N gives N quest boots in a row. CurrStep 1
+is reset to 0 on retail ("wrong step at user binary"). States used by
+`tefi.py`: disarmed (step 0, counts 0), armed (step 3, Quefi 1 to 3:
+`--install` arms 1, the launcher 3), consumed (step 3, counts 0: what
+the last quest boot leaves; nothing scheduled).
+
+Reasons 0x02 (bootloader) and 0x15 (download) skip quest before the
+scheduler: no decrement, ABL handles them. 0x54 (`reboot
+erase_param_quest`) erases the quest data. Every other reason is
+overwritten by 0x41 before the launcher runs; QcomBds logs it first
+(`[QUEST] Current Reset Reason Value : 0x%x`, 0x14 for a `reboot`).
 
 `quest_load_param_quest_data` first copies 0x1E8 bytes from
 `param`@0x800000; if that copy has ParamImportRequest != 0 it is
@@ -728,49 +795,69 @@ the next boot schedules another quest boot.
 
 ## Launcher internals (`ToolsFvPkg/LauncherDxe`)
 
-The quest_param count is saved as 0 before Dispatch, and the launcher
-or ABL clears the reason. That makes one quest boot only if the boot
-gets that far: a hang or crash earlier (`BdsConnectAllDrivers`
-connects every controller first, other drivers may dispatch before
-ours) leaves 0x41 in the PMIC, and a forced reset re-enters quest
-despite the count. ABL keys can't help before ABL.
+The quest_param count is decremented before Dispatch, and the
+launcher or ABL clears the reason. That makes one quest boot per count
+only if the boot gets that far: a hang or crash earlier
+(`BdsConnectAllDrivers` connects every controller first, other
+drivers may dispatch before ours) leaves 0x41 in the PMIC, and a
+forced reset re-enters quest despite the count. ABL keys can't help
+before ABL.
 
 1. `EFI_RESETREASON_PROTOCOL` (`A022155A-4828-4535-A499-11F15240B91B`,
    ResetRuntimeDxe): `GetResetReason` (+0x08) reads the PMIC spare
    reg (value >> 1), `ClearResetReason` (+0x10) writes 0 under mask
    0xFE. Requires Revision >= 0x10002 (as ABL) and both pointers.
    Clears only quest reasons 0x41/42/43/45/47, then reads back and
-   requires 0. Print image base, reason before/after and the clear
-   status. Another reason or any failure: return, no filesystem work
-   (ABL clears it).
-2. Open logfs: the single non-removable SimpleFS handle whose
+   requires 0. Print image base, a marker (`counter 0x…`, CNTPCT),
+   reason before/after and the clear status. Another reason or any
+   failure: return, no filesystem work (ABL clears it).
+2. Keys: SimpleTextInputEx on `gST->ConsoleInHandle`, 5 reads 20 ms
+   apart, each followed by `Reset`, the masks OR'ed, a final `Reset`.
+3. The reason before quest: the RAM log (GUID HOB
+   `90A49AFD-422F-08AE-9611-E788D3804845` → InfoBlk, buffer +0x38,
+   size +0x40) is searched backwards from the marker for QcomBds's
+   `[QUEST] Current Reset Reason Value : 0x`, then from the end of
+   the buffer down to the marker (wrap). 1 to 8 hex digits, ended
+   inside the buffer, else none.
+4. `misc`: block 0 of the single non-removable partition of that
+   name; the BCB command is its first 32 bytes up to a NUL or 0xFF,
+   unprintable bytes shown as `?`.
+5. Print keys, command and reason. A failed key or `misc` read, a
+   command, or VolUp or VolDown held (except exactly VolDown+Power):
+   print `cancelled`, write the reason back, return.
+6. Open logfs: the single non-removable SimpleFS handle whose
    `gEfiPartitionRecordGuid` (`FE2555BE-D716-4686-B9D0-79DB5921B70D`)
    entry is named `logfs`, as in QcomBds `OpenFile` 0x38a8.
-3. `logfs:\payload.efi`: open read/write, 1..4 MiB, read whole,
-   rename to `payload.ran` (`SetInfo` with zero times, which keep the
-   old ones), flush, `payload.efi` must be gone. Print size and
-   CRC32. Any failure is printed and nothing starts. A leftover
-   `payload.ran` makes the rename fail (Access Denied), so `tefi.py`
-   removes it.
-4. `LoadImage` from the buffer with no device path, print base, size
-   and `starting`, close logfs, `StartImage`.
-5. Print the payload's status, free its exit data, return. If
-   `StartImage` fails and the payload still has the same LoadedImage,
-   its entry point never ran (DxeCore unloads a payload that ran and
-   failed; `CoreValidateHandle` rejects the stale handle): unload it
-   and print `StartImage failed (...) before the entry point`.
+7. `logfs:\payload.efi`: open read-only, 1..4 MiB, read whole, print
+   size and CRC32, `LoadImage` from the buffer with no device path.
+   Missing or any failure: printed, reason written back, nothing
+   starts, nothing re-armed.
+8. Re-arm: quest_param must be Version 1, step 3, Hlos, Suefi,
+   Ddrscan and ParamImportRequest 0; Quefi (+0x34) is set to 3,
+   flushed, and all 0x1E8 bytes are compared through a new open. A
+   failure is only printed (the count then runs out). Print base,
+   size and `starting`, close logfs, `StartImage`.
+9. Print the payload's status, free its exit data, write the reason
+   back, return. If `StartImage` fails and the payload still has the
+   same LoadedImage, its entry point never ran (DxeCore unloads a
+   payload that ran and failed; `CoreValidateHandle` rejects the
+   stale handle): unload it and print `StartImage failed (...)
+   before the entry point`.
 
-The launcher writes no files except the rename. Lines prefixed
-`toolsfv: ` go to `gST->ConOut` (skipped if NULL; PrintLib turns
-`\n` into CRLF) and land in the RAM log, i.e. `/proc/last_kmsg` of
-the following Linux boot; the quest boot's `UefiLog_QUEFI.txt` has
-no room (see UEFI logs). The FAT driver (stock EDK2 EnhancedFat) flushes its cache and calls
-`BlockIo->FlushBlocks` after every Flush and SetInfo
-(`FatCleanupVolume` → `FatVolumeFlushCache`); UFSDxe `UFSFlushBlocks`
-0x166C sends SYNCHRONIZE CACHE(10) (opcode 0x35) and returns Device
-Error on failure, which FAT passes back. Renaming over an existing
-name returns Access Denied (`FatSetFileInfo`); the old directory
-entry is removed before the new one is created.
+The reason goes back through the PMIC PwrOn protocol
+(`9BA45B66-EFA4-441C-A3E4-ED2224786BE2`, `SetSpareReg` +0x28) with
+(0, 3, reason << 1, 0xFE), as `SetResetReason` does. Not for none
+found, 0, values over 0x7F or quest reasons: ABL then reads 0.
+
+On logfs the launcher writes only the 4 bytes of Quefi. Lines
+prefixed `toolsfv: ` go to `gST->ConOut` (skipped if NULL; PrintLib
+turns `\n` into CRLF) and land in the RAM log, i.e. `/proc/last_kmsg`
+of the following Linux boot; the quest boot's `UefiLog_QUEFI.txt` has
+no room (see UEFI logs). The FAT driver (stock EDK2 EnhancedFat)
+flushes its cache and calls `BlockIo->FlushBlocks` after every Flush
+and SetInfo (`FatCleanupVolume` → `FatVolumeFlushCache`); UFSDxe
+`UFSFlushBlocks` 0x166C sends SYNCHRONIZE CACHE(10) (opcode 0x35) and
+returns Device Error on failure, which FAT passes back.
 
 `LoadImage` from a buffer: DxeCore `CoreLoadImageCommon` is stock,
 `Security2StubAuthenticate` → `Defer3rdPartyImageLoad` returns
@@ -779,19 +866,18 @@ fine (DXE lock taken in `CoreStartImageLocked`, dropped around the
 entry point). `CoreExit` copies the exit data into a new pool buffer
 (`AllocatePool` + `CopyMem`) before the image is unloaded.
 
-Run once: quest_param is consumed before Dispatch, the reason is
-cleared before the payload runs, and the file is renamed before it
-is loaded. A payload crash → the scheduler's fault handler (dump,
-`panic … die`) → watchdog bite → warm reset → normal boot. A hang
-needs a power cut (UEFI watchdog off in quest mode). Both verified
-(history 6). Neither
-runs the payload again, even if a stale param copy (Quefi 1)
-re-armed quest: that boot only finds `payload.ran`.
+Every boot: the payload is re-armed before it starts, so it runs
+again after any reset. A crash (the scheduler's fault handler, dump,
+`panic … die`, watchdog bite, warm reset) or a hang (UEFI watchdog off
+in quest mode, needs a power cut; both history 6) repeats until VolUp
+is held at power-on. A payload that returns also stays armed: ABL
+boots, and the next boot runs it again. Skips and a missing or
+unloadable payload don't re-arm, so 3 of them in a row end in a
+normal boot.
 
 If the launcher never runs, ABL reads 0x41, clears it and falls back
-to a normal boot (no EM token), so there is no loop either.
-ABL's `BootReason: 0x0` vs `0x41` in `/proc/last_kmsg` tells "ran"
-from "not run".
+to a normal boot (no EM token), and nothing re-arms. `BootReason:
+0x41` in `/proc/last_kmsg` means the launcher didn't run.
 
 `gRT->ResetSystem` (`maybe_LibResetSystem` in ResetRuntimeDxe): no
 ResetData keeps the reason, `L"RESET_PARAM"` + a byte sets that
@@ -801,14 +887,18 @@ LBA 0 of toolsfv (BlockIo handle with `gEfiPartitionTypeGuid`
 `6848DE61-EB61-4DEF-9A8E-3817CBEB8F1C` == `97745ABA-…`).
 
 `scripts/test_launcher_dxe.c` runs the built launcher natively on the
-headset (AArch64 Linux) with fake Boot Services, ResetReason,
-SimpleFS/File (EDK2 FAT rename rules; any write, delete or seek
-fails), ConOut and LoadImage/StartImage: 30 scenarios, including the
-real `HelloPayload.efi` (its `mrs CurrentEL` is emulated as EL1),
-StartImage failing before the entry point, a resident driver and no
-ConOut. It compares the console output; at StartImage it checks that
-the payload is renamed and flushed, `starting` printed and all
-handles closed; no pool, image or handle leaks.
+headset (AArch64 Linux) with fake Boot Services, ResetReason, PwrOn
+`SetSpareReg`, ConIn (one key per press, re-armed by `Reset`), `misc`
+BlockIo, a HOB list with a RAM log that mirrors ConOut, SimpleFS/File
+(only the 4 bytes of Quefi may be written) and LoadImage/StartImage;
+`mrs CurrentEL` and CNTPCT are emulated. 65 scenarios: the key masks,
+BCB commands, the reason search (missing, wrapped, cut at the end of
+the buffer), quest_param guards and failed or lost writes, payload and
+image errors, the real `HelloPayload.efi`, StartImage failing before
+the entry point, a resident driver, no ConOut. It compares the console
+output and checks the reason written back, that ConIn is left
+re-armed and closed, all handles closed before StartImage and no
+pool, page, image or handle leaks.
 
 ## tefi.py internals
 
@@ -832,9 +922,10 @@ handles closed; no pool, image or handle leaks.
   every directory inside section data; relocation blocks well formed,
   only ABSOLUTE/DIR64 with targets inside section data; debug entries
   inside the image, CodeView names NUL-terminated.
-- Quest states: install arms from disarmed, consumed or armed;
-  uninstall disarms from any of them. The logfs file must be one of
-  these states. The param copy must be one of them too, with Version
+- Quest states: install arms one quest boot from disarmed, consumed
+  or armed (Quefi 1 to 3, as the launcher leaves it); uninstall
+  disarms from any of them. The logfs file must be one of these
+  states. The param copy must be one of them too, with Version
   1 and ParamImportRequest 0 (else it would override logfs); it may
   differ from logfs (stale armed copy after a quest boot).
 - At least 64 KiB of logfs stays free (headroom: the firmware writes
@@ -845,9 +936,9 @@ handles closed; no pool, image or handle leaks.
   exclusively (`-2`, `-3`, ... within the same second) and their
   files with `O_EXCL`. Each backup holds 64 MiB: keep `tefi.py` on
   the root filesystem, not the 256 MiB `/tmp` tmpfs.
-- One vfat mount writes everything: removes `payload.efi` and
-  `payload.ran`, writes the new `payload.efi`, rewrites quest_param in
-  place (its old content must still be there).
+- One vfat mount writes everything: removes `payload.efi`, writes the
+  new one, rewrites quest_param in place (its old content must still
+  be there).
 - After writing, the whole partition must equal the old one except
   the payload's directory slots (removed ones only marked deleted),
   its FAT entries (freed clusters 0, the new chain from free
@@ -865,19 +956,16 @@ handles closed; no pool, image or handle leaks.
 - `fsck.fat -n` always exits 1 on logfs: dirty bit set (boot sector
   0x25) and the label only in the root directory. Exactly these notes
   are accepted. Linux leaves an already-dirty flag alone.
-- Linux vfat (`shortname=mixed`) stores `payload.efi` as LFN + 8.3;
-  EDK2's rename writes `payload.ran` as one 8.3 entry with lowercase
-  case flags. Both forms are handled.
 
-`scripts/test_tefi.py` runs 49 checks on loop devices over a copy of
+`scripts/test_tefi.py` runs 51 checks on loop devices over a copy of
 logfs (normalized to disarmed), a param image and the launcher image:
 14 malformed PE images, missing launcher, dry run, install, replace,
-install after a simulated run (consumed state, stale param copy,
-both `payload.ran` forms), uninstall, the free-space reserve, a
-mounted device, ParamImportRequest and unknown quest states, the
-partition diff on tampered images, a failure after a write over an
-armed payload and its suggested restore, restore, backups in the
-same second, launcher lines of this boot only.
+the states after simulated quest boots (re-armed, cancelled, param
+copy behind), a count beyond the launcher's, uninstall, the
+free-space reserve, a mounted device, ParamImportRequest and unknown
+quest states, the partition diff on tampered images, a failure after
+a write over an armed payload and its suggested restore, restore,
+backups in the same second, launcher lines of this boot only.
 
 ## UEFI logs in logfs
 
@@ -935,6 +1023,8 @@ same second, launcher lines of this boot only.
 - Recovery from Android: `adb reboot erase_param_quest` (0x54) →
   ClearResetReason + quest data erased, no Dispatch.
 - Flashing and FAT updates are not power-loss atomic.
+- The payload runs on every boot: one that crashes, hangs or reboots
+  repeats until VolUp is held at power-on.
 
 ## Build environment
 

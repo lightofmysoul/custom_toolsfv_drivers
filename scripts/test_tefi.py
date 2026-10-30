@@ -92,18 +92,9 @@ def main():
         current = image()[block:block + tefi.QUEST_SIZE]
         write_device(loops["logfs"], tefi.patch(current, target), block)
 
-    def simulate_run(edk2_style):
-        with tefi.mounted(loops["logfs"], "rw") as root:
-            os.rename(root / tefi.PAYLOAD, root / tefi.RAN)
-        data = bytearray(image())
-        if edk2_style:
-            *lfn_slots, short_slot = files(bytes(data))[tefi.RAN].slots
-            for slot in lfn_slots:
-                data[slot] = 0xE5
-            data[short_slot + 0x0C] = 0x18
-        data[block:block + tefi.QUEST_SIZE] = tefi.patch(data[block:block + tefi.QUEST_SIZE], tefi.CONSUMED)
-        write_device(loops["logfs"], bytes(data))
-        set_param(tefi.ARMED)
+    def simulate_boot(left, param):
+        set_logfs_quest(left)
+        set_param(param)
 
     def patched(*edits):
         data = bytearray(hello)
@@ -171,7 +162,7 @@ def main():
         installed = image()
         install_backup = sorted(backups.glob("*-install"))[-1]
         expect("install writes payload.efi and arms", code == 0 and content(installed, tefi.PAYLOAD) == hello
-               and tefi.RAN not in files(installed) and quest(installed) == "armed", out)
+               and quest(installed) == "armed", out)
         expect("install backup holds the old partition and quest copies",
                (install_backup / "logfs.img").read_bytes() == original
                and (install_backup / "quest_param.logfs").read_bytes() == original[block:block + tefi.QUEST_SIZE]
@@ -180,20 +171,26 @@ def main():
         bigger = hello + bytes(9000)
         code, out = install(bigger, "bigger.efi")
         expect("install over an armed payload replaces it", code == 0 and content(image(), tefi.PAYLOAD) == bigger
-               and quest(image()) == "armed" and "armed -> armed" in out, out)
+               and quest(image()) == "armed" and "armed, 1 quest boot -> armed, 1 quest boot" in out, out)
 
-        simulate_run(edk2_style=False)
+        simulate_boot(tefi.armed(tefi.LAUNCHER_BOOTS), tefi.ARMED)
+        code, out = cli("--status")
+        expect("status after a run: re-armed by the launcher, param copy one boot behind",
+               code == 0 and "quest_param: armed, 3 quest boots; param copy armed, 1 quest boot" in out
+               and f"the launcher runs {tefi.PAYLOAD}" in out, out)
+        simulate_boot(tefi.armed(2), tefi.armed(tefi.LAUNCHER_BOOTS))
+        code, out = cli("--status")
+        expect("status after a cancelled quest boot",
+               code == 0 and "quest_param: armed, 2 quest boots; param copy armed, 3 quest boots" in out, out)
         code, out = install(hello, "hello.efi")
-        expect("install after a run: payload.ran removed, consumed -> armed, stale param copy allowed",
-               code == 0 and content(image(), tefi.PAYLOAD) == hello and tefi.RAN not in files(image())
-               and quest(image()) == "armed", out)
-
-        simulate_run(edk2_style=True)
-        renamed = files(image()).get(tefi.RAN)
+        expect("install over a running payload arms one quest boot",
+               code == 0 and content(image(), tefi.PAYLOAD) == hello
+               and "armed, 2 quest boots -> armed, 1 quest boot" in out, out)
+        simulate_boot(tefi.armed(tefi.LAUNCHER_BOOTS + 1), tefi.ARMED)
         code, out = install(hello, "hello.efi")
-        expect("install removes an EDK2-style payload.ran (8.3, case flags)",
-               renamed is not None and len(renamed.slots) == 1 and code == 0
-               and content(image(), tefi.PAYLOAD) == hello and tefi.RAN not in files(image()), out)
+        expect("more quest boots than the launcher arms refused",
+               code == 1 and "not a known quest state" in out and content(image(), tefi.PAYLOAD) == hello, out)
+        simulate_boot(tefi.armed(tefi.LAUNCHER_BOOTS), tefi.ARMED)
 
         code, out = cli("--uninstall")
         removed = image()

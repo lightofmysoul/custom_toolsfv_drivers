@@ -35,13 +35,19 @@ FIELDS = {
 }
 DISARMED = {"Version": 1, "CurrStep": 0, "HlosRemainedCount": 0, "QuefiRemainedCount": 0,
             "SuefiRemainedCount": 0, "DdrscanRemainedCount": 0, "ParamImportRequest": 0}
-ARMED = dict(DISARMED, CurrStep=3, QuefiRemainedCount=1)
 CONSUMED = dict(DISARMED, CurrStep=3)
-STATES = {"disarmed": DISARMED, "armed": ARMED, "consumed": CONSUMED}
+STATES = {"disarmed": DISARMED, "consumed": CONSUMED}
+LAUNCHER_BOOTS = 3
+
+
+def armed(boots):
+    return dict(DISARMED, CurrStep=3, QuefiRemainedCount=boots)
+
+
+ARMED = armed(1)
 
 PAYLOAD = "payload.efi"
-RAN = "payload.ran"
-MANAGED = (PAYLOAD, RAN)
+MANAGED = (PAYLOAD,)
 LAST_KMSG = pathlib.Path("/proc/last_kmsg")
 LOG_PREFIX = "toolsfv: "
 BOOT_LOG_START = "Format: Log Type - Time(microsec)"
@@ -108,7 +114,17 @@ def fields(data):
 
 def state_name(data):
     current = fields(data)
+    if 1 <= current["QuefiRemainedCount"] <= LAUNCHER_BOOTS and current == armed(current["QuefiRemainedCount"]):
+        return "armed"
     return next((name for name, state in STATES.items() if state == current), None)
+
+
+def state_text(data):
+    name = state_name(data)
+    if name != "armed":
+        return name or describe(data)
+    boots = fields(data)["QuefiRemainedCount"]
+    return f"armed, {boots} quest boot{'s' * (boots > 1)}"
 
 
 def describe(data):
@@ -624,10 +640,9 @@ def show(state):
     for name in MANAGED:
         log(describe_file(name, state.volume.read(state.image, state.files[name])) if name in state.files
             else f"{name}: none")
-    quest, param = state_name(state.quest), state_name(state.param)
-    log(f"quest_param: {quest or describe(state.quest)}" +
-        ("" if state.param == state.quest else f"; param copy {param or describe(state.param)}"))
-    if quest == "armed":
+    log(f"quest_param: {state_text(state.quest)}" +
+        ("" if state.param == state.quest else f"; param copy {state_text(state.param)}"))
+    if state_name(state.quest) == "armed":
         log(f"next boot: quest boot, the launcher runs {PAYLOAD}" if PAYLOAD in state.files
             else f"next boot: quest boot, but there is no {PAYLOAD}")
     else:
@@ -743,11 +758,11 @@ def restore(args, logfs, state):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run a UEFI application once, before Android, through the "
+    parser = argparse.ArgumentParser(description="Run a UEFI application before Android on every boot, through the "
                                                  "toolsfv launcher (run on the headset as root)")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--install", type=pathlib.Path, metavar="EFI",
-                        help=f"install EFI as logfs:\\{PAYLOAD} and arm one quest boot")
+                        help=f"install EFI as logfs:\\{PAYLOAD} and arm a quest boot, the launcher keeps it armed")
     action.add_argument("--uninstall", action="store_true", help="remove the payload and disarm")
     action.add_argument("--status", action="store_true", help="show the payload, quest state and this boot's launcher output")
     action.add_argument("--restore", type=pathlib.Path, metavar="BACKUP",
@@ -798,7 +813,7 @@ def main():
             log("nothing to uninstall")
             return
 
-    log(f"{QUEST_PARAM}: {state_name(state.quest)} -> {state_name(quest)}")
+    log(f"{QUEST_PARAM}: {state_text(state.quest)} -> {state_text(quest)}")
     if args.dry_run:
         log("dry run: nothing written")
         return

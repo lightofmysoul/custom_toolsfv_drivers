@@ -14,11 +14,22 @@ typedef uint64_t EFI_STATUS;
 typedef void *EFI_HANDLE;
 typedef uint16_t CHAR16;
 
-#define EFI_ERR(x)        (0x8000000000000000ULL | (x))
-#define EFI_SUCCESS       0
-#define EFI_UNSUPPORTED   EFI_ERR(3)
-#define EFI_NOT_FOUND     EFI_ERR(14)
-#define EFI_DEVICE_ERROR  EFI_ERR(7)
+#define EFI_ERR(x)              (0x8000000000000000ULL | (x))
+#define EFI_SUCCESS             0
+#define EFI_LOAD_ERROR          EFI_ERR(1)
+#define EFI_INVALID_PARAMETER   EFI_ERR(2)
+#define EFI_UNSUPPORTED         EFI_ERR(3)
+#define EFI_BAD_BUFFER_SIZE     EFI_ERR(4)
+#define EFI_BUFFER_TOO_SMALL    EFI_ERR(5)
+#define EFI_NOT_READY           EFI_ERR(6)
+#define EFI_DEVICE_ERROR        EFI_ERR(7)
+#define EFI_OUT_OF_RESOURCES    EFI_ERR(9)
+#define EFI_VOLUME_FULL         EFI_ERR(11)
+#define EFI_NOT_FOUND           EFI_ERR(14)
+#define EFI_ACCESS_DENIED       EFI_ERR(15)
+#define EFI_ABORTED             EFI_ERR(21)
+#define EFI_SECURITY_VIOLATION  EFI_ERR(26)
+#define EFI_END_OF_FILE         EFI_ERR(31)
 
 typedef struct {
   uint32_t  Data1;
@@ -28,10 +39,16 @@ typedef struct {
 } GUID;
 
 static const GUID  ResetReasonGuid     = { 0xA022155A, 0x4828, 0x4535, { 0xA4, 0x99, 0x11, 0xF1, 0x52, 0x40, 0xB9, 0x1B } };
+static const GUID  PwrOnGuid           = { 0x9BA45B66, 0xEFA4, 0x441C, { 0xA3, 0xE4, 0xED, 0x22, 0x24, 0x78, 0x6B, 0xE2 } };
 static const GUID  PartitionRecordGuid = { 0xFE2555BE, 0xD716, 0x4686, { 0xB9, 0xD0, 0x79, 0xDB, 0x59, 0x21, 0xB7, 0x0D } };
 static const GUID  SimpleFsGuid        = { 0x964E5B22, 0x6459, 0x11D2, { 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } };
 static const GUID  BlockIoGuid         = { 0x964E5B21, 0x6459, 0x11D2, { 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } };
 static const GUID  LoadedImageGuid     = { 0x5B1B31A1, 0x9562, 0x11D2, { 0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } };
+static const GUID  TextInExGuid        = { 0xDD9E7534, 0x7762, 0x4698, { 0x8C, 0x14, 0xF5, 0x85, 0x17, 0xA6, 0x25, 0xAA } };
+static const GUID  HobListGuid         = { 0x7739F24C, 0x93D7, 0x11D4, { 0x9A, 0x3A, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D } };
+static const GUID  InfoBlkGuid         = { 0x90A49AFD, 0x422F, 0x08AE, { 0x96, 0x11, 0xE7, 0x88, 0xD3, 0x80, 0x48, 0x45 } };
+static const GUID  OtherHobGuid        = { 0x11111111, 0x2222, 0x3333, { 0x44, 0x44, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55 } };
+static const GUID  FileInfoGuid        = { 0x09576E92, 0x6D3F, 0x11D2, { 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } };
 
 typedef struct {
   const char  *Name;
@@ -108,15 +125,15 @@ ReadFile (const char *Path, size_t *Size)
 static uint8_t *
 LoadPe (const char *Name, const uint8_t *Data, uint64_t *Entry)
 {
-  uint32_t  Pe;
-  uint32_t  ImageSize;
-  uint16_t  Sections;
+  uint32_t       Pe;
+  uint32_t       ImageSize;
+  uint16_t       Sections;
   const uint8_t  *Section;
-  uint8_t   *Image;
-  uint32_t  RelocRva;
-  uint32_t  RelocSize;
-  uint32_t  Offset;
-  int       Index;
+  uint8_t        *Image;
+  uint32_t       RelocRva;
+  uint32_t       RelocSize;
+  uint32_t       Offset;
+  int            Index;
 
   Pe = *(uint32_t *)(Data + 0x3C);
   if ((*(uint32_t *)(Data + Pe) != 0x4550) || (*(uint16_t *)(Data + Pe + 4) != 0xAA64) || (*(uint16_t *)(Data + Pe + 0x18) != 0x20B)) {
@@ -185,34 +202,48 @@ UnloadPe (uint8_t *Image)
   Fail ("UnloadPe of an unknown image");
 }
 
-
-#define EFI_LOAD_ERROR          EFI_ERR(1)
-#define EFI_INVALID_PARAMETER   EFI_ERR(2)
-#define EFI_OUT_OF_RESOURCES    EFI_ERR(9)
-#define EFI_BAD_BUFFER_SIZE     EFI_ERR(4)
-#define EFI_BUFFER_TOO_SMALL    EFI_ERR(5)
-#define EFI_VOLUME_FULL         EFI_ERR(11)
-#define EFI_ACCESS_DENIED       EFI_ERR(15)
-#define EFI_ABORTED             EFI_ERR(21)
-#define EFI_SECURITY_VIOLATION  EFI_ERR(26)
-#define EFI_END_OF_FILE         EFI_ERR(31)
-
 #define FILE_MODE_READ    1ULL
 #define FILE_MODE_WRITE   2ULL
 #define FILE_MODE_CREATE  0x8000000000000000ULL
 #define FILE_READ_ONLY    0x01ULL
 #define FILE_INFO_HEADER  0x50
 
-#define HAS_EFI  1
-#define HAS_RAN  2
-
-static const GUID  FileInfoGuid = { 0x09576E92, 0x6D3F, 0x11D2, { 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } };
+#define QUEST_SIZE     0x1E8
+#define QUEST_VERSION  0x00
+#define QUEST_STEP     0x28
+#define QUEST_HLOS     0x30
+#define QUEST_QUEFI    0x34
+#define QUEST_IMPORT   0xE8
+#define FAKE_COUNTER   0x1234ABCDULL
+#define BLOCK_SIZE     4096
 
 typedef struct {
   uint64_t  Revision;
   void      *GetResetReason;
   void      *ClearResetReason;
 } RESET_REASON;
+
+typedef struct {
+  uint64_t  Revision;
+  void      *Reserved[4];
+  void      *SetSpareReg;
+} PWRON;
+
+typedef struct {
+  void  *Reset;
+  void  *ReadKeyStrokeEx;
+  void  *WaitForKeyEx;
+  void  *SetState;
+  void  *RegisterKeyNotify;
+  void  *UnregisterKeyNotify;
+} TEXT_INPUT_EX;
+
+typedef struct {
+  uint16_t  ScanCode;
+  CHAR16    UnicodeChar;
+  uint32_t  KeyShiftState;
+  uint8_t   KeyToggleState;
+} KEY_DATA;
 
 typedef struct {
   char      Name[32];
@@ -239,11 +270,22 @@ typedef struct {
 typedef struct {
   uint32_t  MediaId;
   uint8_t   RemovableMedia;
+  uint8_t   MediaPresent;
+  uint8_t   LogicalPartition;
+  uint8_t   ReadOnly;
+  uint8_t   WriteCaching;
+  uint32_t  BlockSize;
+  uint32_t  IoAlign;
+  uint64_t  LastBlock;
 } MEDIA;
 
 typedef struct {
   uint64_t  Revision;
   MEDIA     *Media;
+  void      *Reset;
+  void      *ReadBlocks;
+  void      *WriteBlocks;
+  void      *FlushBlocks;
 } BLOCK_IO;
 
 typedef struct {
@@ -261,6 +303,7 @@ typedef struct {
   const char       *Label;
   int              Removable;
   int              HasRecord;
+  int              HasFs;
   SIMPLE_FS        Fs;
   BLOCK_IO         BlockIo;
   MEDIA            Media;
@@ -272,6 +315,17 @@ typedef struct {
   void  *OutputString;
 } TEXT_OUTPUT;
 
+typedef struct {
+  GUID  Guid;
+  void  *Table;
+} CONFIG_TABLE;
+
+typedef struct {
+  uint8_t   Reserved[0x38];
+  char      *LogBuffer;
+  uint64_t  LogBufferSize;
+} INFO_BLK;
+
 typedef enum {
   CLEAR_WORKS,
   CLEAR_FAILS,
@@ -279,10 +333,33 @@ typedef enum {
 } CLEAR_MODE;
 
 typedef enum {
-  NO_PAYLOAD,
   FAKE_PAYLOAD,
+  NO_PAYLOAD,
   HELLO_PAYLOAD,
 } PAYLOAD_KIND;
+
+typedef enum {
+  CONIN_WORKS,
+  CONIN_MISSING,
+  CONIN_FAILS,
+} CONIN_MODE;
+
+typedef enum {
+  LOG_BEFORE,
+  LOG_AFTER,
+  LOG_AT_END,
+  LOG_NO_LINE,
+  LOG_NO_HOB,
+} LOG_MODE;
+
+typedef enum {
+  QUEST_FILE_ARMED,
+  QUEST_FILE_VERSION0,
+  QUEST_FILE_STEP0,
+  QUEST_FILE_HLOS,
+  QUEST_FILE_SHORT,
+  QUEST_FILE_MISSING,
+} QUEST_MODE;
 
 typedef enum {
   INJECT_NONE,
@@ -290,37 +367,46 @@ typedef enum {
   INJECT_GETINFO,
   INJECT_READ,
   INJECT_SHORT_READ,
-  INJECT_SETINFO,
-  INJECT_RENAME_NOOP,
   INJECT_LOADIMAGE,
   INJECT_SECURITY_VIOLATION,
   INJECT_START_BEFORE_ENTRY,
   INJECT_RESIDENT,
   INJECT_NO_CONOUT,
+  INJECT_MISC_READ,
+  INJECT_QUEST_WRITE,
+  INJECT_QUEST_LOST,
 } INJECT;
 
 typedef struct {
   const char    *Name;
-  int           HasProtocol;
+  int           NoResetReason;
   uint64_t      Revision;
   uint32_t      Reason;
   CLEAR_MODE    ClearMode;
   const char    *Volumes[4];
   PAYLOAD_KIND  Payload;
-  size_t        PayloadSize;
+  long          PayloadSize;
   uint64_t      PayloadAttribute;
   int           RanExists;
+  uint16_t      Keys;
+  CONIN_MODE    ConIn;
+  const char    *Bcb;
+  LOG_MODE      Log;
+  const char    *LogReason;
+  QUEST_MODE    Quest;
+  int           NoPwrOn;
   INJECT        Inject;
   EFI_STATUS    InjectStatus;
   EFI_STATUS    StartStatus;
   const char    *ExitText;
   EFI_STATUS    ExpectStatus;
-  int           ExpectFiles;
   int           ExpectOpens;
   int           ExpectStarted;
   int           ExpectUnloads;
-  const char    *ExpectConsole;
   int           ExpectResident;
+  int           ExpectRearmed;
+  uint32_t      ExpectWriteBack;
+  const char    *ExpectConsole;
 } SCENARIO;
 
 static const SCENARIO  *mScenario;
@@ -337,16 +423,18 @@ static int             mHandleCount;
 static int             mUnflushedCloses;
 static uint8_t         *mPayloadData;
 static size_t          mPayloadSize;
+static uint8_t         mQuestOriginal[QUEST_SIZE];
+static size_t          mQuestSize;
 static uint32_t        mReason;
-static int             mGets;
-static int             mClears;
 static void            *mPool[64];
 static int             mAllocations;
 static int             mFrees;
+static void            *mPages[8];
+static int             mPageAllocations;
+static int             mPageFrees;
 static int             mLoads;
 static int             mStarts;
 static int             mUnloads;
-static int             mStartChecks;
 static char            mStartProblem[160];
 static void            *mPayloadBase;
 static uint64_t        mPayloadImageSize;
@@ -357,12 +445,26 @@ static EFI_STATUS      mExitStatus;
 static uint64_t        mExitDataSize;
 static CHAR16          *mExitData;
 static char            mConOut[4096];
+static char            mRamLog[16384];
 static int             mCurrentElReads;
+static int             mConInOpens;
+static int             mConInCloses;
+static int             mConInReads;
+static int             mKeyArmed;
+static int             mSpareWrites;
+static uint8_t         mSpareValue;
+static int             mMiscReads;
 static RESET_REASON    mResetReason;
+static PWRON           mPwrOn;
+static TEXT_INPUT_EX   mTextInEx;
 static LOADED_IMAGE    mLauncherImage;
 static LOADED_IMAGE    mPayloadLoadedImage;
+static INFO_BLK        mInfoBlk;
+static uint64_t        mHobList[16];
+static CONFIG_TABLE    mConfigTable;
 static uint8_t         mImageHandle;
 static uint8_t         mPayloadHandle;
+static uint8_t         mConInHandle;
 static TEXT_OUTPUT     mTextOutput;
 static void            *mBootServices[0x40];
 static uint8_t         mSystemTable[0x78];
@@ -381,6 +483,15 @@ OnIllegal (int Signal, siginfo_t *Info, void *Context)
 
     Uc->uc_mcontext.pc += 4;
     mCurrentElReads++;
+    return;
+  }
+
+  if ((Insn & ~0x1FU) == 0xD53BE020) {
+    if ((Insn & 0x1F) != 31) {
+      Uc->uc_mcontext.regs[Insn & 0x1F] = FAKE_COUNTER;
+    }
+
+    Uc->uc_mcontext.pc += 4;
     return;
   }
 
@@ -446,17 +557,25 @@ FileOpen (FAKE_HANDLE *This, FAKE_HANDLE **New, CHAR16 *Name, uint64_t Mode, uin
   }
 
   ToAscii (Name, Ascii, sizeof (Ascii));
-  if (IsInject (INJECT_OPEN_PAYLOAD) && !strcasecmp (Ascii, "payload.efi")) {
+  if (strcmp (Ascii, "payload.efi") && strcmp (Ascii, "quest_param")) {
+    Fail ("Open of a file other than payload.efi or quest_param");
+  }
+
+  if (!strcmp (Ascii, "payload.efi") && (Mode != FILE_MODE_READ)) {
+    Fail ("payload.efi opened for writing");
+  }
+
+  if (IsInject (INJECT_OPEN_PAYLOAD) && !strcmp (Ascii, "payload.efi")) {
     return mScenario->InjectStatus;
+  }
+
+  if (Mode & FILE_MODE_CREATE) {
+    Fail ("Open with create");
   }
 
   File = FindFile (Ascii);
   if (File == NULL) {
-    if ((Mode & FILE_MODE_CREATE) == 0) {
-      return EFI_NOT_FOUND;
-    }
-
-    File = AddFile (Ascii, (const uint8_t *)"", 0, 0x20);
+    return EFI_NOT_FOUND;
   }
 
   if ((Mode & FILE_MODE_WRITE) && (File->Attribute & FILE_READ_ONLY)) {
@@ -488,7 +607,7 @@ FileRead (FAKE_HANDLE *This, uint64_t *Size, void *Buffer)
     Fail ("Read on root or closed handle");
   }
 
-  if (IsInject (INJECT_READ)) {
+  if (IsInject (INJECT_READ) && !strcmp (This->File->Name, "payload.efi")) {
     return mScenario->InjectStatus;
   }
 
@@ -497,7 +616,7 @@ FileRead (FAKE_HANDLE *This, uint64_t *Size, void *Buffer)
     *Size = Left;
   }
 
-  if (IsInject (INJECT_SHORT_READ) && (*Size > 1)) {
+  if (IsInject (INJECT_SHORT_READ) && !strcmp (This->File->Name, "payload.efi") && (*Size > 1)) {
     *Size -= 1;
   }
 
@@ -507,9 +626,42 @@ FileRead (FAKE_HANDLE *This, uint64_t *Size, void *Buffer)
 }
 
 static EFI_STATUS
+FileWrite (FAKE_HANDLE *This, uint64_t *Size, const void *Buffer)
+{
+  if ((This->File == NULL) || !This->Open || strcmp (This->File->Name, "quest_param") ||
+      !(This->Mode & FILE_MODE_WRITE) || (This->Position != QUEST_QUEFI) || (*Size != 4))
+  {
+    Fail ("Write other than the 4 bytes of QuefiRemainedCount in quest_param");
+  }
+
+  if (IsInject (INJECT_QUEST_WRITE)) {
+    return mScenario->InjectStatus;
+  }
+
+  if (!IsInject (INJECT_QUEST_LOST)) {
+    memcpy (This->File->Data + This->Position, Buffer, 4);
+  }
+
+  This->Position += 4;
+  This->Dirty     = 1;
+  return EFI_SUCCESS;
+}
+
+static EFI_STATUS
+FileSetPosition (FAKE_HANDLE *This, uint64_t Position)
+{
+  if ((This->File == NULL) || !This->Open) {
+    Fail ("SetPosition on root or closed handle");
+  }
+
+  This->Position = Position;
+  return EFI_SUCCESS;
+}
+
+static EFI_STATUS
 FileUnexpected (void)
 {
-  Fail ("file protocol call other than Open, Close, Read, GetInfo, SetInfo or Flush");
+  Fail ("file protocol call other than Open, Close, Read, Write, SetPosition, GetInfo or Flush");
   return EFI_UNSUPPORTED;
 }
 
@@ -539,9 +691,9 @@ FileGetInfo (FAKE_HANDLE *This, const GUID *Type, uint64_t *Size, uint8_t *Buffe
   *(uint64_t *)(Buffer + 0x08) = File->Size;
   *(uint64_t *)(Buffer + 0x10) = (File->Size + 4095) & ~4095ULL;
   for (Index = 0x18; Index < 0x48; Index += 0x10) {
-    *(uint16_t *)(Buffer + Index)     = 2026;
-    *(uint8_t *)(Buffer + Index + 2)  = 10;
-    *(uint8_t *)(Buffer + Index + 3)  = 25;
+    *(uint16_t *)(Buffer + Index)    = 2026;
+    *(uint8_t *)(Buffer + Index + 2) = 10;
+    *(uint8_t *)(Buffer + Index + 3) = 25;
   }
 
   *(uint64_t *)(Buffer + 0x48) = File->Attribute;
@@ -550,51 +702,6 @@ FileGetInfo (FAKE_HANDLE *This, const GUID *Type, uint64_t *Size, uint8_t *Buffe
   }
 
   *Size = Needed;
-  return EFI_SUCCESS;
-}
-
-static EFI_STATUS
-FileSetInfo (FAKE_HANDLE *This, const GUID *Type, uint64_t Size, uint8_t *Buffer)
-{
-  FAKE_FILE  *File = This->File;
-  uint8_t    Zero[0x30];
-  char       Name[32];
-
-  if ((File == NULL) || !This->Open || memcmp (Type, &FileInfoGuid, sizeof (GUID)) ||
-      (Size < FILE_INFO_HEADER + 2) || (*(uint64_t *)Buffer > Size))
-  {
-    Fail ("SetInfo arguments");
-  }
-
-  memset (Zero, 0, sizeof (Zero));
-  if (memcmp (Buffer + 0x18, Zero, sizeof (Zero)) || (*(uint64_t *)(Buffer + 0x08) != File->Size) ||
-      (*(uint64_t *)(Buffer + 0x48) != File->Attribute))
-  {
-    Fail ("SetInfo would change times, size or attributes");
-  }
-
-  ToAscii ((CHAR16 *)(Buffer + FILE_INFO_HEADER), Name, sizeof (Name));
-  if (strcmp (File->Name, "payload.efi") || strcmp (Name, "payload.ran")) {
-    Fail ("SetInfo other than renaming payload.efi to payload.ran");
-  }
-
-  if (!(This->Mode & FILE_MODE_WRITE)) {
-    return EFI_ACCESS_DENIED;
-  }
-
-  if (IsInject (INJECT_SETINFO)) {
-    return mScenario->InjectStatus;
-  }
-
-  if (FindFile (Name) != NULL) {
-    return EFI_ACCESS_DENIED;
-  }
-
-  if (!IsInject (INJECT_RENAME_NOOP)) {
-    snprintf (File->Name, sizeof (File->Name), "%s", Name);
-  }
-
-  This->Dirty = 1;
   return EFI_SUCCESS;
 }
 
@@ -629,8 +736,9 @@ NewHandle (FAKE_FILE *File, uint64_t Mode)
   Handle->Fn[0]    = (void *)FileOpen;
   Handle->Fn[1]    = (void *)FileClose;
   Handle->Fn[3]    = (void *)FileRead;
+  Handle->Fn[4]    = (void *)FileWrite;
+  Handle->Fn[6]    = (void *)FileSetPosition;
   Handle->Fn[7]    = (void *)FileGetInfo;
-  Handle->Fn[8]    = (void *)FileSetInfo;
   Handle->Fn[9]    = (void *)FileFlush;
   Handle->File     = File;
   Handle->Mode     = Mode;
@@ -656,7 +764,7 @@ OpenVolume (SIMPLE_FS *This, FAKE_HANDLE **Root)
 {
   VOLUME  *Volume = (VOLUME *)((uint8_t *)This - offsetof (VOLUME, Fs));
 
-  if (strcmp (Volume->Label, "logfs") || Volume->Removable || !Volume->HasRecord) {
+  if (strcmp (Volume->Label, "logfs") || Volume->Removable || !Volume->HasRecord || !Volume->HasFs) {
     Fail ("OpenVolume on the wrong volume");
   }
 
@@ -666,13 +774,43 @@ OpenVolume (SIMPLE_FS *This, FAKE_HANDLE **Root)
 }
 
 static EFI_STATUS
+ReadBlocks (BLOCK_IO *This, uint32_t MediaId, uint64_t Lba, uint64_t Size, uint8_t *Buffer)
+{
+  VOLUME  *Volume = (VOLUME *)((uint8_t *)This - offsetof (VOLUME, BlockIo));
+
+  if (strcmp (Volume->Label, "misc") || (MediaId != Volume->Media.MediaId) || (Lba != 0) ||
+      (Size != Volume->Media.BlockSize) || ((uintptr_t)Buffer & 4095))
+  {
+    Fail ("ReadBlocks other than block 0 of misc into a page");
+  }
+
+  mMiscReads++;
+  if (IsInject (INJECT_MISC_READ)) {
+    return mScenario->InjectStatus;
+  }
+
+  memset (Buffer, 0, Size);
+  if (mScenario->Bcb != NULL) {
+    memcpy (Buffer, mScenario->Bcb, strlen (mScenario->Bcb));
+  }
+
+  return EFI_SUCCESS;
+}
+
+static EFI_STATUS
+BlockIoUnexpected (void)
+{
+  Fail ("block I/O call other than ReadBlocks");
+  return EFI_UNSUPPORTED;
+}
+
+static EFI_STATUS
 GetResetReason (RESET_REASON *This, uint32_t *Reason, CHAR16 *String, uint32_t *StringSize)
 {
   if ((This != &mResetReason) || (String != NULL) || (StringSize != NULL)) {
     Fail ("GetResetReason arguments");
   }
 
-  mGets++;
   *Reason = mReason;
   return EFI_SUCCESS;
 }
@@ -684,13 +822,108 @@ ClearResetReason (RESET_REASON *This)
     Fail ("ClearResetReason This");
   }
 
-  mClears++;
   if (mScenario->ClearMode == CLEAR_FAILS) {
     return EFI_DEVICE_ERROR;
   }
 
   if (mScenario->ClearMode == CLEAR_WORKS) {
     mReason = 0;
+  }
+
+  return EFI_SUCCESS;
+}
+
+static EFI_STATUS
+SetSpareReg (uint32_t Pmic, uint32_t Reg, uint8_t Value, uint8_t Mask)
+{
+  if ((Pmic != 0) || (Reg != 3) || (Mask != 0xFE) || (Value & 1)) {
+    Fail ("SetSpareReg arguments");
+  }
+
+  mSpareWrites++;
+  mSpareValue = Value;
+  return EFI_SUCCESS;
+}
+
+static EFI_STATUS
+InputReset (TEXT_INPUT_EX *This, uint8_t Extended)
+{
+  if ((This != &mTextInEx) || Extended || (mConInOpens == mConInCloses)) {
+    Fail ("Reset of console input");
+  }
+
+  mKeyArmed = 1;
+  return EFI_SUCCESS;
+}
+
+static EFI_STATUS
+ReadKeyStrokeEx (TEXT_INPUT_EX *This, KEY_DATA *Key)
+{
+  if ((This != &mTextInEx) || (Key == NULL) || (mConInOpens == mConInCloses)) {
+    Fail ("ReadKeyStrokeEx arguments");
+  }
+
+  mConInReads++;
+  if (mScenario->ConIn == CONIN_FAILS) {
+    return EFI_DEVICE_ERROR;
+  }
+
+  if ((mScenario->Keys == 0) || !mKeyArmed) {
+    return EFI_NOT_READY;
+  }
+
+  mKeyArmed           = 0;
+  Key->ScanCode       = mScenario->Keys;
+  Key->UnicodeChar    = 0;
+  Key->KeyShiftState  = 0;
+  Key->KeyToggleState = 0;
+  return EFI_SUCCESS;
+}
+
+static EFI_STATUS
+InputUnexpected (void)
+{
+  Fail ("console input call other than Reset or ReadKeyStrokeEx");
+  return EFI_UNSUPPORTED;
+}
+
+static EFI_STATUS
+OpenProtocol (EFI_HANDLE Handle, const GUID *Protocol, void **Interface, EFI_HANDLE Agent, EFI_HANDLE Controller,
+              uint32_t Attributes)
+{
+  if ((Handle != &mConInHandle) || memcmp (Protocol, &TextInExGuid, sizeof (GUID)) || (Agent != &mImageHandle) ||
+      (Controller != NULL) || (Attributes != 2))
+  {
+    Fail ("OpenProtocol arguments");
+  }
+
+  if (mScenario->ConIn == CONIN_MISSING) {
+    return EFI_UNSUPPORTED;
+  }
+
+  mConInOpens++;
+  *Interface = &mTextInEx;
+  return EFI_SUCCESS;
+}
+
+static EFI_STATUS
+CloseProtocol (EFI_HANDLE Handle, const GUID *Protocol, EFI_HANDLE Agent, EFI_HANDLE Controller)
+{
+  if ((Handle != &mConInHandle) || memcmp (Protocol, &TextInExGuid, sizeof (GUID)) || (Agent != &mImageHandle) ||
+      (Controller != NULL) || (mConInOpens == mConInCloses))
+  {
+    Fail ("CloseProtocol arguments");
+  }
+
+  mConInCloses++;
+  return EFI_SUCCESS;
+}
+
+static EFI_STATUS
+Stall (uint64_t Microseconds)
+{
+  if (Microseconds > 100000) {
+    Fail ("Stall over 100 ms");
   }
 
   return EFI_SUCCESS;
@@ -738,14 +971,60 @@ FreePool (void *Buffer)
 }
 
 static EFI_STATUS
+AllocatePages (int Type, int MemoryType, uint64_t Pages, uint64_t *Memory)
+{
+  int  Index;
+
+  if ((Type != 0) || (MemoryType != 4) || (Pages == 0) || (Pages > 16)) {
+    Fail ("AllocatePages arguments");
+  }
+
+  for (Index = 0; Index < 8 && mPages[Index] != NULL; Index++) {
+  }
+
+  if (Index == 8) {
+    Fail ("page table full");
+  }
+
+  mPages[Index] = aligned_alloc (4096, Pages * 4096);
+  memset (mPages[Index], 0xAF, Pages * 4096);
+  mPageAllocations++;
+  *Memory = (uint64_t)(uintptr_t)mPages[Index];
+  return EFI_SUCCESS;
+}
+
+static EFI_STATUS
+FreePages (uint64_t Memory, uint64_t Pages)
+{
+  int  Index;
+
+  for (Index = 0; Index < 8 && mPages[Index] != (void *)(uintptr_t)Memory; Index++) {
+  }
+
+  if ((Memory == 0) || (Index == 8) || (Pages != 1)) {
+    Fail ("FreePages of unknown pages");
+  }
+
+  free (mPages[Index]);
+  mPages[Index] = NULL;
+  mPageFrees++;
+  return EFI_SUCCESS;
+}
+
+static EFI_STATUS
 LocateProtocol (const GUID *Protocol, void *Registration, void **Interface)
 {
   if (Registration != NULL) {
     Fail ("LocateProtocol registration");
   }
 
-  if (!memcmp (Protocol, &ResetReasonGuid, sizeof (GUID)) && mScenario->HasProtocol) {
+  if (!memcmp (Protocol, &ResetReasonGuid, sizeof (GUID)) && !mScenario->NoResetReason) {
     *Interface = &mResetReason;
+    return EFI_SUCCESS;
+  }
+
+  if (!memcmp (Protocol, &PwrOnGuid, sizeof (GUID)) && !mScenario->NoPwrOn) {
+    *Interface = &mPwrOn;
     return EFI_SUCCESS;
   }
 
@@ -775,7 +1054,7 @@ HandleProtocol (EFI_HANDLE Handle, const GUID *Protocol, void **Interface)
     Fail ("HandleProtocol on an unknown handle");
   }
 
-  if (!memcmp (Protocol, &SimpleFsGuid, sizeof (GUID))) {
+  if (!memcmp (Protocol, &SimpleFsGuid, sizeof (GUID)) && Volume->HasFs) {
     *Interface = &Volume->Fs;
   } else if (!memcmp (Protocol, &BlockIoGuid, sizeof (GUID)) && Volume->HasRecord) {
     *Interface = &Volume->BlockIo;
@@ -792,22 +1071,31 @@ static EFI_STATUS
 LocateHandleBuffer (int SearchType, const GUID *Protocol, void *SearchKey, uint64_t *Count, EFI_HANDLE **Buffer)
 {
   EFI_HANDLE  *Handles;
+  int         Fs;
   int         Index;
+  int         Found;
 
-  if ((SearchType != 2) || memcmp (Protocol, &SimpleFsGuid, sizeof (GUID)) || (SearchKey != NULL)) {
+  Fs = !memcmp (Protocol, &SimpleFsGuid, sizeof (GUID));
+  if ((SearchType != 2) || (!Fs && memcmp (Protocol, &BlockIoGuid, sizeof (GUID))) || (SearchKey != NULL)) {
     Fail ("LocateHandleBuffer arguments");
   }
 
-  if (mVolumeCount == 0) {
+  for (Index = 0, Found = 0; Index < mVolumeCount; Index++) {
+    Found += Fs ? mVolumes[Index].HasFs : mVolumes[Index].HasRecord;
+  }
+
+  if (Found == 0) {
     return EFI_NOT_FOUND;
   }
 
-  AllocatePool (4, mVolumeCount * sizeof (EFI_HANDLE), (void **)&Handles);
-  for (Index = 0; Index < mVolumeCount; Index++) {
-    Handles[Index] = &mVolumes[Index];
+  AllocatePool (4, Found * sizeof (EFI_HANDLE), (void **)&Handles);
+  for (Index = 0, Found = 0; Index < mVolumeCount; Index++) {
+    if (Fs ? mVolumes[Index].HasFs : mVolumes[Index].HasRecord) {
+      Handles[Found++] = &mVolumes[Index];
+    }
   }
 
-  *Count  = mVolumeCount;
+  *Count  = Found;
   *Buffer = Handles;
   return EFI_SUCCESS;
 }
@@ -894,22 +1182,31 @@ Exit (EFI_HANDLE Handle, EFI_STATUS Status, uint64_t Size, CHAR16 *Data)
   longjmp (mExitJump, 1);
 }
 
+static int
+QuestRearmed (void)
+{
+  FAKE_FILE  *Quest = FindFile ("quest_param");
+
+  return (Quest != NULL) && (Quest->Size == QUEST_SIZE) && (*(uint32_t *)(Quest->Data + QUEST_QUEFI) == 3);
+}
+
 static void
 CheckBeforeStart (void)
 {
-  FAKE_FILE   *Ran   = FindFile ("payload.ran");
+  FAKE_FILE   *Efi   = FindFile ("payload.efi");
   const char  *Tail  = "starting\r\n";
   size_t      Length = strlen (mConOut);
 
-  mStartChecks++;
-  if (FindFile ("payload.efi") != NULL) {
-    snprintf (mStartProblem, sizeof (mStartProblem), "payload.efi still exists at StartImage");
-  } else if ((Ran == NULL) || (Ran->Size != mPayloadSize) || memcmp (Ran->Data, mPayloadData, mPayloadSize)) {
-    snprintf (mStartProblem, sizeof (mStartProblem), "payload.ran missing or different at StartImage");
+  if ((Efi == NULL) || (Efi->Size != mPayloadSize) || memcmp (Efi->Data, mPayloadData, mPayloadSize)) {
+    snprintf (mStartProblem, sizeof (mStartProblem), "payload.efi missing or changed at StartImage");
+  } else if (QuestRearmed () != mScenario->ExpectRearmed) {
+    snprintf (mStartProblem, sizeof (mStartProblem), "quest_param re-armed %d at StartImage", QuestRearmed ());
   } else if (OpenHandles () != 0) {
     snprintf (mStartProblem, sizeof (mStartProblem), "%d file handles open at StartImage", OpenHandles ());
   } else if (mUnflushedCloses != 0) {
     snprintf (mStartProblem, sizeof (mStartProblem), "unflushed close before StartImage");
+  } else if ((mConInOpens != mConInCloses) || !mKeyArmed) {
+    snprintf (mStartProblem, sizeof (mStartProblem), "console input open or not reset at StartImage");
   } else if (!IsInject (INJECT_NO_CONOUT) && ((Length < strlen (Tail)) || strcmp (mConOut + Length - strlen (Tail), Tail))) {
     snprintf (mStartProblem, sizeof (mStartProblem), "console does not end with the starting line");
   }
@@ -977,12 +1274,14 @@ static EFI_STATUS
 OutputString (TEXT_OUTPUT *This, CHAR16 *Text)
 {
   size_t  Length = strlen (mConOut);
+  size_t  Logged = strlen (mRamLog);
 
   if (This != &mTextOutput) {
     Fail ("OutputString This");
   }
 
   ToAscii (Text, mConOut + Length, sizeof (mConOut) - Length);
+  ToAscii (Text, mRamLog + Logged, sizeof (mRamLog) / 2 - Logged);
   return EFI_SUCCESS;
 }
 
@@ -993,13 +1292,23 @@ AddVolume (const char *Spec)
   int     Index;
 
   memset (Volume, 0, sizeof (*Volume));
-  Volume->HasRecord             = Spec[0] != '-';
-  Volume->Removable             = Spec[0] == 'r';
-  Volume->Label                 = Spec + 1;
-  Volume->Fs.Revision           = 0x10000;
-  Volume->Fs.OpenVolume         = (void *)OpenVolume;
-  Volume->BlockIo.Media         = &Volume->Media;
-  Volume->Media.RemovableMedia  = (uint8_t)Volume->Removable;
+  Volume->HasRecord          = Spec[0] != '-';
+  Volume->Removable          = Spec[0] == 'r';
+  Volume->HasFs              = Spec[0] != 'b';
+  Volume->Label              = Spec + 1;
+  Volume->Fs.Revision        = 0x10000;
+  Volume->Fs.OpenVolume      = (void *)OpenVolume;
+  Volume->BlockIo.Revision   = 0x20001;
+  Volume->BlockIo.Media      = &Volume->Media;
+  Volume->BlockIo.Reset      = (void *)BlockIoUnexpected;
+  Volume->BlockIo.ReadBlocks = (void *)ReadBlocks;
+  Volume->BlockIo.WriteBlocks = (void *)BlockIoUnexpected;
+  Volume->BlockIo.FlushBlocks = (void *)BlockIoUnexpected;
+  Volume->Media.MediaId      = 7;
+  Volume->Media.RemovableMedia = (uint8_t)Volume->Removable;
+  Volume->Media.MediaPresent = 1;
+  Volume->Media.BlockSize    = BLOCK_SIZE;
+  Volume->Media.LastBlock    = 255;
   for (Index = 0; Volume->Label[Index] != 0; Index++) {
     Volume->Entry.PartitionName[Index] = (CHAR16)Volume->Label[Index];
   }
@@ -1008,8 +1317,10 @@ AddVolume (const char *Spec)
 static void
 Expand (const char *Template, char *Out, size_t Size)
 {
-  uint32_t  Crc = 0;
-  size_t    Used = 0;
+  const char  *Counter = strstr (mConOut, "counter 0x");
+  uint32_t    Crc      = 0;
+  size_t      Used     = 0;
+  size_t      Digits;
 
   CalculateCrc32 (mPayloadData, mPayloadSize, &Crc);
   while (*Template != 0 && Used + 1 < Size) {
@@ -1026,6 +1337,10 @@ Expand (const char *Template, char *Out, size_t Size)
     } else if (!strncmp (Template, "{CRC}", 5)) {
       Used     += snprintf (Out + Used, Size - Used, "%08X", Crc);
       Template += 5;
+    } else if (!strncmp (Template, "{CNT}", 5)) {
+      Digits = Counter != NULL ? strspn (Counter + 10, "0123456789ABCDEF") : 0;
+      Used  += snprintf (Out + Used, Size - Used, "%.*s", (int)Digits, Counter != NULL ? Counter + 10 : "");
+      Template += 5;
     } else {
       Out[Used++] = *Template++;
     }
@@ -1037,49 +1352,95 @@ Expand (const char *Template, char *Out, size_t Size)
 static void
 Reset (const SCENARIO *Scenario)
 {
-  size_t  Index;
+  static const char  *Default[] = { "nlogfs", "bmisc", NULL };
+  const char         **Volumes;
+  char               Line[96];
+  size_t             Index;
+  uint8_t            Quest[QUEST_SIZE];
 
   for (Index = 0; Index < (size_t)mFileCount; Index++) {
     free (mFiles[Index].Data);
   }
 
   free (mPayloadData);
-  mScenario        = Scenario;
-  mFileCount       = 0;
-  mHandleCount     = 0;
-  mUnflushedCloses = 0;
-  mVolumeCount     = 0;
-  mOpenVolumes     = 0;
-  mGets            = 0;
-  mClears          = 0;
-  mAllocations     = 0;
-  mFrees           = 0;
-  mLoads           = 0;
-  mStarts          = 0;
-  mUnloads         = 0;
-  mStartChecks     = 0;
-  mStartProblem[0] = 0;
-  mPayloadBase     = NULL;
+  mScenario         = Scenario;
+  mFileCount        = 0;
+  mHandleCount      = 0;
+  mUnflushedCloses  = 0;
+  mVolumeCount      = 0;
+  mOpenVolumes      = 0;
+  mAllocations      = 0;
+  mFrees            = 0;
+  mPageAllocations  = 0;
+  mPageFrees        = 0;
+  mLoads            = 0;
+  mStarts           = 0;
+  mUnloads          = 0;
+  mStartProblem[0]  = 0;
+  mPayloadBase      = NULL;
   mPayloadImageSize = 0;
-  mPayloadEntry    = 0;
-  mCurrentElReads  = 0;
-  mConOut[0]       = 0;
-  *(void **)(mSystemTable + 0x40) = IsInject (INJECT_NO_CONOUT) ? NULL : &mTextOutput;
-  mReason          = Scenario->Reason;
-  mResetReason.Revision = Scenario->Revision;
+  mPayloadEntry     = 0;
+  mCurrentElReads   = 0;
+  mConInOpens       = 0;
+  mConInCloses      = 0;
+  mConInReads       = 0;
+  mKeyArmed         = 1;
+  mSpareWrites      = 0;
+  mSpareValue       = 0;
+  mMiscReads        = 0;
+  mConOut[0]        = 0;
+  *(void **)(mSystemTable + 0x40)    = IsInject (INJECT_NO_CONOUT) ? NULL : &mTextOutput;
+  *(uint64_t *)(mSystemTable + 0x68) = Scenario->Log == LOG_NO_HOB ? 0 : 1;
+  mReason                = Scenario->Reason != 0 ? Scenario->Reason : 0x41;
+  mResetReason.Revision  = Scenario->Revision != 0 ? Scenario->Revision : 0x10002;
   memset (mPool, 0, sizeof (mPool));
+  memset (mPages, 0, sizeof (mPages));
   memset (&mPayloadLoadedImage, 0, sizeof (mPayloadLoadedImage));
-  for (Index = 0; Index < 4 && Scenario->Volumes[Index] != NULL; Index++) {
-    AddVolume (Scenario->Volumes[Index]);
+
+  memset (mRamLog, 0, sizeof (mRamLog));
+  snprintf (Line, sizeof (Line), "[QUEST] Current Reset Reason Value : %s \r\n",
+            Scenario->LogReason != NULL ? Scenario->LogReason : "0x14");
+  strcat (mRamLog, "Format: Log Type - Time(microsec) - Message - Optional Info\r\nUEFI Start\r\n");
+  if (Scenario->Log == LOG_BEFORE) {
+    strcat (mRamLog, Line);
   }
 
-  AddFile ("quest_param", (const uint8_t *)"quest", 5, 0x20);
+  strcat (mRamLog, "[QUEST] quefi will start\r\n");
+  if (Scenario->Log == LOG_AFTER) {
+    memcpy (mRamLog + sizeof (mRamLog) - 256, Line, strlen (Line));
+  }
+
+  if (Scenario->Log == LOG_AT_END) {
+    memcpy (mRamLog + sizeof (mRamLog) - (strlen (Line) - 3), Line, strlen (Line) - 3);
+  }
+
+  Volumes = Scenario->Volumes[0] != NULL ? (const char **)Scenario->Volumes : Default;
+  for (Index = 0; Index < 4 && Volumes[Index] != NULL; Index++) {
+    AddVolume (Volumes[Index]);
+  }
+
+  for (Index = 0; Index < QUEST_SIZE; Index++) {
+    Quest[Index] = (uint8_t)(Index * 13 + 5);
+  }
+
+  memset (Quest + QUEST_STEP, 0, 0x18);
+  memset (Quest + QUEST_IMPORT, 0, 4);
+  *(uint32_t *)(Quest + QUEST_VERSION) = Scenario->Quest == QUEST_FILE_VERSION0 ? 0 : 1;
+  *(uint32_t *)(Quest + QUEST_STEP)    = Scenario->Quest == QUEST_FILE_STEP0 ? 0 : 3;
+  *(uint32_t *)(Quest + QUEST_HLOS)    = Scenario->Quest == QUEST_FILE_HLOS ? 1 : 0;
+  *(uint32_t *)(Quest + QUEST_QUEFI)   = 2;
+  mQuestSize = Scenario->Quest == QUEST_FILE_SHORT ? 0x100 : QUEST_SIZE;
+  memcpy (mQuestOriginal, Quest, QUEST_SIZE);
+  if (Scenario->Quest != QUEST_FILE_MISSING) {
+    AddFile ("quest_param", Quest, mQuestSize, 0x20);
+  }
+
   if (Scenario->Payload == HELLO_PAYLOAD) {
     mPayloadSize = mHelloSize;
     mPayloadData = malloc (mPayloadSize);
     memcpy (mPayloadData, mHello, mPayloadSize);
   } else {
-    mPayloadSize = Scenario->PayloadSize;
+    mPayloadSize = Scenario->PayloadSize == 0 ? 64 : Scenario->PayloadSize < 0 ? 0 : (size_t)Scenario->PayloadSize;
     mPayloadData = malloc (mPayloadSize + 1);
     for (Index = 0; Index < mPayloadSize; Index++) {
       mPayloadData[Index] = (uint8_t)(Index * 7 + 3);
@@ -1102,47 +1463,61 @@ Reset (const SCENARIO *Scenario)
 static int
 RunScenario (const SCENARIO *Scenario, uint64_t Entry)
 {
-  EFI_STATUS  (*EntryPoint)(EFI_HANDLE, void *) = (void *)(mLauncher + Entry);
-  EFI_STATUS  Status;
-  FAKE_FILE   *Efi;
-  FAKE_FILE   *Ran;
-  static char Expected[32768];
-  int         Files;
-  int         Ok;
-  char        Why[200];
+  EFI_STATUS   (*EntryPoint)(EFI_HANDLE, void *) = (void *)(mLauncher + Entry);
+  EFI_STATUS   Status;
+  FAKE_FILE    *Efi;
+  FAKE_FILE    *Ran;
+  FAKE_FILE    *Quest;
+  static char  Expected[32768];
+  uint8_t      Wanted[QUEST_SIZE];
+  int          Ok;
+  char         Why[200];
 
   Reset (Scenario);
   Status = EntryPoint (&mImageHandle, mSystemTable);
 
   Efi   = FindFile ("payload.efi");
   Ran   = FindFile ("payload.ran");
-  Files = (Efi != NULL ? HAS_EFI : 0) | (Ran != NULL ? HAS_RAN : 0);
-  Expand (Scenario->ExpectConsole, Expected, sizeof (Expected));
+  Quest = FindFile ("quest_param");
+  memcpy (Wanted, mQuestOriginal, QUEST_SIZE);
+  if (Scenario->ExpectRearmed) {
+    *(uint32_t *)(Wanted + QUEST_QUEFI) = 3;
+  }
 
+  Expand (Scenario->ExpectConsole, Expected, sizeof (Expected));
   Why[0] = 0;
   if (Status != Scenario->ExpectStatus) {
     snprintf (Why, sizeof (Why), "status %#llx, expected %#llx", (unsigned long long)Status,
               (unsigned long long)Scenario->ExpectStatus);
-  } else if (Files != Scenario->ExpectFiles) {
-    snprintf (Why, sizeof (Why), "files %d, expected %d", Files, Scenario->ExpectFiles);
-  } else if ((Efi != NULL) && ((Efi->Size != mPayloadSize) || memcmp (Efi->Data, mPayloadData, mPayloadSize))) {
-    snprintf (Why, sizeof (Why), "payload.efi content changed");
-  } else if ((Ran != NULL) && !Scenario->RanExists &&
-             ((Ran->Size != mPayloadSize) || memcmp (Ran->Data, mPayloadData, mPayloadSize)))
+  } else if ((Scenario->Payload != NO_PAYLOAD) &&
+             ((Efi == NULL) || (Efi->Size != mPayloadSize) || memcmp (Efi->Data, mPayloadData, mPayloadSize)))
   {
-    snprintf (Why, sizeof (Why), "payload.ran is not the payload");
-  } else if ((Ran != NULL) && Scenario->RanExists && ((Ran->Size != 12) || memcmp (Ran->Data, "previous run", 12))) {
-    snprintf (Why, sizeof (Why), "previous payload.ran changed");
+    snprintf (Why, sizeof (Why), "payload.efi missing or changed");
+  } else if ((Scenario->Payload == NO_PAYLOAD) && (Efi != NULL)) {
+    snprintf (Why, sizeof (Why), "payload.efi appeared");
+  } else if ((Ran != NULL) != (Scenario->RanExists != 0)) {
+    snprintf (Why, sizeof (Why), "payload.ran appeared or vanished");
+  } else if ((Ran != NULL) && ((Ran->Size != 12) || memcmp (Ran->Data, "previous run", 12))) {
+    snprintf (Why, sizeof (Why), "payload.ran changed");
+  } else if ((Quest != NULL) && ((Quest->Size != mQuestSize) || memcmp (Quest->Data, Wanted, mQuestSize))) {
+    snprintf (Why, sizeof (Why), "quest_param %s", QuestRearmed () ? "re-armed, not expected" : "differs");
+  } else if ((Scenario->ExpectWriteBack == 0) ? (mSpareWrites != 0) :
+             ((mSpareWrites != 1) || (mSpareValue != (uint8_t)(Scenario->ExpectWriteBack << 1))))
+  {
+    snprintf (Why, sizeof (Why), "%d reset reason writes, last %#x", mSpareWrites, mSpareValue >> 1);
   } else if ((mStarts != Scenario->ExpectStarted) || (mUnloads != Scenario->ExpectUnloads) ||
              (mLoads - mUnloads != Scenario->ExpectResident))
   {
     snprintf (Why, sizeof (Why), "starts %d unloads %d loads %d", mStarts, mUnloads, mLoads);
   } else if (mStartProblem[0] != 0) {
     snprintf (Why, sizeof (Why), "%s", mStartProblem);
-  } else if (mAllocations != mFrees) {
-    snprintf (Why, sizeof (Why), "pool leak: %d allocations, %d frees", mAllocations, mFrees);
+  } else if ((mAllocations != mFrees) || (mPageAllocations != mPageFrees)) {
+    snprintf (Why, sizeof (Why), "leak: pool %d/%d, pages %d/%d", mFrees, mAllocations, mPageFrees, mPageAllocations);
   } else if ((OpenHandles () != 0) || (mUnflushedCloses != 0)) {
     snprintf (Why, sizeof (Why), "%d handles open, %d unflushed closes", OpenHandles (), mUnflushedCloses);
+  } else if ((mConInOpens != mConInCloses) || ((mConInOpens != 0) && !mKeyArmed)) {
+    snprintf (Why, sizeof (Why), "console input: %d opens, %d closes, keys left %s", mConInOpens, mConInCloses,
+              mKeyArmed ? "re-armed" : "consumed");
   } else if (mOpenVolumes != Scenario->ExpectOpens) {
     snprintf (Why, sizeof (Why), "opened logfs %d times, expected %d", mOpenVolumes, Scenario->ExpectOpens);
   } else if (strcmp (mConOut, Expected)) {
@@ -1152,11 +1527,12 @@ RunScenario (const SCENARIO *Scenario, uint64_t Entry)
   }
 
   Ok = Why[0] == 0;
-  printf ("%s %s: status %#llx, files %d, loads %d, starts %d, unloads %d, pool %d/%d, volumes opened %d%s%s\n",
-          Ok ? "ok  " : "FAIL", Scenario->Name, (unsigned long long)Status, Files, mLoads, mStarts, mUnloads,
-          mFrees, mAllocations, mOpenVolumes, Ok ? "" : " -- ", Why);
+  printf ("%s %s: status %#llx, loads %d, starts %d, unloads %d, pool %d/%d, logfs opened %d, key reads %d, "
+          "misc reads %d, reason writes %d%s%s\n",
+          Ok ? "ok  " : "FAIL", Scenario->Name, (unsigned long long)Status, mLoads, mStarts, mUnloads, mFrees,
+          mAllocations, mOpenVolumes, mConInReads, mMiscReads, mSpareWrites, Ok ? "" : " -- ", Why);
   if (!Ok || (Scenario->Payload == HELLO_PAYLOAD)) {
-    printf ("--- console:\n%.2000s--- expected:\n%.2000s---\n", mConOut, Expected);
+    printf ("--- console:\n%.3000s--- expected:\n%.3000s---\n", mConOut, Expected);
   }
 
   return Ok;
@@ -1165,50 +1541,181 @@ RunScenario (const SCENARIO *Scenario, uint64_t Entry)
 int
 main (int Argc, char **Argv)
 {
-#define L1(Text)        "toolsfv: launcher at 0x{IMG}, reset reason " Text "\r\n"
-#define QUEST           L1 ("0x41 -> 0x0 (Success)")
-#define RENAMED         "toolsfv: payload.efi: {SIZE} bytes, crc32 0x{CRC}, renamed to payload.ran\r\n"
-#define LOADED          "toolsfv: payload loaded at 0x{PAY} bytes, starting\r\n"
-#define RETURNED(Text)  "toolsfv: payload returned " Text "\r\n"
-#define FAILED(Text)    "toolsfv: payload.efi: " Text ", not started\r\n"
-#define NO_LOGFS        "toolsfv: logfs: open failed (Not Found), not started\r\n"
+#define L1(Text)          "toolsfv: launcher at 0x{IMG}, counter 0x{CNT}, reset reason " Text "\r\n"
+#define QUEST             L1 ("0x41 -> 0x0 (Success)")
+#define INPUT(K, S, C, M, R) \
+  "toolsfv: keys " K " (" S "), misc command \"" C "\" (" M "), reset reason before quest " R "\r\n"
+#define CHECKS            INPUT ("0x00", "Success", "", "Success", "0x14")
+#define CANCELLED         "toolsfv: cancelled, not started\r\n"
+#define WRITTEN(R, S)     "toolsfv: reset reason " R " written back (" S ")\r\n"
+#define GIVEN_BACK        WRITTEN ("0x14", "Success")
+#define PAYLOAD           "toolsfv: payload.efi: {SIZE} bytes, crc32 0x{CRC}\r\n"
+#define REARMED(S)        "toolsfv: quest_param re-armed for 3 quest boots (" S ")\r\n"
+#define LOADED            "toolsfv: payload loaded at 0x{PAY} bytes, starting\r\n"
+#define STARTED           PAYLOAD REARMED ("Success") LOADED
+#define RETURNED(T)       "toolsfv: payload returned " T "\r\n"
+#define FAILED(T)         "toolsfv: payload.efi: " T ", not started\r\n"
+#define NO_LOGFS          "toolsfv: logfs: open failed (Not Found), not started\r\n"
+#define RUN               .ExpectOpens = 1, .ExpectStarted = 1, .ExpectUnloads = 1, .ExpectRearmed = 1, .ExpectWriteBack = 0x14
+#define REFUSED           .ExpectOpens = 1, .ExpectWriteBack = 0x14
+#define CANCEL            .ExpectWriteBack = 0x14
   static const SCENARIO  Scenarios[] = {
-    { "fake_payload",         1, 0x10002, 0x41, CLEAR_WORKS,        { "-fv", "rlogfs", "nlogfs", "nother" }, FAKE_PAYLOAD,  5000,          0,    0, INJECT_NONE,               0,                    EFI_SUCCESS, "done\nline two", EFI_SUCCESS,            HAS_RAN,           1, 1, 1, QUEST RENAMED LOADED RETURNED ("Success") },
-    { "hello_payload",        1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            HELLO_PAYLOAD, 0,             0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_SUCCESS,            HAS_RAN,           1, 1, 1, QUEST RENAMED LOADED "hello from payload: EL1, firmware Harness 0x00010000, UEFI 0x0002004E\r\n" RETURNED ("Success") },
-    { "no_payload",           1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            NO_PAYLOAD,    0,             0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_SUCCESS,            0,                 1, 0, 0, QUEST "toolsfv: no payload.efi\r\n" },
-    { "dram_reason",          1, 0x10002, 0x47, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    EFI_ABORTED, NULL,             EFI_SUCCESS,            HAS_RAN,           1, 1, 1, L1 ("0x47 -> 0x0 (Success)") RENAMED LOADED RETURNED ("Aborted") },
-    { "normal_boot",          1, 0x10002, 0x14, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_SUCCESS,            HAS_EFI,           0, 0, 0, L1 ("0x14 -> 0x14 (Not started)") },
-    { "reason_0x44",          1, 0x10002, 0x44, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_SUCCESS,            HAS_EFI,           0, 0, 0, L1 ("0x44 -> 0x44 (Not started)") },
-    { "clear_fails",          1, 0x10002, 0x41, CLEAR_FAILS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_DEVICE_ERROR,       HAS_EFI,           0, 0, 0, L1 ("0x41 -> 0xFFFFFFFF (Device Error)") },
-    { "clear_keeps_reason",   1, 0x10002, 0x41, CLEAR_KEEPS_REASON, { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_DEVICE_ERROR,       HAS_EFI,           0, 0, 0, L1 ("0x41 -> 0x41 (Device Error)") },
-    { "old_revision",         1, 0x10001, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_UNSUPPORTED,        HAS_EFI,           0, 0, 0, L1 ("0xFFFFFFFF -> 0xFFFFFFFF (Unsupported)") },
-    { "no_protocol",          0, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_NOT_FOUND,          HAS_EFI,           0, 0, 0, L1 ("0xFFFFFFFF -> 0xFFFFFFFF (Not Found)") },
-    { "two_logfs",            1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs", "nlogfs" },                  FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_NOT_FOUND,          HAS_EFI,           0, 0, 0, QUEST NO_LOGFS },
-    { "only_removable",       1, 0x10002, 0x41, CLEAR_WORKS,        { "rlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_NOT_FOUND,          HAS_EFI,           0, 0, 0, QUEST NO_LOGFS },
-    { "ran_exists",           1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    1, INJECT_NONE,               0,                    0,           NULL,             EFI_ACCESS_DENIED,      HAS_EFI | HAS_RAN, 1, 0, 0, QUEST FAILED ("rename to payload.ran failed (Access Denied)") },
-    { "read_only_payload",    1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0x21, 0, INJECT_NONE,               0,                    0,           NULL,             EFI_ACCESS_DENIED,      HAS_EFI,           1, 0, 0, QUEST FAILED ("open failed (Access Denied)") },
-    { "open_fails",           1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_OPEN_PAYLOAD,       EFI_DEVICE_ERROR,     0,           NULL,             EFI_DEVICE_ERROR,       HAS_EFI,           1, 0, 0, QUEST FAILED ("open failed (Device Error)") },
-    { "getinfo_fails",        1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_GETINFO,            EFI_DEVICE_ERROR,     0,           NULL,             EFI_DEVICE_ERROR,       HAS_EFI,           1, 0, 0, QUEST FAILED ("GetInfo failed (Device Error)") },
-    { "read_fails",           1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_READ,               EFI_DEVICE_ERROR,     0,           NULL,             EFI_DEVICE_ERROR,       HAS_EFI,           1, 0, 0, QUEST FAILED ("read failed (Device Error)") },
-    { "short_read",           1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_SHORT_READ,         0,                    0,           NULL,             EFI_END_OF_FILE,        HAS_EFI,           1, 0, 0, QUEST FAILED ("read failed (End of File)") },
-    { "empty_payload",        1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  0,             0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_BAD_BUFFER_SIZE,    HAS_EFI,           1, 0, 0, QUEST FAILED ("read failed (Bad Buffer Size)") },
-    { "too_big_payload",      1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  (4 << 20) + 1, 0,    0, INJECT_NONE,               0,                    0,           NULL,             EFI_BAD_BUFFER_SIZE,    HAS_EFI,           1, 0, 0, QUEST FAILED ("read failed (Bad Buffer Size)") },
-    { "max_size_payload",     1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  4 << 20,       0,    0, INJECT_NONE,               0,                    EFI_SUCCESS, NULL,             EFI_SUCCESS,            HAS_RAN,           1, 1, 1, QUEST RENAMED LOADED RETURNED ("Success") },
-    { "payload_is_directory", 1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0x30, 0, INJECT_NONE,               0,                    0,           NULL,             EFI_BAD_BUFFER_SIZE,    HAS_EFI,           1, 0, 0, QUEST FAILED ("read failed (Bad Buffer Size)") },
-    { "setinfo_fails",        1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_SETINFO,            EFI_VOLUME_FULL,      0,           NULL,             EFI_VOLUME_FULL,        HAS_EFI,           1, 0, 0, QUEST FAILED ("rename to payload.ran failed (Volume Full)") },
-    { "rename_noop",          1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_RENAME_NOOP,        0,                    0,           NULL,             EFI_ABORTED,            HAS_EFI,           1, 0, 0, QUEST FAILED ("rename to payload.ran failed (Aborted)") },
-    { "loadimage_fails",      1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_LOADIMAGE,          EFI_LOAD_ERROR,       0,           NULL,             EFI_LOAD_ERROR,         HAS_RAN,           1, 0, 0, QUEST RENAMED "toolsfv: LoadImage failed (Load Error), not started\r\n" },
-    { "security_violation",   1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_SECURITY_VIOLATION, 0,                    0,           NULL,             EFI_SECURITY_VIOLATION, HAS_RAN,           1, 0, 1, QUEST RENAMED "toolsfv: LoadImage failed (Security Violation), not started\r\n" },
-    { "start_before_entry",   1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_START_BEFORE_ENTRY, EFI_OUT_OF_RESOURCES, 0,           NULL,             EFI_SUCCESS,            HAS_RAN,           1, 1, 1, QUEST RENAMED LOADED "toolsfv: StartImage failed (Out of Resources) before the entry point, payload unloaded\r\n" },
-    { "resident_driver",      1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_RESIDENT,           0,                    0,           NULL,             EFI_SUCCESS,            HAS_RAN,           1, 1, 0, QUEST RENAMED LOADED RETURNED ("Success"), 1 },
-    { "no_conout",            1, 0x10002, 0x41, CLEAR_WORKS,        { "nlogfs" },                            FAKE_PAYLOAD,  64,            0,    0, INJECT_NO_CONOUT,          0,                    EFI_SUCCESS, "exit data",      EFI_SUCCESS,            HAS_RAN,           1, 1, 1, "" },
+    { "fake_payload", .Volumes = { "-fv", "rlogfs", "nlogfs", "bmisc" }, .ExitText = "done\nline two", RUN,
+      .ExpectConsole = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
+    { "hello_payload", .Payload = HELLO_PAYLOAD, RUN,
+      .ExpectConsole = QUEST CHECKS STARTED "hello from payload: EL1, firmware Harness 0x00010000, UEFI 0x0002004E\r\n"
+                       RETURNED ("Success") GIVEN_BACK },
+    { "payload_fails", .StartStatus = EFI_ABORTED, RUN,
+      .ExpectConsole = QUEST CHECKS STARTED RETURNED ("Aborted") GIVEN_BACK },
+    { "old_payload_ran_ignored", .RanExists = 1, RUN,
+      .ExpectConsole = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
+    { "dram_reason", .Reason = 0x47, RUN,
+      .ExpectConsole = L1 ("0x47 -> 0x0 (Success)") CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
+    { "no_payload", .Payload = NO_PAYLOAD, REFUSED,
+      .ExpectConsole = QUEST CHECKS "toolsfv: no payload.efi\r\n" GIVEN_BACK },
+
+    { "keys_volup", .Keys = 0x01, CANCEL,
+      .ExpectConsole = QUEST INPUT ("0x01", "Success", "", "Success", "0x14") CANCELLED GIVEN_BACK },
+    { "keys_voldown", .Keys = 0x02, CANCEL,
+      .ExpectConsole = QUEST INPUT ("0x02", "Success", "", "Success", "0x14") CANCELLED GIVEN_BACK },
+    { "keys_odin", .Keys = 0x03, CANCEL,
+      .ExpectConsole = QUEST INPUT ("0x03", "Success", "", "Success", "0x14") CANCELLED GIVEN_BACK },
+    { "keys_recovery", .Keys = 0x81, CANCEL,
+      .ExpectConsole = QUEST INPUT ("0x81", "Success", "", "Success", "0x14") CANCELLED GIVEN_BACK },
+    { "keys_all", .Keys = 0x83, CANCEL,
+      .ExpectConsole = QUEST INPUT ("0x83", "Success", "", "Success", "0x14") CANCELLED GIVEN_BACK },
+    { "keys_power", .Keys = 0x80, RUN,
+      .ExpectConsole = QUEST INPUT ("0x80", "Success", "", "Success", "0x14") STARTED RETURNED ("Success") GIVEN_BACK },
+    { "keys_ours", .Keys = 0x82, RUN,
+      .ExpectConsole = QUEST INPUT ("0x82", "Success", "", "Success", "0x14") STARTED RETURNED ("Success") GIVEN_BACK },
+    { "no_console_input", .ConIn = CONIN_MISSING, CANCEL,
+      .ExpectConsole = QUEST INPUT ("0x00", "Unsupported", "", "Success", "0x14") CANCELLED GIVEN_BACK },
+    { "console_input_fails", .ConIn = CONIN_FAILS, CANCEL,
+      .ExpectConsole = QUEST INPUT ("0x00", "Device Error", "", "Success", "0x14") CANCELLED GIVEN_BACK },
+
+    { "misc_recovery", .Bcb = "boot-recovery", CANCEL,
+      .ExpectConsole = QUEST INPUT ("0x00", "Success", "boot-recovery", "Success", "0x14") CANCELLED GIVEN_BACK },
+    { "misc_unprintable", .Bcb = "\x01" "boot", CANCEL,
+      .ExpectConsole = QUEST INPUT ("0x00", "Success", "?boot", "Success", "0x14") CANCELLED GIVEN_BACK },
+    { "misc_long_command", .Bcb = "0123456789012345678901234567890123456789", CANCEL,
+      .ExpectConsole = QUEST INPUT ("0x00", "Success", "01234567890123456789012345678901", "Success", "0x14")
+                       CANCELLED GIVEN_BACK },
+    { "misc_erased", .Bcb = "\xff\xff\xff\xff", RUN,
+      .ExpectConsole = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
+    { "misc_read_fails", .Inject = INJECT_MISC_READ, .InjectStatus = EFI_DEVICE_ERROR, CANCEL,
+      .ExpectConsole = QUEST INPUT ("0x00", "Success", "", "Device Error", "0x14") CANCELLED GIVEN_BACK },
+    { "no_misc", .Volumes = { "nlogfs" }, CANCEL,
+      .ExpectConsole = QUEST INPUT ("0x00", "Success", "", "Not Found", "0x14") CANCELLED GIVEN_BACK },
+    { "two_misc", .Volumes = { "nlogfs", "bmisc", "bmisc" }, CANCEL,
+      .ExpectConsole = QUEST INPUT ("0x00", "Success", "", "Not Found", "0x14") CANCELLED GIVEN_BACK },
+    { "removable_misc", .Volumes = { "nlogfs", "rmisc" }, CANCEL,
+      .ExpectConsole = QUEST INPUT ("0x00", "Success", "", "Not Found", "0x14") CANCELLED GIVEN_BACK },
+
+    { "no_ram_log", .Log = LOG_NO_HOB, .ExpectOpens = 1, .ExpectStarted = 1, .ExpectUnloads = 1, .ExpectRearmed = 1,
+      .ExpectConsole = QUEST INPUT ("0x00", "Success", "", "Success", "0xFFFFFFFF") STARTED RETURNED ("Success") },
+    { "no_reason_line", .Log = LOG_NO_LINE, .Keys = 0x01,
+      .ExpectConsole = QUEST INPUT ("0x01", "Success", "", "Success", "0xFFFFFFFF") CANCELLED },
+    { "reason_line_wrapped", .Log = LOG_AFTER, .LogReason = "0x1F", .Keys = 0x01, .ExpectWriteBack = 0x1F,
+      .ExpectConsole = QUEST INPUT ("0x01", "Success", "", "Success", "0x1F") CANCELLED WRITTEN ("0x1F", "Success") },
+    { "reason_cut_at_log_end", .Log = LOG_AT_END, .LogReason = "0x1", .Keys = 0x01,
+      .ExpectConsole = QUEST INPUT ("0x01", "Success", "", "Success", "0xFFFFFFFF") CANCELLED },
+    { "reason_eight_digits", .LogReason = "0x00000014", .Keys = 0x01, .ExpectWriteBack = 0x14,
+      .ExpectConsole = QUEST INPUT ("0x01", "Success", "", "Success", "0x14") CANCELLED WRITTEN ("0x14", "Success") },
+    { "reason_nine_digits", .LogReason = "0x100000014", .Keys = 0x01,
+      .ExpectConsole = QUEST INPUT ("0x01", "Success", "", "Success", "0xFFFFFFFF") CANCELLED },
+    { "reason_lowercase", .LogReason = "0x1c", .Keys = 0x01, .ExpectWriteBack = 0x1C,
+      .ExpectConsole = QUEST INPUT ("0x01", "Success", "", "Success", "0x1C") CANCELLED WRITTEN ("0x1C", "Success") },
+    { "reason_recovery", .LogReason = "0x1", .Bcb = "boot-recovery", .ExpectWriteBack = 0x1,
+      .ExpectConsole = QUEST INPUT ("0x00", "Success", "boot-recovery", "Success", "0x1") CANCELLED
+                       WRITTEN ("0x1", "Success") },
+    { "reason_cold_boot", .LogReason = "0x0", .Keys = 0x02,
+      .ExpectConsole = QUEST INPUT ("0x02", "Success", "", "Success", "0x0") CANCELLED },
+    { "reason_quest", .LogReason = "0x41", .Keys = 0x02,
+      .ExpectConsole = QUEST INPUT ("0x02", "Success", "", "Success", "0x41") CANCELLED },
+    { "reason_too_big", .LogReason = "0xFF", .Keys = 0x02,
+      .ExpectConsole = QUEST INPUT ("0x02", "Success", "", "Success", "0xFF") CANCELLED },
+    { "reason_no_digits", .LogReason = "0xzz", .Keys = 0x02,
+      .ExpectConsole = QUEST INPUT ("0x02", "Success", "", "Success", "0xFFFFFFFF") CANCELLED },
+    { "no_pmic_protocol", .NoPwrOn = 1, .Keys = 0x02,
+      .ExpectConsole = QUEST INPUT ("0x02", "Success", "", "Success", "0x14") CANCELLED WRITTEN ("0x14", "Not Found") },
+
+    { "normal_boot", .Reason = 0x14, .ExpectConsole = L1 ("0x14 -> 0x14 (Not started)") },
+    { "reason_0x44", .Reason = 0x44, .ExpectConsole = L1 ("0x44 -> 0x44 (Not started)") },
+    { "clear_fails", .ClearMode = CLEAR_FAILS, .ExpectStatus = EFI_DEVICE_ERROR,
+      .ExpectConsole = L1 ("0x41 -> 0xFFFFFFFF (Device Error)") },
+    { "clear_keeps_reason", .ClearMode = CLEAR_KEEPS_REASON, .ExpectStatus = EFI_DEVICE_ERROR,
+      .ExpectConsole = L1 ("0x41 -> 0x41 (Device Error)") },
+    { "old_revision", .Revision = 0x10001, .ExpectStatus = EFI_UNSUPPORTED,
+      .ExpectConsole = L1 ("0xFFFFFFFF -> 0xFFFFFFFF (Unsupported)") },
+    { "no_reset_reason_protocol", .NoResetReason = 1, .ExpectStatus = EFI_NOT_FOUND,
+      .ExpectConsole = L1 ("0xFFFFFFFF -> 0xFFFFFFFF (Not Found)") },
+
+    { "two_logfs", .Volumes = { "nlogfs", "nlogfs", "bmisc" }, .ExpectStatus = EFI_NOT_FOUND, CANCEL,
+      .ExpectConsole = QUEST CHECKS NO_LOGFS GIVEN_BACK },
+    { "only_removable_logfs", .Volumes = { "rlogfs", "bmisc" }, .ExpectStatus = EFI_NOT_FOUND, CANCEL,
+      .ExpectConsole = QUEST CHECKS NO_LOGFS GIVEN_BACK },
+    { "read_only_payload", .PayloadAttribute = 0x21, RUN,
+      .ExpectConsole = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
+    { "open_fails", .Inject = INJECT_OPEN_PAYLOAD, .InjectStatus = EFI_DEVICE_ERROR, .ExpectStatus = EFI_DEVICE_ERROR,
+      REFUSED, .ExpectConsole = QUEST CHECKS FAILED ("open failed (Device Error)") GIVEN_BACK },
+    { "getinfo_fails", .Inject = INJECT_GETINFO, .InjectStatus = EFI_DEVICE_ERROR, .ExpectStatus = EFI_DEVICE_ERROR,
+      REFUSED, .ExpectConsole = QUEST CHECKS FAILED ("GetInfo failed (Device Error)") GIVEN_BACK },
+    { "read_fails", .Inject = INJECT_READ, .InjectStatus = EFI_DEVICE_ERROR, .ExpectStatus = EFI_DEVICE_ERROR,
+      REFUSED, .ExpectConsole = QUEST CHECKS FAILED ("read failed (Device Error)") GIVEN_BACK },
+    { "short_read", .Inject = INJECT_SHORT_READ, .ExpectStatus = EFI_END_OF_FILE,
+      REFUSED, .ExpectConsole = QUEST CHECKS FAILED ("read failed (End of File)") GIVEN_BACK },
+    { "empty_payload", .PayloadSize = -1, .ExpectStatus = EFI_BAD_BUFFER_SIZE,
+      REFUSED, .ExpectConsole = QUEST CHECKS FAILED ("read failed (Bad Buffer Size)") GIVEN_BACK },
+    { "too_big_payload", .PayloadSize = (4 << 20) + 1, .ExpectStatus = EFI_BAD_BUFFER_SIZE,
+      REFUSED, .ExpectConsole = QUEST CHECKS FAILED ("read failed (Bad Buffer Size)") GIVEN_BACK },
+    { "max_size_payload", .PayloadSize = 4 << 20, RUN,
+      .ExpectConsole = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
+    { "payload_is_directory", .PayloadAttribute = 0x30, .ExpectStatus = EFI_BAD_BUFFER_SIZE,
+      REFUSED, .ExpectConsole = QUEST CHECKS FAILED ("read failed (Bad Buffer Size)") GIVEN_BACK },
+    { "loadimage_fails", .Inject = INJECT_LOADIMAGE, .InjectStatus = EFI_LOAD_ERROR, .ExpectStatus = EFI_LOAD_ERROR,
+      REFUSED, .ExpectConsole = QUEST CHECKS PAYLOAD "toolsfv: LoadImage failed (Load Error), not started\r\n" GIVEN_BACK },
+    { "security_violation", .Inject = INJECT_SECURITY_VIOLATION, .ExpectStatus = EFI_SECURITY_VIOLATION,
+      .ExpectOpens = 1, .ExpectUnloads = 1, .ExpectWriteBack = 0x14,
+      .ExpectConsole = QUEST CHECKS PAYLOAD "toolsfv: LoadImage failed (Security Violation), not started\r\n"
+                       GIVEN_BACK },
+    { "start_before_entry", .Inject = INJECT_START_BEFORE_ENTRY, .InjectStatus = EFI_OUT_OF_RESOURCES, RUN,
+      .ExpectConsole = QUEST CHECKS STARTED
+                       "toolsfv: StartImage failed (Out of Resources) before the entry point, payload unloaded\r\n"
+                       GIVEN_BACK },
+    { "resident_driver", .Inject = INJECT_RESIDENT, .ExpectOpens = 1, .ExpectStarted = 1, .ExpectResident = 1,
+      .ExpectRearmed = 1, .ExpectWriteBack = 0x14,
+      .ExpectConsole = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
+    { "no_conout", .Inject = INJECT_NO_CONOUT, .ExitText = "exit data", .ExpectOpens = 1, .ExpectStarted = 1,
+      .ExpectUnloads = 1, .ExpectRearmed = 1, .ExpectConsole = "" },
+
+    { "quest_bad_version", .Quest = QUEST_FILE_VERSION0, .ExpectOpens = 1, .ExpectStarted = 1, .ExpectUnloads = 1,
+      .ExpectWriteBack = 0x14,
+      .ExpectConsole = QUEST CHECKS PAYLOAD REARMED ("Unsupported") LOADED RETURNED ("Success") GIVEN_BACK },
+    { "quest_not_scheduled", .Quest = QUEST_FILE_STEP0, .ExpectOpens = 1, .ExpectStarted = 1, .ExpectUnloads = 1,
+      .ExpectWriteBack = 0x14,
+      .ExpectConsole = QUEST CHECKS PAYLOAD REARMED ("Unsupported") LOADED RETURNED ("Success") GIVEN_BACK },
+    { "quest_other_test", .Quest = QUEST_FILE_HLOS, .ExpectOpens = 1, .ExpectStarted = 1, .ExpectUnloads = 1,
+      .ExpectWriteBack = 0x14,
+      .ExpectConsole = QUEST CHECKS PAYLOAD REARMED ("Unsupported") LOADED RETURNED ("Success") GIVEN_BACK },
+    { "quest_short", .Quest = QUEST_FILE_SHORT, .ExpectOpens = 1, .ExpectStarted = 1, .ExpectUnloads = 1,
+      .ExpectWriteBack = 0x14,
+      .ExpectConsole = QUEST CHECKS PAYLOAD REARMED ("End of File") LOADED RETURNED ("Success") GIVEN_BACK },
+    { "quest_missing", .Quest = QUEST_FILE_MISSING, .ExpectOpens = 1, .ExpectStarted = 1, .ExpectUnloads = 1,
+      .ExpectWriteBack = 0x14,
+      .ExpectConsole = QUEST CHECKS PAYLOAD REARMED ("Not Found") LOADED RETURNED ("Success") GIVEN_BACK },
+    { "quest_write_fails", .Inject = INJECT_QUEST_WRITE, .InjectStatus = EFI_VOLUME_FULL, .ExpectOpens = 1,
+      .ExpectStarted = 1, .ExpectUnloads = 1, .ExpectWriteBack = 0x14,
+      .ExpectConsole = QUEST CHECKS PAYLOAD REARMED ("Volume Full") LOADED RETURNED ("Success") GIVEN_BACK },
+    { "quest_write_lost", .Inject = INJECT_QUEST_LOST, .ExpectOpens = 1, .ExpectStarted = 1, .ExpectUnloads = 1,
+      .ExpectWriteBack = 0x14,
+      .ExpectConsole = QUEST CHECKS PAYLOAD REARMED ("Volume Corrupt") LOADED RETURNED ("Success") GIVEN_BACK },
   };
-  uint8_t          *Data;
-  size_t           Size;
-  uint64_t         Entry;
-  size_t           Index;
-  int              Failed;
-  struct sigaction Action;
+  uint8_t           *Data;
+  size_t            Size;
+  uint64_t          Entry;
+  size_t            Index;
+  int               Failed;
+  struct sigaction  Action;
 
   if (Argc != 3) {
     fprintf (stderr, "usage: %s ToolsFvLauncherDxe.efi HelloPayload.efi\n", Argv[0]);
@@ -1227,30 +1734,56 @@ main (int Argc, char **Argv)
   printf ("loaded %s at %p, entry +%#llx; payload %s, %zu bytes\n", Argv[1], mLauncher, (unsigned long long)Entry,
           Argv[2], mHelloSize);
 
-  mLauncherImage.ImageBase      = mLauncher;
-  mResetReason.GetResetReason   = (void *)GetResetReason;
-  mResetReason.ClearResetReason = (void *)ClearResetReason;
-  mTextOutput.OutputString      = (void *)OutputString;
-  mBootServices[0x40 / 8]       = (void *)AllocatePool;
-  mBootServices[0x48 / 8]       = (void *)FreePool;
-  mBootServices[0x98 / 8]       = (void *)HandleProtocol;
-  mBootServices[0xC8 / 8]       = (void *)LoadImage;
-  mBootServices[0xD0 / 8]       = (void *)StartImage;
-  mBootServices[0xD8 / 8]       = (void *)Exit;
-  mBootServices[0xE0 / 8]       = (void *)UnloadImage;
-  mBootServices[0x138 / 8]      = (void *)LocateHandleBuffer;
-  mBootServices[0x140 / 8]      = (void *)LocateProtocol;
-  mBootServices[0x158 / 8]      = (void *)CalculateCrc32;
+  mLauncherImage.ImageBase       = mLauncher;
+  mResetReason.GetResetReason    = (void *)GetResetReason;
+  mResetReason.ClearResetReason  = (void *)ClearResetReason;
+  mPwrOn.Revision                = 0x10000;
+  mPwrOn.SetSpareReg             = (void *)SetSpareReg;
+  mTextInEx.Reset                = (void *)InputReset;
+  mTextInEx.ReadKeyStrokeEx      = (void *)ReadKeyStrokeEx;
+  mTextInEx.WaitForKeyEx         = (void *)InputUnexpected;
+  mTextInEx.SetState             = (void *)InputUnexpected;
+  mTextInEx.RegisterKeyNotify    = (void *)InputUnexpected;
+  mTextInEx.UnregisterKeyNotify  = (void *)InputUnexpected;
+  mTextOutput.OutputString       = (void *)OutputString;
+  mInfoBlk.LogBuffer             = mRamLog;
+  mInfoBlk.LogBufferSize         = sizeof (mRamLog);
+  mHobList[0]                    = 0x0000000000200004ULL;
+  memcpy (&mHobList[1], &OtherHobGuid, sizeof (GUID));
+  mHobList[3]                    = 0;
+  mHobList[4]                    = 0x0000000000200004ULL;
+  memcpy (&mHobList[5], &InfoBlkGuid, sizeof (GUID));
+  mHobList[7]                    = (uint64_t)(uintptr_t)&mInfoBlk;
+  mHobList[8]                    = 0x000000000008FFFFULL;
+  mConfigTable.Guid              = HobListGuid;
+  mConfigTable.Table             = mHobList;
+  mBootServices[0x28 / 8]        = (void *)AllocatePages;
+  mBootServices[0x30 / 8]        = (void *)FreePages;
+  mBootServices[0x40 / 8]        = (void *)AllocatePool;
+  mBootServices[0x48 / 8]        = (void *)FreePool;
+  mBootServices[0x98 / 8]        = (void *)HandleProtocol;
+  mBootServices[0xC8 / 8]        = (void *)LoadImage;
+  mBootServices[0xD0 / 8]        = (void *)StartImage;
+  mBootServices[0xD8 / 8]        = (void *)Exit;
+  mBootServices[0xE0 / 8]        = (void *)UnloadImage;
+  mBootServices[0xF8 / 8]        = (void *)Stall;
+  mBootServices[0x118 / 8]       = (void *)OpenProtocol;
+  mBootServices[0x120 / 8]       = (void *)CloseProtocol;
+  mBootServices[0x138 / 8]       = (void *)LocateHandleBuffer;
+  mBootServices[0x140 / 8]       = (void *)LocateProtocol;
+  mBootServices[0x158 / 8]       = (void *)CalculateCrc32;
   *(uint32_t *)(mSystemTable + 0x08)      = 0x2004E;
   *(const CHAR16 **)(mSystemTable + 0x18) = mVendor;
   *(uint32_t *)(mSystemTable + 0x20)      = 0x10000;
+  *(void **)(mSystemTable + 0x28)         = &mConInHandle;
   *(void **)(mSystemTable + 0x60)         = mBootServices;
+  *(void **)(mSystemTable + 0x70)         = &mConfigTable;
 
   Failed = 0;
   for (Index = 0; Index < sizeof (Scenarios) / sizeof (Scenarios[0]); Index++) {
     Failed += !RunScenario (&Scenarios[Index], Entry);
   }
 
-  printf ("%s\n", Failed ? "FAILED" : "all scenarios passed");
+  printf ("%zu scenarios, %s\n", sizeof (Scenarios) / sizeof (Scenarios[0]), Failed ? "FAILED" : "all passed");
   return Failed != 0;
 }

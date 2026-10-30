@@ -1,16 +1,17 @@
 # toolsfv launcher
 
-Run your own UEFI application on the Samsung Galaxy XR (SM-I610) once,
-inside the boot firmware, before ABL and Android.
+Run your own UEFI application on the Samsung Galaxy XR (SM-I610) on
+every boot, inside the boot firmware, before ABL and Android.
 
 QcomBds mounts the `toolsfv` partition on every boot without verifying
 it and dispatches its drivers in a QUEST "quest boot", scheduled
 through `logfs:\quest_param`. The launcher is a small DXE driver for
-that partition. In a quest boot it loads `logfs:\payload.efi`, renames
-it to `payload.ran` so it runs at most once and starts it, printing
-its progress to the UEFI console; then the boot continues normally.
-Normal boots run nothing. `scripts/tefi.py` installs an application and schedules
-the quest boot from Linux on the headset.
+that partition. In a quest boot it checks the keys and the `misc`
+BCB, loads `logfs:\payload.efi`, schedules the next quest boots and
+starts it, printing its progress to the UEFI console. If the
+application returns, the boot goes on through ABL. Normal boots run
+nothing. `scripts/tefi.py` installs an application and schedules the
+first quest boot from Linux on the headset.
 
 Research notes, internals and history: [docs/RESEARCH.md](docs/RESEARCH.md).
 
@@ -67,28 +68,47 @@ sudo ./tefi.py --status
 
 `--install` checks the image, backs up logfs to `tefi_backups/`, then
 copies the image to `logfs:\payload.efi` and arms one quest boot.
+Each time the launcher starts the application it arms 3 quest boots
+again, so the application runs on every boot until `--uninstall`.
 `--status` shows the launcher's lines from `/proc/last_kmsg`:
 
 ```
-toolsfv: launcher at 0xBC55B000, reset reason 0x41 -> 0x0 (Success)
-toolsfv: payload.efi: 16384 bytes, crc32 0x86DB17D2, renamed to payload.ran
-toolsfv: payload loaded at 0xBEBA0000, 0x4000 bytes, starting
+toolsfv: launcher at 0xBC550000, counter 0x2FA631B, reset reason 0x41 -> 0x0 (Success)
+toolsfv: keys 0x00 (Success), misc command "" (Success), reset reason before quest 0x14
+toolsfv: payload.efi: 16384 bytes, crc32 0x86DB17D2
+toolsfv: quest_param re-armed for 3 quest boots (Success)
+toolsfv: payload loaded at 0xBEB98000, 0x4000 bytes, starting
 toolsfv: payload returned Success
+toolsfv: reset reason 0x14 written back (Success)
 ```
 
-The application's console output is there too. `--status` only shows
-the current boot's lines, so check before the next reboot. To run it
-again, `--install` again. `--dry-run` checks everything and writes
-nothing. If a write fails, `tefi.py` says `WAS WRITTEN` and prints the
-`--restore` command for its backup.
+The application's lines with `toolsfv: ` are there too. `--status`
+only shows the current boot's lines, so check before the next reboot.
+`--dry-run` checks everything and writes nothing. If a write fails,
+`tefi.py` says `WAS WRITTEN` and prints the `--restore` command for
+its backup.
+
+## Skip the application
+
+Hold VolUp while the headset starts: the launcher doesn't start the
+application and the boot goes on through ABL. Any keys with VolUp or
+VolDown do the same, so Odin (VolUp+VolDown) and recovery
+(VolUp+Power) work as before; only VolDown+Power is left to the
+application. A command in the `misc` BCB (recovery, an update) skips
+it too. Neither a skipped boot nor a missing or broken `payload.efi`
+re-arms: after 3 such boots in a row the headset boots normally until
+the next `--install`. Whenever the application doesn't start
+or returns, the launcher writes the original reset reason back, so
+ABL boots as it would without toolsfv.
 
 ## Boot the stock kernel without ABL
 
 `ToolsFvPkg/Payloads/LinuxBoot` starts the kernel from `boot` with a
 captured device tree, its own `/init` and the `vendor_boot` ramdisk.
 `/init` loads the first-stage modules, writes the kernel log to
-`logfs:\linuxboot.log` and reboots; with busybox it gives a shell over
-USB instead, or boots Ubuntu from `/data`, see
+`logfs:\linuxboot.log` and reboots, which runs the payload again:
+hold VolUp for a normal boot and `--uninstall` there. With busybox it
+gives a shell over USB instead, or boots Ubuntu from `/data`, see
 [docs/SHELL.md](docs/SHELL.md). The build needs four
 files from this headset in `build/linux/` (not in git): `abl.dtb`
 (`/sys/firmware/fdt`), the `vendor_boot` partition (or just its
@@ -111,7 +131,7 @@ goes on through ABL.
 `Image.lzma`, `dtb`, `initrd` and `cmdline` from the `LINUXBOOT`
 partition (FAT on `sde45`) through the kernel's EFI stub;
 `scripts/build_efi_stub.py` builds these files. `--log` copies the
-payload's output to `logfs:\linuxboot.log`; delete it after reading.
+payload's output to `logfs:\linuxboot.log`, rewritten on every boot.
 
 ## Uninstall
 
@@ -131,8 +151,14 @@ and list new modules in `ToolsFvPkg/ToolsFvPkg.dsc`.
 - Print with `gST->ConOut`; the text goes to the UEFI log.
 - Loaded from memory: no DeviceHandle, FilePath or LoadOptions.
 - Don't call ExitBootServices unless you never return (LinuxBoot).
-- A crash resets into a normal boot; a hang needs a forced power-off.
-  It never runs twice.
+- It runs on every boot: a crash resets and runs it again, a hang
+  needs a forced power-off. Hold VolUp at power-on to get out.
+- Returning goes on to ABL in the same boot. Before that, wait until
+  no key is held and `Reset` ConIn (ABL reads the keys once right
+  after), and close every event and protocol you created: the
+  application is unloaded when it returns.
+- VolDown+Power reaches the application, for a menu for example.
+  Held for about 8 s it resets the PMIC.
 
 ## Tests
 
