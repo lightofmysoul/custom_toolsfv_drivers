@@ -1,13 +1,5 @@
 #include "LinuxBoot.h"
 
-#define UH_APP               0xC300C000
-#define UH_INIT              0
-#define UH_ADD_RAM           2
-#define UH_GUEST_REGION      4
-#define UH_GUEST_BASE        0xB1000000
-#define SEC_KASLR_INFO       0xB01FF000
-#define SEC_KASLR_MAGIC      0xCDEFCDEF
-#define SCM_PARAMETERS       10
 #define KM_APP               "keymaster"
 #define KM_GET_VERSION       0x200
 #define KM_SET_ROT           0x201
@@ -65,54 +57,52 @@ typedef struct {
   UINT32    AppMinor;
 } KM_VERSION_RESPONSE;
 
-STATIC EFI_GUID  mRamPartitionGuid  = RAM_PARTITION_PROTOCOL_GUID;
-STATIC EFI_GUID  mNormalBootingGuid = NORMAL_BOOTING_EVENT_GUID;
-STATIC EFI_GUID  mQseecomGuid       = QSEECOM_PROTOCOL_GUID;
-STATIC EFI_GUID  mVerifiedBootGuid  = VERIFIED_BOOT_PROTOCOL_GUID;
+STATIC EFI_GUID  mPartitionRecordGuid = PARTITION_RECORD_GUID;
+STATIC EFI_GUID  mRamPartitionGuid    = RAM_PARTITION_PROTOCOL_GUID;
+STATIC EFI_GUID  mQseecomGuid         = QSEECOM_PROTOCOL_GUID;
+STATIC EFI_GUID  mVerifiedBootGuid    = VERIFIED_BOOT_PROTOCOL_GUID;
 
 STATIC EFI_STATUS  mRootOfTrustStatus = EFI_NOT_STARTED;
 STATIC BOOLEAN     mRootOfTrustSent;
 
-UINT64
-CallSmc (
-  IN UINT64  Function,
-  IN UINT64  Arg1,
-  IN UINT64  Arg2,
-  IN UINT64  Arg3
-  )
-{
-  register UINT64  X0 __asm__ ("x0") = Function;
-  register UINT64  X1 __asm__ ("x1") = Arg1;
-  register UINT64  X2 __asm__ ("x2") = Arg2;
-  register UINT64  X3 __asm__ ("x3") = Arg3;
-  register UINT64  X4 __asm__ ("x4") = 0;
-  register UINT64  X5 __asm__ ("x5") = 0;
-
-  __asm__ volatile (
-    "dsb sy\n"
-    "smc #0\n"
-    : "+r" (X0), "+r" (X1), "+r" (X2), "+r" (X3), "+r" (X4), "+r" (X5)
-    :
-    : "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory"
-    );
-  return X0;
-}
-
 EFI_STATUS
-CallHyp (
-  IN  QCOM_SCM_PROTOCOL  *Scm,
-  IN  UINT32             SmcId,
-  IN  UINT32             ParamId,
-  IN  UINT64             Arg0,
-  OUT UINT64             *Results
+OpenPartition (
+  IN  CONST CHAR16           *Label,
+  OUT EFI_BLOCK_IO_PROTOCOL  **BlockIo
   )
 {
-  UINT64  Parameters[SCM_PARAMETERS];
+  EFI_HANDLE             *Handles;
+  UINTN                  Count;
+  UINTN                  Index;
+  EFI_PARTITION_ENTRY    *Entry;
+  EFI_BLOCK_IO_PROTOCOL  *Candidate;
+  EFI_STATUS             Status;
 
-  ZeroMem (Parameters, sizeof (Parameters));
-  ZeroMem (Results, SCM_RESULTS * sizeof (*Results));
-  Parameters[0] = Arg0;
-  return Scm->ScmSipSysCall (Scm, SmcId, ParamId, Parameters, Results);
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &Count, &Handles);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  *BlockIo = NULL;
+  for (Index = 0; Index < Count; Index++) {
+    if (EFI_ERROR (gBS->HandleProtocol (Handles[Index], &mPartitionRecordGuid, (VOID **)&Entry)) ||
+        EFI_ERROR (gBS->HandleProtocol (Handles[Index], &gEfiBlockIoProtocolGuid, (VOID **)&Candidate)) ||
+        Candidate->Media->RemovableMedia || !Candidate->Media->LogicalPartition ||
+        (StrnCmp (Entry->PartitionName, Label, ARRAY_SIZE (Entry->PartitionName)) != 0))
+    {
+      continue;
+    }
+
+    if (*BlockIo != NULL) {
+      *BlockIo = NULL;
+      break;
+    }
+
+    *BlockIo = Candidate;
+  }
+
+  gBS->FreePool (Handles);
+  return *BlockIo != NULL ? EFI_SUCCESS : EFI_NOT_FOUND;
 }
 
 EFI_STATUS
@@ -148,39 +138,6 @@ GetRamPartitions (
   return Status;
 }
 
-VOID
-StartUh (
-  IN  RAM_PARTITION_ENTRY  *Partitions,
-  IN  UINT32               Count,
-  OUT UINT64               *GuestBase,
-  OUT UINT64               *GuestSize
-  )
-{
-  UINT32  Index;
-  UINT64  Init;
-  UINT64  AddRam;
-  UINT64  Guest;
-
-  Init   = CallSmc (UH_APP, UH_INIT, 0, 0);
-  AddRam = 0;
-  for (Index = 0; Index < Count; Index++) {
-    AddRam |= CallSmc (UH_APP, UH_ADD_RAM, Partitions[Index].Base, Partitions[Index].AvailableLength);
-  }
-
-  *GuestBase = UH_GUEST_BASE;
-  *GuestSize = 0;
-  Guest      = CallSmc (UH_APP, UH_GUEST_REGION, (UINT64)(UINTN)GuestBase, (UINT64)(UINTN)GuestSize);
-  Log (
-    "linuxboot: uH init 0x%lx, %u RAM partitions 0x%lx, guest region 0x%lx: 0x%lx+0x%lx\n",
-    Init,
-    Count,
-    AddRam,
-    Guest,
-    *GuestBase,
-    *GuestSize
-    );
-}
-
 STATIC
 UINT32
 KeymasterCommand (
@@ -198,6 +155,7 @@ KeymasterCommand (
   return EFI_ERROR (Status) ? MAX_UINT32 : Response;
 }
 
+STATIC
 EFI_STATUS
 SetKeymasterRoot (
   IN QSEECOM_PROTOCOL        *Qseecom,
@@ -328,45 +286,5 @@ SetRootOfTrust (
   }
 
   mRootOfTrustStatus = Status;
-  return Status;
-}
-
-VOID
-WriteKaslrInfo (
-  VOID
-  )
-{
-  UINT32  *Info;
-
-  Info = (UINT32 *)(UINTN)SEC_KASLR_INFO;
-  ZeroMem (Info, SIZE_4KB);
-  Info[0] = SEC_KASLR_MAGIC;
-  WriteBackInvalidateDataCacheRange (Info, SIZE_4KB);
-}
-
-STATIC
-VOID
-EFIAPI
-IgnoreEvent (
-  IN EFI_EVENT  Event,
-  IN VOID       *Context
-  )
-{
-}
-
-EFI_STATUS
-SignalNormalBooting (
-  VOID
-  )
-{
-  EFI_EVENT   Event;
-  EFI_STATUS  Status;
-
-  Status = gBS->CreateEventEx (EVT_NOTIFY_SIGNAL, TPL_CALLBACK, IgnoreEvent, NULL, &mNormalBootingGuid, &Event);
-  if (!EFI_ERROR (Status)) {
-    gBS->SignalEvent (Event);
-    gBS->CloseEvent (Event);
-  }
-
   return Status;
 }

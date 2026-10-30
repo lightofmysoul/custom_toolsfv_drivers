@@ -9,13 +9,12 @@
 [Sources]
   LinuxBoot.h
   LinuxBoot.c
-  Android.c
   BootManager.c
-  Bundle.c
   EfiStub.c
   Files.c
   Font.c
   Log.c
+  Lzma.c
   MemoryMap.c
   Menu.c
   Platform.c
@@ -26,10 +25,8 @@
   MdePkg/MdePkg.dec
 
 [LibraryClasses]
-  ArmLib
   BaseLib
   BaseMemoryLib
-  CacheMaintenanceLib
   DevicePathLib
   PrintLib
   UefiApplicationEntryPoint

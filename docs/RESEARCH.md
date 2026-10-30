@@ -199,6 +199,13 @@ All on 2026-10-25, each stage flashed and verified on the headset.
     launcher's `keys 0x82`) → Ubuntu; VolDown+Power → Android
     (`payload returned Success`, 0x14 written back). Both eyes fused,
     the text readable.
+12. Bundles removed (2026-10-30, `LinuxBootPayload.efi` `d1ddca5e…`):
+    the stock-kernel and bundled EFI stub modes and
+    `build_linuxboot.py`; `build_efi_stub.py` took its initrd helpers
+    and builds the same files (`user_qsee.ko`'s build ID aside).
+    `LINUXBOOT` without `bundle.conf` and `linuxboot.efi`: Ubuntu as
+    before, os_version 0x38000 from the `boot` header, patch 0x29A2,
+    all three KeyMint commands 0, `/data` unlocked.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -320,10 +327,11 @@ from the panel center, the same rows (1760-2160), no distortion
 correction. That fuses as a plane a little ahead, and so does
 GopProbe's target placed the same way.
 
-## LinuxBoot payload (`ToolsFvPkg/Payloads/LinuxBoot`)
+## ABL's boot steps
 
-What ABL's `BootLinux` 0x14d30 does before the jump, and what the
-payload does:
+What ABL's `BootLinux` 0x14d30 does before the jump. LinuxBoot's
+stock-kernel mode (history 7, removed with the bundles) replayed it;
+through the EFI stub only the KeyMint part is left (Boot manager).
 
 - Layout (`UpdateBootParams`): variables `KernelBaseAddr` and
   `KernelSize` (`gQcomTokenSpaceGuid`, 0xA8000000 and 0x10000000);
@@ -332,11 +340,19 @@ payload does:
   `GZipPkgCheck` 0x16e10 adds a random physical offset
   (`KaslrGetAddr` 0x14750: (rand & 0x3F) << 15) and records it at
   0xB01FF000 (`kaslr_region`: magic 0xCDEFCDEF, offset). Neither
-  the kernel, its modules nor uH reads it. The payload uses offset 0
-  and writes the record.
+  the kernel, its modules nor uH reads it. The stock mode used offset
+  0 and wrote the record.
 - `ClearRticMpData` → `TxMpdatatoQhee` 0x3a290: SCM 0x02001901,
   param id 0x43, {kernel physical base, MP data 0, 0}, once per boot.
-  This DT has no `qcom,rtic-id`, so ABL never sends MP data.
+  This DT has no `qcom,rtic-id`, so ABL never sends MP data. Gunyah
+  handles it itself (`hypvm` `kp_notify_rtic_dtb_location` 0x3aeb4)
+  and keeps the first nonzero base for Qualcomm's kernel protection
+  (KP), which never starts here: its handlers are only registered
+  when the HypX module slot is free, and Samsung's uH takes it
+  (`hypx_register_callbacks` 0x6c70). The base's only reader, SMC
+  0x02001907 (`kp_fetch_mpdata_and_protect` 0x3b260) from
+  `qcom-scm.ko`, answers -3 on every boot, ABL's included
+  (`scm_mem_protection_init_do: SCM call failed 0, resp -3`).
 - `GetVmData` 0x3cb90: SCM 0x02000609, `Results[1]` is the hypervisor
   boot info ("Hyp version: 1"). Its DTBOs are already in the
   captured DT.
@@ -363,30 +379,24 @@ payload does:
   os_version comes from the `boot` header (+16); the patch level, with
   date support, from vbmeta's `com.android.build.boot.security_patch`
   ((Y * 16 - 32000) | D << 11 | M), else os_version & 0x7FF. The
-  build computes the digests and the patch level from `vbmeta.img`
-  and `vbmeta.digest`; the payload sends them after its point of no
-  return (once the milestone is sent, ABL couldn't set them again).
-  The TA overwrites the request buffer, so the payload logs what it
-  computed before sending.
+  TA overwrites the request buffer, so the payload logs what it
+  computed, not what came back.
 - After ExitBootServices: `DisableHypUartUsageForLogging` 0x3ce40
   (SMC 0x86000000) when the VM query worked, `PreparePlatformHardware`
   0x113d0 (clean, caches and MMU off), jump with x0 = DTB.
-- Not done: AVB, bksecapp `bl_boot_complete`, the logo, x1/x2 =
-  memory base/kernel offset (the kernel only warns about them).
+- Not done by the stock mode: AVB, bksecapp `bl_boot_complete`, the
+  logo, x1/x2 = memory base/kernel offset (the kernel only warns about
+  them).
 
-Inputs:
+The DTB is `/sys/firmware/fdt` captured on the headset, the DT ABL
+passed (it holds identifiers, so it stays in `build/linux`); the build
+takes the command line from its `bootargs` without `bootconfig` and
+with `log_buf_len=4M`, and drops the initrd properties. The kernel
+zeroed `kaslr-seed` in it, so there is no KASLR. The stock mode's
+initrd was our uncompressed cpio followed by the `vendor_boot` ramdisk
+read at boot (lz4, 13.8 MB), pinned by size and CRC32.
 
-- DTB: `/sys/firmware/fdt` captured on the headset, the DT ABL
-  passed (it holds identifiers, so it stays in `build/linux`). The
-  build drops `bootconfig`, sets `log_buf_len=4M` and zeroes the
-  initrd properties, which the payload fills in. The kernel zeroed
-  `kaslr-seed` in it, so there is no KASLR.
-- Initrd: our uncompressed cpio (`/init`, `/dev` nodes, the module
-  list), then the `vendor_boot` ramdisk read at boot (lz4, 13.8 MB).
-  The bundle pins its size and CRC32; any other `vendor_boot` → no
-  boot, back to ABL.
-
-`/init` (`Init/init.c`, no libc):
+## /init (`Init/init.c`, no libc)
 
 - Loads the modules in the order libmodprobe gives `modules.load`
   (hard deps reversed, soft pre/post deps), computed at build time.
@@ -421,7 +431,8 @@ drivers compare a firmware file with their chip at probe: before
 its check. With the firmware there the PD controller finds the chip's
 version (41) and skips the flash, as on Android.
 
-`msm_drm` crashed in run 8 only because `/init` passed no options:
+`msm_drm` crashed in the stock kernel's run 8 only because `/init`
+passed no options:
 without `msm_drm.dsi_display0`/`dsi_display1` (ABL's boot panels) both
 DSI displays request `dsi_prop` firmware, both callbacks bind at once
 and the second `ss_panel_init` adds a list entry twice. With them it
@@ -495,7 +506,9 @@ its identifier. Run 10's boot: identifier equal to vold's `ref`,
 ## Ubuntu from our boot
 
 The new_world image (`../dev/galaxy_xr_new_world`) boots with
-systemd as PID 1 straight from `rc`, without Android:
+systemd as PID 1 straight from `rc`, without Android. First done on
+the stock kernel (history 7, runs 13-19); our kernel's differences
+are in the next section.
 
 - No devtmpfs in this kernel, and systemd needs `/dev` to be a mount
   point: `rc` mounts a tmpfs on `/dev` before `mdev -s`, so it can be
@@ -576,9 +589,11 @@ then cnss defers the driver for cold boot calibration (Android's
 
 ## Our kernel through the EFI stub
 
-`--efi-stub`: the payload boots a kernel through its EFI stub from the
-`LINUXBOOT` partition. Both the stock GKI kernel and a
-`galaxyxr_defconfig` build of the Samsung kernel tree have one.
+The payload boots a kernel through its EFI stub from the `LINUXBOOT`
+partition, first in the bundle's `--efi-stub` mode, now as the boot
+manager. Both the stock GKI kernel and a `galaxyxr_defconfig` build of
+the Samsung kernel tree have one; the stock kernel hangs without
+ABL's uH setup.
 
 - `LINUXBOOT`: `pad` on LUN 4 (`sde45`, 223 MiB), FAT16 with 4 KiB
   sectors and clusters like logfs, labelled `LINUXBOOT`. In the PIT
@@ -598,10 +613,10 @@ then cnss defers the driver for cold boot calibration (Android's
   `efi=noruntime,novamap`: no runtime services, no
   `SetVirtualAddressMap`. 5.10 prints "installing virtual address map"
   either way.
-- None of ABL's steps: no uH calls, no RTIC kernel base, no hypervisor
-  boot info or UART handover, no KeyMint root of trust or milestone,
-  no `kaslr_region` record. No "normal booting" event, so DisplayDxe
-  switches the panels off at ExitBootServices.
+- Of ABL's steps only the KeyMint root of trust and milestone (for
+  `/data`): no uH calls, no RTIC kernel base, no hypervisor boot info
+  or UART handover, no `kaslr_region` record. No "normal booting"
+  event, so DisplayDxe switches the panels off at ExitBootServices.
 - Memory: the stub kernel takes RAM from the UEFI memory map only.
   That map lacks about 1 GiB of ABL's `/memory`, among it Samsung's
   debug region at 0x800000000-0x800B00000. `sec_log_buf` and the other
@@ -650,16 +665,13 @@ then cnss defers the driver for cold boot calibration (Android's
   and off (DisplayDxe switched them off at ExitBootServices); KWin
   takes the cards and leaves them off.
 - Run 8: only `vendor` mapped from `super`. `vendor_dlkm` holds the
-  stock kernel's modules, ours are in the initrd; the stock path still
-  maps and mounts both.
+  stock kernel's modules, ours are in the initrd; the stock path
+  mapped and mounted both.
 - Run 9: `LINUXBOOT` on `sde45`, the files copied from `sdd4`, which
   was then zeroed: the same boot, no failed unit, both DRM cards. The
   boot wrote to neither pad.
 
-## Boot manager (`LinuxBoot` without a bundle)
-
-`LoadBundle` returning Not Found (no `.bundle` section) runs
-`RunBootManager` (`BootManager.c`) instead of the bundle modes.
+## Boot manager (`BootManager.c`)
 
 - Entries: up to 32 `.conf` files in `\loader\entries`, the name
   without `.conf` (printable ASCII, under 64) is the id. Unknown keys
@@ -692,12 +704,12 @@ then cnss defers the driver for cold boot calibration (Android's
   after the choice, then `Reset`s ConIn so ABL reads no key; the
   screens are black when it ends. The choice replaces the one-shot
   entry; Android returns to ABL.
-- A `linux` entry: the kernel (`.lzma` through the bundle's LZMA
-  decoder), the initrds concatenated with each padded to 4 bytes, the
+- A `linux` entry: the kernel (`.lzma` through EDK2's LZMA decoder,
+  `Lzma.c`), the initrds concatenated with each padded to 4 bytes, the
   entry's `devicetree` or `\dtb` (FDT magic and size checked), and
   `\cmdline` + `options` under 2048 characters, then `BootLinux`
-  (`EfiStub.c`, shared with the bundle's EFI stub mode). An `.lzma`
-  under 13 bytes (its header) is refused before the decoder.
+  (`EfiStub.c`). An `.lzma` under 13 bytes (its header) is refused
+  before the decoder.
 - An `efi` entry: `LoadImage` from the read buffer without a device
   path. With `FileDevicePath (LINUXBOOT handle, path)` DxeCore's
   `CoreLoadImageCommon` 0x65dc gets Access Denied from the Security2
@@ -733,7 +745,7 @@ then cnss defers the driver for cold boot calibration (Android's
   once `SET_ROT` was sent the payload never returns: the boot manager
   writes the one-shot `android` and `LinuxBootEntryPoint` resets
   (`ResetSystem` without data keeps the reason), and the next boot
-  goes to ABL with a fresh TA. A bundle returning there just resets.
+  goes to ABL with a fresh TA.
 
 `scripts/test_boot_manager.c` compiles `Files.c`, `Sha256.c`,
 `Vbmeta.c` and `BootManager.c` against MdePkg's headers with a fake

@@ -101,42 +101,11 @@ the next `--install`. Whenever the application doesn't start
 or returns, the launcher writes the original reset reason back, so
 ABL boots as it would without toolsfv.
 
-## Boot the stock kernel without ABL
+## Boot Linux
 
-`ToolsFvPkg/Payloads/LinuxBoot` starts the kernel from `boot` with a
-captured device tree, its own `/init` and the `vendor_boot` ramdisk.
-`/init` loads the first-stage modules, writes the kernel log to
-`logfs:\linuxboot.log` and reboots, which runs the payload again:
-hold VolUp for a normal boot and `--uninstall` there. With busybox it
-gives a shell over USB instead, or boots Ubuntu from `/data`, see
-[docs/SHELL.md](docs/SHELL.md). The build needs four
-files from this headset in `build/linux/` (not in git): `abl.dtb`
-(`/sys/firmware/fdt`), the `vendor_boot` partition (or just its
-ramdisk), the `vbmeta` partition as `vbmeta.img` and
-`androidboot.vbmeta.digest` from `/proc/bootconfig` as
-`vbmeta.digest`.
-
-```
-scripts/build_linuxboot.py --vendor-ramdisk build/linux/vendor_boot.img
-sudo ./tefi.py --install LinuxBootPayload.efi
-sudo reboot
-```
-
-If `vendor_boot` no longer matches, the payload returns and the boot
-goes on through ABL.
-
-## Boot our own kernel
-
-`build_linuxboot.py --efi-stub` makes a payload that boots `Image` or
-`Image.lzma`, `dtb`, `initrd` and `cmdline` from the `LINUXBOOT`
-partition (FAT on `sde45`) through the kernel's EFI stub;
-`scripts/build_efi_stub.py` builds these files. `--log` copies the
-payload's output to `logfs:\linuxboot.log`, rewritten on every boot.
-
-## Boot manager
-
-`LinuxBootPayload.efi` as EDK2 builds it, without a bundle, is a boot
-manager for the `LINUXBOOT` partition:
+`ToolsFvPkg/Payloads/LinuxBoot` is a boot manager for the `LINUXBOOT`
+partition (FAT on `sde45`): it boots kernels through their EFI stub
+and starts other applications.
 
 - `\loader\entries\*.conf`: Boot Loader Spec entries with `title`,
   `version`, `sort-key`, `linux`, `initrd` (repeatable), `devicetree`,
@@ -171,6 +140,17 @@ one-shot `android` and resets instead of returning.
 sudo ./tefi.py --install LinuxBootPayload.efi
 ```
 
+`scripts/build_efi_stub.py` builds `Image.lzma`, `dtb`, `initrd` and
+`cmdline` for it from a `galaxyxr_defconfig` build of the Samsung
+kernel tree in `out/galaxyxr`. The initrd's `/init` loads the
+first-stage modules, writes the kernel log to `logfs:\linuxboot.log`
+and reboots, which boots it again: hold VolUp for a normal boot and
+`--uninstall` there. With busybox it gives a shell over USB instead,
+or boots Ubuntu from `/data`, see [docs/SHELL.md](docs/SHELL.md). The
+build needs three files from this headset in `build/linux/` (not in
+git): `abl.dtb` (`/sys/firmware/fdt`), the `vendor_boot` partition
+(or just its ramdisk) and the `vbmeta` partition as `vbmeta.img`.
+
 ## Uninstall
 
 `sudo ./tefi.py --uninstall` removes the application and disarms. The
@@ -185,15 +165,15 @@ and list new modules in `ToolsFvPkg/ToolsFvPkg.dsc`.
 `ToolsFvPkg/Payloads/GopProbe` is the reference for the display and
 the keys: it logs the GOP, draws an alignment target in both eyes
 (VolUp/VolDown move it, Power ends) and then chainloads
-`LINUXBOOT:\linuxboot.efi`, a copy of the LinuxBoot payload, so the
-boot still ends in Linux.
+`LINUXBOOT:\linuxboot.efi` (put a copy of the LinuxBoot payload
+there), so the boot still ends in Linux.
 
 - It runs in DXE before ABL, with all boot services: QcomBds.efi
   `BdsConnectAllDrivers` 0x12e3c dispatches the launcher, which starts
   the application.
 - Print with `gST->ConOut`; the text goes to the UEFI log.
 - Loaded from memory: no DeviceHandle, FilePath or LoadOptions.
-- Don't call ExitBootServices unless you never return (LinuxBoot).
+- Don't call ExitBootServices unless you never return.
 - It runs on every boot: a crash resets and runs it again, a hang
   needs a forced power-off. Hold VolUp at power-on to get out.
 - Returning goes on to ABL in the same boot. Before that, wait until
@@ -213,8 +193,9 @@ boot still ends in Linux.
 
 `scripts/test_check_toolsfv.py` and `scripts/test_init.py` (needs user
 namespaces) on the build host, and the boot manager's sources against
-fakes (the vbmeta part needs the `vbmeta` and `dtbo` partitions in
-`build/linux/`):
+fakes (the vbmeta part needs the `vbmeta` and `dtbo` partitions and
+`androidboot.vbmeta.digest` from `/proc/bootconfig` as `vbmeta.digest`
+in `build/linux/`):
 
 ```
 gcc -fshort-wchar -DEFIAPI= -I tools/edk2/MdePkg/Include -I tools/edk2/MdePkg/Include/X64 \

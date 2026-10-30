@@ -13,6 +13,15 @@
 #define VBMETA_LABEL      L"vbmeta"
 #define PATCH_PROPERTY    "com.android.build.boot.security_patch"
 #define PATCH_DATE_SIZE   10
+#define BOOT_LABEL        L"boot"
+#define BOOT_MAGIC        "ANDROID!"
+
+typedef struct {
+  UINT8     Magic[8];
+  UINT32    KernelSize;
+  UINT32    RamdiskSize;
+  UINT32    OsVersion;
+} BOOT_IMAGE_HEADER;
 
 STATIC
 UINT64
@@ -320,5 +329,33 @@ ReadVerifiedBootRoot (
     Root->Vbh[3],
     Status
     );
+  return Status;
+}
+
+EFI_STATUS
+ReadBootOsVersion (
+  OUT UINT32  *OsVersion
+  )
+{
+  EFI_BLOCK_IO_PROTOCOL  *BlockIo;
+  BOOT_IMAGE_HEADER      *Header;
+  EFI_STATUS             Status;
+
+  Status = OpenPartition (BOOT_LABEL, &BlockIo);
+  if (!EFI_ERROR (Status)) {
+    Status = ReadRange (BlockIo, 0, sizeof (*Header), (UINT8 **)&Header);
+  }
+
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  if (CompareMem (Header->Magic, BOOT_MAGIC, sizeof (Header->Magic)) == 0) {
+    *OsVersion = Header->OsVersion;
+  } else {
+    Status = EFI_UNSUPPORTED;
+  }
+
+  gBS->FreePool (Header);
   return Status;
 }

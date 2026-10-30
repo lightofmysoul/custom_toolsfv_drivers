@@ -1,13 +1,6 @@
 #include "LinuxBoot.h"
 
-#define KERNEL_PARTITION    L"pad"
-#define KERNEL_LABEL        L"LINUXBOOT"
-#define KERNEL_FILE         L"Image"
-#define PACKED_KERNEL_FILE  L"Image.lzma"
-#define DTB_FILE            L"dtb"
-#define INITRD_FILE         L"initrd"
-#define CMDLINE_FILE        L"cmdline"
-#define MAX_COMMAND_LINE    2048
+#define MAX_COMMAND_LINE  2048
 
 typedef struct {
   VENDOR_DEVICE_PATH          Vendor;
@@ -180,99 +173,5 @@ BootLinux (
     gBS->FreePool (Options);
   }
 
-  return Status;
-}
-
-EFI_STATUS
-BootEfiStub (
-  IN EFI_HANDLE         ImageHandle,
-  IN LINUX_BOOT_BUNDLE  *Bundle
-  )
-{
-  EFI_FILE_PROTOCOL  *Root;
-  UINT8              *Kernel;
-  UINTN              KernelSize;
-  UINTN              PackedSize;
-  UINT8              *Dtb;
-  UINTN              DtbSize;
-  UINT8              *Initrd;
-  UINTN              InitrdSize;
-  CHAR8              *CommandLine;
-  UINTN              Length;
-  KM_ROOT            KmRoot;
-  EFI_STATUS         Status;
-
-  Status = OpenFileSystem (KERNEL_PARTITION, KERNEL_LABEL, NULL, &Root);
-  if (EFI_ERROR (Status)) {
-    Log ("linuxboot: LINUXBOOT partition: %r\n", Status);
-    return Status;
-  }
-
-  Status = ReadKernelImage (Root, PACKED_KERNEL_FILE, &Kernel, &KernelSize, &PackedSize);
-  if (Status == EFI_NOT_FOUND) {
-    Status = ReadKernelImage (Root, KERNEL_FILE, &Kernel, &KernelSize, &PackedSize);
-  }
-
-  if (EFI_ERROR (Status)) {
-    Log ("linuxboot: kernel from LINUXBOOT: %r\n", Status);
-    Root->Close (Root);
-    return Status;
-  }
-
-  Status = ReadDtb (Root, DTB_FILE, &Dtb, &DtbSize);
-  if (EFI_ERROR (Status)) {
-    Log ("linuxboot: dtb from LINUXBOOT: %r\n", Status);
-    Root->Close (Root);
-    goto FreeKernel;
-  }
-
-  Initrd     = NULL;
-  InitrdSize = 0;
-  Status     = ReadFile (Root, INITRD_FILE, &Initrd, &InitrdSize);
-  if (Status == EFI_NOT_FOUND) {
-    Initrd = NULL;
-    Status = EFI_SUCCESS;
-  }
-
-  CommandLine = NULL;
-  Length      = 0;
-  if (!EFI_ERROR (Status)) {
-    Status = ReadCommandLine (Root, CMDLINE_FILE, &CommandLine, &Length);
-    if (Status == EFI_NOT_FOUND) {
-      CommandLine = NULL;
-      Status      = EFI_SUCCESS;
-    } else if (EFI_ERROR (Status) && (Initrd != NULL)) {
-      gBS->FreePool (Initrd);
-    }
-  }
-
-  Root->Close (Root);
-  if (EFI_ERROR (Status)) {
-    Log ("linuxboot: initrd or cmdline from LINUXBOOT: %r\n", Status);
-    goto FreeDtb;
-  }
-
-  Log (
-    "linuxboot: LINUXBOOT: packed kernel 0x%lx bytes, dtb 0x%lx, initrd 0x%lx, command line %lu characters\n",
-    PackedSize,
-    DtbSize,
-    InitrdSize,
-    Length
-    );
-
-  BundleKmRoot (Bundle, &KmRoot);
-  Status = BootLinux (ImageHandle, Kernel, KernelSize, Dtb, Initrd, InitrdSize, CommandLine, &KmRoot);
-  if (CommandLine != NULL) {
-    gBS->FreePool (CommandLine);
-  }
-
-  if (Initrd != NULL) {
-    gBS->FreePool (Initrd);
-  }
-
-FreeDtb:
-  gBS->FreePool (Dtb);
-FreeKernel:
-  gBS->FreePool (Kernel);
   return Status;
 }
