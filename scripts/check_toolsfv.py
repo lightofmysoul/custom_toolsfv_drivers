@@ -15,8 +15,8 @@ import tefi
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = ROOT / "tools/edk2/BaseTools/Source/C/bin"
-UEFI_DIR = ROOT.parent / "firmware/azci/UEFI"
-STOCK_LISTS = [UEFI_DIR / name for name in (
+STOCK_DIR = ROOT / "testdata/azci"
+STOCK_LISTS = [STOCK_DIR / name for name in (
     "uefi.fv.report.txt", "uefi.fv.guids.csv", "imagefv.fv.report.txt", "imagefv.fv.guids.csv")]
 
 PARTITION_SIZE = 0x200000

@@ -1,0 +1,89 @@
+        Type         |        Subtype        |   Base   |   Size   |  CRC32   |   Name 
+ Image               | UEFI                  | 00000000 | 00801138 | 9101F54E |  UEFI image
+ Volume              | FFSv2                 | 00000000 | 00800000 | 3036FE99 | - 8C8CE578-8A3D-4F1C-9935-896185C32DD3
+ File                | Volume image          | 00000048 | 002667BF | BFB9DBC5 | -- 072BE68A-6EC0-B209-9B83-276F017EBEAA
+ Section             | GUID defined          | 00000060 | 002667A7 | 438F2483 | --- EE4E5898-3914-4259-9D6E-DC7BD79403CF
+ Section             | Raw                   |   N/A    | 00000004 | CA4DE08B | ---- Raw section
+ Section             | Volume image          |   N/A    | 00304004 | 9FB8CA78 | ---- Volume image section
+ Volume              | FFSv2                 |   N/A    | 00304000 | 0FEC699F | ----- A8169396-D0F7-49CB-890A-25E1A9767406
+ File                | Freeform              |   N/A    | 00022B99 | 0B674C42 | ------ 3E5584ED-05D4-4267-9048-0D47F76F4248 | download.jpg
+ Section             | UI                    |   N/A    | 0000001E | B9919246 | ------- UI section
+ Section             | Raw                   |   N/A    | 00022B61 | C42DC0CB | ------- Raw section
+ File                | Freeform              |   N/A    | 0001E9C0 | 622A3892 | ------ 4753E815-DDD8-402D-BF69-9B8C4EB7573E | download_error.jpg
+ Section             | UI                    |   N/A    | 0000002A | 851EA542 | ------- UI section
+ Section             | Raw                   |   N/A    | 0001E97C | A373B581 | ------- Raw section
+ File                | Freeform              |   N/A    | 00073D4C | 2ADA3ED4 | ------ 03DED53E-BECD-428F-9F79-5ABA64C58445 | warning.jpg
+ Section             | UI                    |   N/A    | 0000001C | ECC6B80E | ------- UI section
+ Section             | Raw                   |   N/A    | 00073D18 | 755EFC59 | ------- Raw section
+ File                | Freeform              |   N/A    | 0004D709 | E1F95554 | ------ 8B86CD38-C772-4FCF-85AA-345B2B3C1AB4 | device_lock.jpg
+ Section             | UI                    |   N/A    | 00000024 | B13DE681 | ------- UI section
+ Section             | Raw                   |   N/A    | 0004D6CD | 845949CC | ------- Raw section
+ File                | Freeform              |   N/A    | 000A006A | AA29AF79 | ------ 3FD97907-93F1-4349-AF3C-3B68B0A5E626 | device_unlock.jpg
+ Section             | UI                    |   N/A    | 00000028 | 19EADA68 | ------- UI section
+ Section             | Raw                   |   N/A    | 000A002A | DDCED2D5 | ------- Raw section
+ File                | Freeform              |   N/A    | 000345B5 | CBB17FD2 | ------ E2EA5A4F-98BD-4203-AB49-399505DDFB7D | secure_error.jpg
+ Section             | UI                    |   N/A    | 00000026 | 5F384396 | ------- UI section
+ Section             | Raw                   |   N/A    | 00034575 | A4BE079F | ------- Raw section
+ File                | Freeform              |   N/A    | 0007CD1E | 98778120 | ------ C72FB1A9-5527-4E13-BAC4-F671D0330145 | warning_svb.jpg
+ Section             | UI                    |   N/A    | 00000024 | 01DE6944 | ------- UI section
+ Section             | Raw                   |   N/A    | 0007CCE2 | F2EFB548 | ------- Raw section
+ File                | Freeform              |   N/A    | 000201B4 | E1037FA2 | ------ 8A172122-1588-45C0-B8FC-F81B9CB143ED | orange_state.jpg
+ Section             | UI                    |   N/A    | 00000026 | 4D607DB5 | ------- UI section
+ Section             | Raw                   |   N/A    | 00020174 | 55E8871E | ------- Raw section
+ File                | Freeform              |   N/A    | 0001B69C | 302AAB6A | ------ 98350B48-6E70-48F3-B71E-3063465D9688 | orange_state_CHN.jpg
+ Section             | UI                    |   N/A    | 0000002E | DAB75473 | ------- UI section
+ Section             | Raw                   |   N/A    | 0001B654 | 723D48A9 | ------- Raw section
+ File                | Freeform              |   N/A    | 0001E4C7 | 86631F60 | ------ C1D146B2-785D-42B6-B8CF-AA8D60B49613 | orange_state_KOR.jpg
+ Section             | UI                    |   N/A    | 0000002E | C57BC181 | ------- UI section
+ Section             | Raw                   |   N/A    | 0001E47F | C0B871AA | ------- Raw section
+ File                | Freeform              |   N/A    | 00013C3D | 438B74A3 | ------ 8675156C-3BD5-4FBA-AD60-05769D69CDD9 | custom_logo.jpg
+ Section             | UI                    |   N/A    | 00000024 | 5436B777 | ------- UI section
+ Section             | Raw                   |   N/A    | 00013C01 | 90170EF7 | ------- Raw section
+ File                | Freeform              |   N/A    | 0000F470 | 39881EBA | ------ 87309593-4293-49EE-81FE-2CE3662B3872 | custom_logo_CHN.jpg
+ Section             | UI                    |   N/A    | 0000002C | FFE0DFAE | ------- UI section
+ Section             | Raw                   |   N/A    | 0000F42C | 576BDFE3 | ------- Raw section
+ File                | Freeform              |   N/A    | 00012AAE | F2C9220D | ------ 5BB8DFAF-8AE7-49FF-B4B3-DB973E0C166E | custom_logo_KOR.jpg
+ Section             | UI                    |   N/A    | 0000002C | E02C4A5C | ------- UI section
+ Section             | Raw                   |   N/A    | 00012A6A | 0574440F | ------- Raw section
+ File                | Freeform              |   N/A    | 00002179 | 61FBC282 | ------ A7D4E32E-0BE2-478F-AC09-7ADBF3A93A48 | SUD_0.jpg
+ Section             | UI                    |   N/A    | 00000018 | E0B6A975 | ------- UI section
+ Section             | Raw                   |   N/A    | 00002149 | 796BD344 | ------- Raw section
+ File                | Freeform              |   N/A    | 00001FE6 | 63F5974F | ------ 024351B9-EB38-4878-857A-DE1EB03CFE4A | SUD_1.jpg
+ Section             | UI                    |   N/A    | 00000018 | 7B13E51A | ------- UI section
+ Section             | Raw                   |   N/A    | 00001FB6 | A177C928 | ------- Raw section
+ File                | Freeform              |   N/A    | 000021D8 | A5F53BFF | ------ 9671A2E0-4924-4731-81D7-54B52B101700 | SUD_2.jpg
+ Section             | UI                    |   N/A    | 00000018 | 0C8D37EA | ------- UI section
+ Section             | Raw                   |   N/A    | 000021A8 | F8AB4BAB | ------- Raw section
+ File                | Freeform              |   N/A    | 0000223D | 5B62A29D | ------ 2813C753-16D7-4E5B-84EE-42349ECCFE1F | SUD_3.jpg
+ Section             | UI                    |   N/A    | 00000018 | 97287B85 | ------- UI section
+ Section             | Raw                   |   N/A    | 0000220D | CBE1701A | ------- Raw section
+ File                | Freeform              |   N/A    | 00002175 | 822A65A2 | ------ B643EBEF-3CDC-4FC6-83C5-93AE3F456ED1 | SUD_4.jpg
+ Section             | UI                    |   N/A    | 00000018 | E3B0920A | ------- UI section
+ Section             | Raw                   |   N/A    | 00002145 | 3943F842 | ------- Raw section
+ File                | Freeform              |   N/A    | 000021CD | 11AED2CA | ------ C515CC78-8ED2-4BDD-9121-D0E43CD5CE86 | SUD_5.jpg
+ Section             | UI                    |   N/A    | 00000018 | 7815DE65 | ------- UI section
+ Section             | Raw                   |   N/A    | 0000219D | FFE38218 | ------- Raw section
+ File                | Freeform              |   N/A    | 000021A3 | DD07DEEF | ------ 23082BE1-8D0F-4105-9159-5B3A23FD74C6 | SUD_6.jpg
+ Section             | UI                    |   N/A    | 00000018 | 0F8B0C95 | ------- UI section
+ Section             | Raw                   |   N/A    | 00002173 | 7BCE67F7 | ------- Raw section
+ File                | Freeform              |   N/A    | 000020D0 | 7B902EAC | ------ 7B6E3240-CF24-4422-A11A-52FD46E81410 | SUD_7.jpg
+ Section             | UI                    |   N/A    | 00000018 | 942E40FA | ------- UI section
+ Section             | Raw                   |   N/A    | 000020A0 | 440AC9DB | ------- Raw section
+ File                | Freeform              |   N/A    | 0000221B | B802D932 | ------ CBD40278-35AE-4660-B8E8-349133A5A7E7 | SUD_8.jpg
+ Section             | UI                    |   N/A    | 00000018 | E6BADF8B | ------- UI section
+ Section             | Raw                   |   N/A    | 000021EB | F88405F0 | ------- Raw section
+ File                | Freeform              |   N/A    | 000021C9 | 32141718 | ------ AE3C2B84-B490-49C2-B9C2-8D0DFCB298E1 | SUD_9.jpg
+ Section             | UI                    |   N/A    | 00000018 | 7D1F93E4 | ------- UI section
+ Section             | Raw                   |   N/A    | 00002199 | 08264EE8 | ------- Raw section
+ File                | Freeform              |   N/A    | 000020D7 | F59C87B4 | ------ E27D6FB0-F4F4-4449-9913-7E040F97ECDA | SUD_10.jpg
+ Section             | UI                    |   N/A    | 0000001A | 13FF87ED | ------- UI section
+ Section             | Raw                   |   N/A    | 000020A3 | AC22FF10 | ------- Raw section
+ File                | Freeform              |   N/A    | 00003792 | 3060DAC6 | ------ 30485309-D9D5-4251-84C1-261827B94D62 | android_logo.jpg
+ Section             | UI                    |   N/A    | 00000026 | 5422B215 | ------- UI section
+ Section             | Raw                   |   N/A    | 00003752 | AF70F426 | ------- Raw section
+ File                | Freeform              |   N/A    | 00005DDB | 3DC2137B | ------ 4195141A-726A-4C00-A65C-8D159ECBFCE3 | setting_logo.jpg
+ Section             | UI                    |   N/A    | 00000026 | 507540FB | ------- UI section
+ Section             | Raw                   |   N/A    | 00005D9B | 87FB181D | ------- Raw section
+ Free space          |                       |   N/A    | 00000480 | 21824D90 | ------ Volume free space
+ Free space          |                       | 00266808 | 005997F8 | D722DEFB | -- Volume free space
+ Padding             | Non-empty             | 00800000 | 00001138 | 2780AF21 | - Padding

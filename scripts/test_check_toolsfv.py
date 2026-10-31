@@ -8,7 +8,7 @@ import tempfile
 import build_stage1 as build
 import check_toolsfv as check
 
-STOCK_DRIVER = build.ROOT.parent / "firmware/azci/UEFI/modules/FvSimpleFileSystem.efi"
+STOCK_DRIVER = build.ROOT / "testdata/azci/FvSimpleFileSystem.efi"
 DRIVER_FILE = "5E0F3C9A-6B4D-4C55-9C51-0B8C2B1D7E11"
 SECOND_FV_IMAGE = "0F9C1B5E-8E21-4C5F-A0B4-3E8D6F7A9C12"
 STOCK_DXE_CORE = "D6A2CB7F-6A18-4E2F-B43B-9920A733700A"

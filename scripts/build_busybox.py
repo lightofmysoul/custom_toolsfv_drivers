@@ -52,7 +52,8 @@ def musl_cc():
 
 
 def make(src, *args, **kwargs):
-    subprocess.run(["make", "-C", src, f"HOSTCC={LLVM / 'clang'}", *args], check=True, **kwargs)
+    env = dict(os.environ, SOURCE_DATE_EPOCH=str(int((src / "Makefile").stat().st_mtime)))
+    subprocess.run(["make", "-C", src, f"HOSTCC={LLVM / 'clang'}", *args], check=True, env=env, **kwargs)
 
 
 def main():

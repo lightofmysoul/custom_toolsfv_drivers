@@ -1159,7 +1159,8 @@ apriori file.
 - Policy: outer FV holds only FV_IMAGE → LZMA, inner FV only
   FREEFORM/DRIVER, no unknown GUIDED sections, FV names from ext
   headers, GUIDs and UI names unique and not stock
-  (`firmware/azci/UEFI/*.report.txt`, `*.csv`).
+  (UEFIExtract's reports and GUID lists of the stock `uefi` and
+  `imagefv`, in `testdata/azci/`).
 - Cross-checks with EDK2 `VolInfo`, `LzmaCompress -d`, `uefiextract`.
 - PE32 of each driver: the full PE check of `tefi.py` (see tefi.py
   internals), plus subsystem EFI_BOOT_SERVICE_DRIVER. It accepts all
