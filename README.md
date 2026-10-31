@@ -20,8 +20,12 @@ Research notes, internals and history: [docs/RESEARCH.md](docs/RESEARCH.md).
 - Galaxy XR on firmware I610UEU2AZCI (the only tested version).
 - Linux on the headset with root, Python 3, `fsck.fat`.
 - Build host: the `tools/edk2` submodule, clang and lld of the same
-  LLVM version, Python 3; `uefiextract` and the stock FV lists in
-  `../firmware/azci/UEFI` for a full image check.
+  LLVM version, Python 3, `make`; `uefiextract` and the stock FV
+  lists in `../firmware/azci/UEFI` for a full image check.
+- For `LINUXBOOT` also `llvm-strip` of that LLVM, `lz4`, `zstd`,
+  `fdtget` (dtc) and `tar` with xz and bzip2, and internet access
+  once: `build_busybox.py` downloads busybox and Bootlin's musl
+  toolchain.
 
 ## Build
 

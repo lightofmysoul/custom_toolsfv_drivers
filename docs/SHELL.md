@@ -16,6 +16,8 @@ one-shot on `LINUXBOOT`. The same boot can also start
   the Ubuntu setup), and `socat` or OpenBSD `nc`.
 - A `galaxyxr_defconfig` build of `../opensource_drops/samsung_kernel`
   in its `out/galaxyxr` (`--kernel-tree`, `--kernel-out`).
+- `lz4`, `zstd`, `fdtget` (dtc) and `tar` with xz and bzip2 on this
+  machine, besides the [README](../README.md#requirements)'s tools.
 - This headset's `vendor_boot` partition in `build/linux/` (not in
   git), saved on its normal system:
 
