@@ -259,6 +259,9 @@ All on 2026-10-25, each stage flashed and verified on the headset.
 17. Aliases (2026-10-31, `LinuxBootPayload.efi` `90fea456…`): paths
     without a leading `/` resolve through `/aliases` as in ABL, where
     the fragment used to be skipped.
+18. `user_qsee.ko` from `initramfs/` (2026-10-31, initrd `bfc90adc…`):
+    built against our kernel in a fixed directory, so the initrd comes
+    out the same from build to build; `/data` unlocked as before.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -662,13 +665,17 @@ kept), loaded from `/vendor/firmware_mnt/image` (`apnhlos`, vfat):
 - Distinguished name `alt.<64 hex>.skeymast`, 77 bytes. The kernel's
   `qseecom_start_app` (`smcinvoke_kernel.c`) passes a 64-byte buffer
   to `IQSEEComCompatAppLoader.loadFromBuffer` and fails with
-  `SMCI_OBJECT_ERROR_SIZE_OUT`. `../dev/qsee_cli/user_qsee.ko`
-  (outside this repo, built the `user_smc` way) does the same with
-  256 bytes: client env (`get_client_env_object`), loader UID 122,
+  `SMCI_OBJECT_ERROR_SIZE_OUT`, and this kernel has no
+  `/dev/qseecom`. `initramfs/user_qsee.c` (`/dev/qsee`, from
+  `../dev/qsee_cli`, which still serves the stock kernel) does the same
+  with 256 bytes: client env (`get_client_env_object`), loader UID 122,
   `lookupTA` or `loadFromBuffer` with the image from
   `firmware_request_from_smcinvoke`, then `sendRequest`. Objects made
   in kernel context must be invoked from it (a userspace ioctl on
-  them oopses) and released before the process's files go away.
+  them oopses) and released before the process's files go away. The
+  build compiles it against our kernel in `build/linux/user_qsee`:
+  its build ID follows the directory, so a fixed one keeps the
+  initrd the same from build to build.
 - Requests: `[u64 length][DER]` in 102528-byte in and out buffers.
   `KM_INDATA ::= SEQUENCE { ver 3, km_ver 100, cmd, pid INTEGER,
   int0 [0], long0 [1], long1 [2] INTEGER OPTIONAL, bin0 [3], bin1 [4],

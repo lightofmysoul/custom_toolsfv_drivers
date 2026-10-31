@@ -28,8 +28,6 @@ one-shot on `LINUXBOOT`. The same boot can also start
   `build/` and checks them against their SHA-256. The same toolchain
   builds `map_super`, `panels_off` and `unlock_data` (`--musl-cc` for
   another).
-- For `/data`: `../dev/qsee_cli` with `user_qsee.c` and its Makefile,
-  which the build compiles against this kernel.
 
 ## Build and launch
 
@@ -37,11 +35,11 @@ one-shot on `LINUXBOOT`. The same boot can also start
 scripts/build_busybox.py
 scripts/build_efi_stub.py --recovery-modules --busybox build/busybox/busybox \
     --vendor-ramdisk build/linux/vendor_boot.img \
-    --qsee-source ../dev/qsee_cli --rootimg
+    --data --rootimg
 ```
 
-Leave out `--qsee-source` (and `--rootimg`) for a boot that doesn't
-touch `/data`. Copy `build/linux/LINUXBOOT` onto `LINUXBOOT`
+Leave out `--data` (and `--rootimg`) for a boot that doesn't touch
+`/data`. Copy `build/linux/LINUXBOOT` onto `LINUXBOOT`
 (`/dev/sde45`, for example mounted at `/efi`): a directory named
 after the kernel release with `Image.lzma`, `initrd` and `dtbs`, and
 the entries `loader/entries/shell-RELEASE.conf` and, with

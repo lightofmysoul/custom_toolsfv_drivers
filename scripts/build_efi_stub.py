@@ -20,6 +20,8 @@ KERNEL_TREE = ROOT.parent / "opensource_drops/samsung_kernel"
 EFI_ARGUMENTS = "efi=noruntime,novamap"
 FAT_CAPACITY = 57035 * 4096
 QSEE_MODULE = "user_qsee"
+QSEE_BUILD = LINUX / QSEE_MODULE
+QSEE_KBUILD = f"obj-m += {QSEE_MODULE}.o\nccflags-y += -I$(srctree)/drivers/soc/qcom\n"
 LOG_BUF_LEN = "log_buf_len=4M"
 DT_DIRS = ("vendor/qcom", "samsung/xrvst2")
 DT_DIR = "dtbs"
@@ -238,13 +240,12 @@ def kernel_modules(tree, out, release, work):
     return files, builtin
 
 
-def qsee_module(tree, out, source, work):
-    module = work / QSEE_MODULE
-    module.mkdir()
-    for name in (f"{QSEE_MODULE}.c", "Makefile"):
-        shutil.copy(source / name, module / name)
-    kernel_make(tree, out, f"M={module}", "modules")
-    return module / f"{QSEE_MODULE}.ko"
+def qsee_module(tree, out):
+    QSEE_BUILD.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(INIT_DIR / f"{QSEE_MODULE}.c", QSEE_BUILD)
+    (QSEE_BUILD / "Kbuild").write_text(QSEE_KBUILD)
+    kernel_make(tree, out, f"M={QSEE_BUILD}", "modules")
+    return QSEE_BUILD / f"{QSEE_MODULE}.ko"
 
 
 def boot_entry(name, release, title, options):
@@ -276,9 +277,9 @@ def main():
     parser.add_argument("--busybox", type=pathlib.Path,
                         help="static aarch64 busybox: /init then starts busybox init with the USB network shell "
                              "and mounts vendor; the entry is shell-RELEASE, without it log-RELEASE")
-    parser.add_argument("--qsee-source", type=pathlib.Path,
-                        help=f"directory with {QSEE_MODULE}.c and its Makefile, built against this kernel: the "
-                             "shell then unlocks and mounts /data read-only")
+    parser.add_argument("--data", action="store_true",
+                        help=f"add {QSEE_MODULE}.ko (built against this kernel in {QSEE_BUILD.relative_to(ROOT)}) "
+                             "and unlock_data: the shell then unlocks and mounts /data read-only")
     parser.add_argument("--rootimg", nargs="?", const=UBUNTU_IMAGE, metavar="IMAGE",
                         help=f"also write the entry ubuntu-RELEASE, which boots this ext4 image on /data with "
                              f"systemd (toolsfv.rootimg=, default {UBUNTU_IMAGE}); the initrd then has all of "
@@ -292,10 +293,10 @@ def main():
     parser.add_argument("--append", action="append", default=[], metavar="ARG", help="extra kernel argument")
     args = parser.parse_args()
     out = args.kernel_out or args.kernel_tree / "out/galaxyxr"
-    if args.qsee_source and not args.busybox:
-        raise SystemExit("--qsee-source needs --busybox")
-    if args.rootimg and not args.qsee_source:
-        raise SystemExit("--rootimg needs --qsee-source")
+    if args.data and not args.busybox:
+        raise SystemExit("--data needs --busybox")
+    if args.rootimg and not args.data:
+        raise SystemExit("--rootimg needs --data")
     if args.rootimg and any(char.isspace() or char == '"' for char in args.rootimg):
         raise SystemExit("--rootimg: the kernel command line can't carry spaces or quotes")
 
@@ -323,8 +324,8 @@ def main():
         else:
             modules, late = module_order(files, load_list, blocked), []
         shell = shell_entries(work, args.busybox, musl_cc) if args.busybox else []
-        if args.qsee_source:
-            shell += data_entries(work, musl_cc, qsee_module(args.kernel_tree, out, args.qsee_source, work))
+        if args.data:
+            shell += data_entries(work, musl_cc, qsee_module(args.kernel_tree, out))
         shipped = modules + late
         if args.rootimg:
             shipped = sorted(name.removeprefix(MODULE_DIR) for name in files if name.endswith(".ko") and
