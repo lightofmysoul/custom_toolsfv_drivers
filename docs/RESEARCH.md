@@ -776,11 +776,14 @@ are in the next section.
   it (`RuntimeWatchdogSec=10s`).
 - f2fs mounts read-write with `noatime,inlinecrypt` and the defaults
   otherwise (not Android's `fsync_mode=nobarrier`, `reserve_root`).
-- On shutdown systemd can't remount `/data` read-only (the loop
-  device's file is open; its `/run/shutdown/mounts` bind is already
-  gone, ENOENT) and only syncs. Android mounts it fine afterwards.
-  Android logs `F2FS-fs: Node block address is NULL` on normal boots
-  too.
+- On shutdown `/data` can't be remounted read-only or unmounted: the
+  loop device holds the image. systemd 261 moves it to
+  `/run/shutdown/mounts`, enters its exitrd and there unmounts
+  `/oldroot/run` (taking `/data` along, hence ENOENT on that path
+  later) and `/oldroot`, then detaches the loop, which releases
+  `/data`: `userdata` is removed before the reboot (both shutdowns on
+  2026-10-31). Android mounts it fine afterwards. Android logs
+  `F2FS-fs: Node block address is NULL` on normal boots too.
 - The image's own services still expect new_world's `/.oldroot`:
   `qca-bt-bridge` reads `/.oldroot/vendor/firmware` and the BT
   address in `/.oldroot/mnt/vendor/efs`. Not provided: only
