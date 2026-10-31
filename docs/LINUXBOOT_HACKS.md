@@ -13,8 +13,9 @@ and `GetDisplayCmdline`). Not listed: our own options, such as
 `toolsfv.rootimg=` for the initramfs and `toolsfv.keymint=`
 ([Root of trust](#root-of-trust)), and the static defaults the
 entries take from the base trees' `bootargs` and from `vendor_boot`'s
-command line (`build_efi_stub.py` `VENDOR_OPTIONS`). Keep the tables in
-sync with `Hacks.c`, `build_efi_stub.py` and the kernel config.
+command line (`initramfs/build_linuxboot.py` `VENDOR_OPTIONS`). Keep
+the tables in sync with `Hacks.c`, `initramfs/build_linuxboot.py` and
+the kernel config.
 "Reader" is the part of our kernel that parses the option: built-in
 code, or one of the modules it loads. Values that differ per unit
 aren't listed.
@@ -36,7 +37,7 @@ compared as the kernel does (`Hacks.c`; for the panel ones see
 
 Static: set by ABL and parsed by our kernel, but the same in every one
 of our boots (normal ones, no UART jig, never `recovery` or a charger
-boot). `build_efi_stub.py` writes them into the entries
+boot). `initramfs/build_linuxboot.py` writes them into the entries
 (`ABL_OPTIONS`); they could go into the kernel's `CONFIG_CMDLINE`:
 
 | Option | Reader | ABL's source |

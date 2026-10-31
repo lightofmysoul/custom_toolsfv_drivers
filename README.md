@@ -24,8 +24,8 @@ Research notes, internals and history: [docs/RESEARCH.md](docs/RESEARCH.md).
   check.
 - For `LINUXBOOT` also `llvm-strip` of that LLVM, `lz4`, `zstd`,
   `fdtget` (dtc) and `tar` with xz and bzip2, and internet access
-  once: `build_busybox.py` downloads busybox and Bootlin's musl
-  toolchain.
+  once: `initramfs/build_busybox.py` downloads busybox and Bootlin's
+  musl toolchain.
 
 ## Build
 
@@ -36,19 +36,20 @@ git -C tools/edk2 submodule update --init --depth 1 \
     MdePkg/Library/BaseFdtLib/libfdt \
     MdePkg/Library/MipiSysTLib/mipisyst \
     MdeModulePkg/Library/BrotliCustomDecompressLib/brotli
-make -C tools/edk2/BaseTools
-scripts/build_launcher.py
-scripts/check_toolsfv.py build/launcher/toolsfv_launcher.img
-sha256sum build/launcher/toolsfv_launcher.img
+make
+make check
 ```
 
-`build/` holds only what the scripts make and can be deleted. Set
-`CLANGDWARF_BIN` if LLVM is not in `/usr/lib/llvm/23/bin/`. The image is
-`build/launcher/toolsfv_launcher.img`; an example application is
-`build/edk2/RELEASE_CLANGDWARF/AARCH64/HelloPayload.efi`. Only flash an
-image the checker passes, by the sha256 printed here: the mount runs on
-every boot, before Android and download mode, so a bad image can make
-the headset unbootable.
+`make` builds EDK2's BaseTools once, then `ToolsFvPkg`: the image
+`build/toolsfv_launcher.img` (the FV of `ToolsFvPkg/ToolsFvPkg.fdf`,
+padded to the 2 MiB partition) and the applications in
+`build/edk2/RELEASE_CLANGDWARF/AARCH64/`, such as `HelloPayload.efi`
+and `LinuxBootPayload.efi`. `make check` runs the checker on the image
+and prints its sha256. `build/` holds only what the build makes and
+can be deleted. Set `CLANGDWARF_BIN` if LLVM is not in
+`/usr/lib/llvm/23/bin/`. Only flash an image the checker passes, by
+the sha256 printed here: the mount runs on every boot, before Android
+and download mode, so a bad image can make the headset unbootable.
 
 ## Install the launcher (once)
 
@@ -160,7 +161,7 @@ one-shot `android` and resets instead of returning.
 sudo ./tefi.py --install LinuxBootPayload.efi
 ```
 
-`scripts/build_efi_stub.py` makes a tree to copy onto `LINUXBOOT`
+`initramfs/build_linuxboot.py` makes a tree to copy onto `LINUXBOOT`
 from a `galaxyxr_defconfig` build of the Samsung kernel tree in
 `out/galaxyxr`: `RELEASE/Image.lzma`, `initrd` and `dtbs` (the
 build's base trees and board overlays; `RELEASE` is the kernel
@@ -218,19 +219,12 @@ there), so the boot still ends in Linux.
 
 ## Tests
 
-`scripts/test_check_toolsfv.py` and `scripts/test_init.py` (needs user
-namespaces and `strace`) on the build host, and the boot manager's sources against
-fakes (needs `dtc`; the vbmeta part needs the `vbmeta` and `dtbo`
-partitions and `androidboot.vbmeta.digest` from `/proc/bootconfig` as
-`vbmeta.digest`, this firmware's in `testdata/azci/`):
-
-```
-L=tools/edk2/MdePkg/Library/BaseFdtLib/libfdt/libfdt
-gcc -Wno-discarded-qualifiers -fshort-wchar -DEFIAPI= -I tools/edk2/MdePkg/Include \
-    -I tools/edk2/MdePkg/Include/X64 -I ToolsFvPkg/Payloads/LinuxBoot -I $L -o build/test_boot_manager \
-    scripts/test_boot_manager.c scripts/test_fdt_lib.c $L/fdt*.c
-build/test_boot_manager testdata/azci/vbmeta.img testdata/azci/dtbo.img testdata/azci/vbmeta.digest
-```
+`make test` on the build host: the boot manager's sources against
+fakes (needs `dtc`; the vbmeta part reads the `vbmeta` and `dtbo`
+partitions and `androidboot.vbmeta.digest` from `/proc/bootconfig`,
+this firmware's in `testdata/azci/`) and the checker against its test
+images. `initramfs/test_init.py` tests `/init` (needs user namespaces
+and `strace`).
 
 On the headset (copies and loop devices only):
 

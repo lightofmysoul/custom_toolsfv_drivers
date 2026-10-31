@@ -18,17 +18,17 @@ one-shot on `LINUXBOOT`. The same boot can also start
   in its `out/galaxyxr` (`--kernel-tree`, `--kernel-out`).
 - `lz4`, `zstd`, `fdtget` (dtc) and `tar` with xz and bzip2 on this
   machine, besides the [README](../README.md#requirements)'s tools.
-- Internet access the first time: `build_busybox.py` downloads
-  Bootlin's aarch64 musl toolchain and the busybox 1.38.0 release into
-  `build/` and checks them against their SHA-256. The same toolchain
-  builds `map_super`, `panels_off` and `unlock_data` (`--musl-cc` for
-  another).
+- Internet access the first time: `initramfs/build_busybox.py`
+  downloads Bootlin's aarch64 musl toolchain and the busybox 1.38.0
+  release into `build/` and checks them against their SHA-256. The
+  same toolchain builds `map_super`, `panels_off` and `unlock_data`
+  (`--musl-cc` for another).
 
 ## Build and launch
 
 ```
-scripts/build_busybox.py
-scripts/build_efi_stub.py --busybox build/busybox/busybox --data --rootimg
+initramfs/build_busybox.py
+initramfs/build_linuxboot.py --busybox build/busybox/busybox --data --rootimg
 ```
 
 Leave out `--data` (and `--rootimg`) for a boot that doesn't touch

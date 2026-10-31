@@ -269,6 +269,8 @@ All on 2026-10-25, each stage flashed and verified on the headset.
     there), no new warning.
 
 The null and marker drivers were removed after stage 3 (git history).
+The Python packer (`build_stage1.py`, `build_launcher.py`) gave way to
+`ToolsFvPkg/ToolsFvPkg.fdf`, which makes the same image (`c2f20e61…`).
 
 ## Execution path (QcomBds.efi)
 
@@ -1464,7 +1466,10 @@ backups in the same second, launcher lines of this boot only.
   bitcode ("Invalid record"). `CLANGDWARF_BIN` defaults to
   `/usr/lib/llvm/23/bin/`.
 - Builds are reproducible (byte-identical images).
-- By hand, from the project root:
+- `make` runs this build: GenFds makes the toolsfv FV from
+  `ToolsFvPkg/ToolsFvPkg.fdf`
+  (`build/edk2/RELEASE_CLANGDWARF/FV/TOOLSFV.Fv`), `make` pads it to
+  2 MiB. By hand, from the project root:
 
 ```
 export WORKSPACE=$PWD PACKAGES_PATH=$PWD:$PWD/tools/edk2

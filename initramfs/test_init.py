@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 
-import build_efi_stub
+import build_linuxboot
 
 DONE = "rebooting at second"
 EPERM, ENOENT = -1, -2
@@ -53,7 +53,7 @@ _start (void)
 
 
 def compile_x86(source, out, *extra):
-    subprocess.run([build_efi_stub.LLVM / "clang", "--target=x86_64-linux-gnu", "-O2", "-static", "-nostdlib",
+    subprocess.run([build_linuxboot.LLVM / "clang", "--target=x86_64-linux-gnu", "-O2", "-static", "-nostdlib",
                     "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-mstackrealign", "-fuse-ld=lld",
                     "-Wl,-e,_start", *extra, "-o", out, source], check=True)
     return out.read_bytes()
@@ -61,7 +61,7 @@ def compile_x86(source, out, *extra):
 
 def build(work):
     (work / "stub.c").write_text(STUB)
-    return (compile_x86(build_efi_stub.INIT_SOURCE, work / "init", "-DLOGFS_WAIT_SECONDS=1"),
+    return (compile_x86(build_linuxboot.INIT_SOURCE, work / "init", "-DLOGFS_WAIT_SECONDS=1"),
             compile_x86(work / "stub.c", work / "stub"))
 
 

@@ -9,13 +9,13 @@ import subprocess
 import tempfile
 
 import build_busybox
-import build_stage1 as stage1
 
-ROOT = stage1.ROOT
+INIT_DIR = pathlib.Path(__file__).resolve().parent
+ROOT = INIT_DIR.parent
 LINUX = ROOT / "build/linux"
-INIT_DIR = ROOT / "initramfs"
 INIT_SOURCE = INIT_DIR / "init.c"
 LLVM = pathlib.Path(os.environ.get("CLANGDWARF_BIN", "/usr/lib/llvm/23/bin/"))
+LZMA_COMPRESS = ROOT / "tools/edk2/BaseTools/Source/C/bin/LzmaCompress"
 KERNEL_TREE = ROOT.parent / "opensource_drops/samsung_kernel"
 EFI_ARGUMENTS = "efi=noruntime,novamap"
 FAT_CAPACITY = 57035 * 4096
@@ -44,16 +44,20 @@ RC_MODULES = {"wlan"}
 UBUNTU_IMAGE = "/data/local/tmp/new-world/default.ext4"
 
 
+def run(*args):
+    subprocess.run([str(a) for a in args], check=True)
+
+
 def align(value, alignment):
     return -(-value // alignment) * alignment
 
 
 def build_init(work):
     out = work / "init"
-    stage1.run(LLVM / "clang", "--target=aarch64-linux-gnu", "-O2", "-static", "-no-pie", "-nostdlib",
+    run(LLVM / "clang", "--target=aarch64-linux-gnu", "-O2", "-static", "-no-pie", "-nostdlib",
                "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fuse-ld=lld", "-Wl,-e,_start",
                "-Wl,--build-id=none", "-o", out, INIT_SOURCE)
-    stage1.run(LLVM / "llvm-strip", out)
+    run(LLVM / "llvm-strip", out)
     return out.read_bytes()
 
 
@@ -128,15 +132,15 @@ def module_order(files, names, blocked):
 
 def build_tool(work, cc, name, *sources):
     out = work / name
-    stage1.run(cc, "-O2", "-static", "-Wall", "-Wextra", "-Werror", "-o", out, INIT_DIR / f"{name}.c",
+    run(cc, "-O2", "-static", "-Wall", "-Wextra", "-Werror", "-o", out, INIT_DIR / f"{name}.c",
                *(INIT_DIR / source for source in sources))
-    stage1.run(LLVM / "llvm-strip", out)
+    run(LLVM / "llvm-strip", out)
     return out.read_bytes()
 
 
 def stripped_module(work, module):
     out = work / module.name
-    stage1.run(LLVM / "llvm-strip", "--strip-debug", "-o", out, module)
+    run(LLVM / "llvm-strip", "--strip-debug", "-o", out, module)
     return out.read_bytes()
 
 
@@ -189,7 +193,7 @@ def initrd_entries(init, modules, late):
 
 def compress(work, image):
     packed = work / "Image.lzma"
-    stage1.run(stage1.BIN / "LzmaCompress", "-e", "-o", packed, image)
+    run(LZMA_COMPRESS, "-e", "-o", packed, image)
     data, original = packed.read_bytes(), image.read_bytes()
     if struct.unpack_from("<Q", data, 5)[0] != len(original) or lzma.decompress(data, lzma.FORMAT_ALONE) != original:
         raise SystemExit("LzmaCompress output does not round-trip")
@@ -197,7 +201,7 @@ def compress(work, image):
 
 
 def kernel_make(tree, out, *targets):
-    stage1.run("make", "-s", "-C", tree, f"O={out}", "ARCH=arm64", "LLVM=1", "LLVM_IAS=1",
+    run("make", "-s", "-C", tree, f"O={out}", "ARCH=arm64", "LLVM=1", "LLVM_IAS=1",
                "CROSS_COMPILE=aarch64-linux-gnu-", *targets)
 
 

@@ -7,6 +7,7 @@
   SUPPORTED_ARCHITECTURES = AARCH64
   BUILD_TARGETS           = RELEASE
   SKUID_IDENTIFIER        = DEFAULT
+  FLASH_DEFINITION        = ToolsFvPkg/ToolsFvPkg.fdf
 
 !include MdePkg/MdeLibs.dsc.inc
 

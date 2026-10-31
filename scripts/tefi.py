@@ -802,7 +802,7 @@ def main():
     data = None
     if args.install:
         if not state.launcher:
-            raise Abort("toolsfv does not hold the launcher: flash build/launcher/toolsfv_launcher.img first")
+            raise Abort("toolsfv does not hold the launcher: flash build/toolsfv_launcher.img first")
         try:
             data = args.install.read_bytes()
         except OSError as error:

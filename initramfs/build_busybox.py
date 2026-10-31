@@ -8,9 +8,8 @@ import shutil
 import subprocess
 import urllib.request
 
-import build_stage1 as stage1
-
-ROOT = stage1.ROOT
+INIT_DIR = pathlib.Path(__file__).resolve().parent
+ROOT = INIT_DIR.parent
 DOWNLOADS = ROOT / "build/downloads"
 TOOLCHAIN = ROOT / "build/toolchain"
 TOOLCHAIN_URL = ("https://toolchains.bootlin.com/downloads/releases/toolchains/aarch64/tarballs/"
@@ -19,8 +18,12 @@ TOOLCHAIN_SHA256 = "b388c480a48e8e9f9b99e3d14e69219c4d61e5a2424a82faecb88a015b78
 BUSYBOX_URL = "https://busybox.net/downloads/busybox-1.38.0.tar.bz2"
 BUSYBOX_SHA256 = "34f9ea6ff8636f2c9241153b9114eefa9e65674a45318ae1ef95bb5f31c53bb2"
 CROSS = f"{TOOLCHAIN}/bin/aarch64-linux-"
-CONFIG = ROOT / "initramfs/busybox.config"
+CONFIG = INIT_DIR / "busybox.config"
 LLVM = pathlib.Path(os.environ.get("CLANGDWARF_BIN", "/usr/lib/llvm/23/bin/"))
+
+
+def run(*args):
+    subprocess.run([str(a) for a in args], check=True)
 
 
 def fetch(url, sha256):
@@ -46,7 +49,7 @@ def musl_cc():
         archive = fetch(TOOLCHAIN_URL, TOOLCHAIN_SHA256)
         shutil.rmtree(TOOLCHAIN, ignore_errors=True)
         TOOLCHAIN.mkdir(parents=True)
-        stage1.run("tar", "-xf", archive, "-C", TOOLCHAIN, "--strip-components=1")
+        run("tar", "-xf", archive, "-C", TOOLCHAIN, "--strip-components=1")
         subprocess.run([TOOLCHAIN / "relocate-sdk.sh"], check=True, stdout=subprocess.DEVNULL)
     return gcc
 
@@ -68,7 +71,7 @@ def main():
     src = args.out / archive.name.removesuffix(".tar.bz2")
     if not src.exists():
         args.out.mkdir(parents=True, exist_ok=True)
-        stage1.run("tar", "-xf", archive, "-C", args.out)
+        run("tar", "-xf", archive, "-C", args.out)
     make(src, "allnoconfig", stdout=subprocess.DEVNULL)
     wanted = CONFIG.read_text().split()
     config = src / ".config"

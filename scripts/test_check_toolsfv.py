@@ -2,17 +2,59 @@
 import lzma
 import pathlib
 import struct
+import subprocess
 import sys
 import tempfile
 
-import build_stage1 as build
 import check_toolsfv as check
 
-STOCK_DRIVER = build.ROOT / "testdata/azci/FvSimpleFileSystem.efi"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+BIN = ROOT / "tools/edk2/BaseTools/Source/C/bin"
+STOCK_DRIVER = ROOT / "testdata/azci/FvSimpleFileSystem.efi"
+MARKER = ROOT / "ToolsFvPkg/Marker.txt"
+OUTER_FV_NAME = "3F30EA18-7B50-4AEE-AD70-060E211165C4"
+INNER_FV_NAME = "DCA4A8AA-2357-4FBD-A765-F9266FBB8DDB"
+FV_IMAGE_FILE = "C68903B5-22CE-4212-B641-553D8128E925"
+MARKER_FILE = "A4F06BC7-AA5B-49B2-856A-0833AF601DDA"
 DRIVER_FILE = "5E0F3C9A-6B4D-4C55-9C51-0B8C2B1D7E11"
 SECOND_FV_IMAGE = "0F9C1B5E-8E21-4C5F-A0B4-3E8D6F7A9C12"
 STOCK_DXE_CORE = "D6A2CB7F-6A18-4E2F-B43B-9920A733700A"
 ZERO = "00000000-0000-0000-0000-000000000000"
+FV_ATTRIBUTES = [
+    "EFI_READ_DISABLED_CAP", "EFI_READ_ENABLED_CAP", "EFI_READ_STATUS",
+    "EFI_WRITE_DISABLED_CAP", "EFI_WRITE_ENABLED_CAP", "EFI_WRITE_STATUS",
+    "EFI_LOCK_CAP", "EFI_LOCK_STATUS", "EFI_STICKY_WRITE",
+    "EFI_MEMORY_MAPPED", "EFI_READ_LOCK_CAP", "EFI_READ_LOCK_STATUS",
+    "EFI_WRITE_LOCK_CAP", "EFI_WRITE_LOCK_STATUS", "EFI_FVB2_ALIGNMENT_8",
+]
+
+
+def run(*args):
+    subprocess.run([str(a) for a in args], check=True)
+
+
+def gensec(out, inputs, *opts):
+    run(BIN / "GenSec", "-o", out, *opts, *inputs)
+    return out
+
+
+def genffs(out, file_type, guid, sections):
+    args = [BIN / "GenFfs", "-o", out, "-t", file_type, "-g", guid]
+    for section in sections:
+        args += ["-i", section]
+    run(*args)
+    return out
+
+
+def genfv(out, name_guid, ffs_files):
+    inf = out.with_suffix(".inf")
+    lines = ["[options]", "EFI_BLOCK_SIZE = 0x1000", "[attributes]"]
+    lines += [f"{attr} = TRUE" for attr in FV_ATTRIBUTES]
+    lines += ["EFI_ERASE_POLARITY = 1", "[files]"]
+    lines += [f"EFI_FILE_NAME = {ffs}" for ffs in ffs_files]
+    inf.write_text("\n".join(lines) + "\n")
+    run(BIN / "GenFv", "-i", inf, "-o", out, "--FvNameGuid", name_guid)
+    return out
 
 
 def section(kind, data):
@@ -37,11 +79,11 @@ def make_ffs(work, name, file_type, sections):
         path = work / f"{name}.{index}.sec"
         path.write_bytes(data)
         paths.append(path)
-    return build.genffs(work / f"{name}.ffs", file_type, name, paths)
+    return genffs(work / f"{name}.ffs", file_type, name, paths)
 
 
 def marker(work, *extra):
-    return make_ffs(work, build.MARKER_FILE, "EFI_FV_FILETYPE_FREEFORM", [raw(b"marker\n"), ui("Marker"), *extra])
+    return make_ffs(work, MARKER_FILE, "EFI_FV_FILETYPE_FREEFORM", [raw(b"marker\n"), ui("Marker"), *extra])
 
 
 def driver(work, sections=None):
@@ -50,8 +92,8 @@ def driver(work, sections=None):
     return make_ffs(work, DRIVER_FILE, "EFI_FV_FILETYPE_DRIVER", sections)
 
 
-def inner_fv(work, files, name=build.INNER_FV_NAME):
-    return build.genfv(work / "inner.fv", name, files).read_bytes()
+def inner_fv(work, files, name=INNER_FV_NAME):
+    return genfv(work / "inner.fv", name, files).read_bytes()
 
 
 def fix_fv_checksum(fv):
@@ -64,25 +106,26 @@ def fix_file_checksum(fv, offset):
     fv[offset + 0x10] = -(sum(header) - header[0x10] - header[0x11] - header[0x17]) & 0xFF
 
 
-def wrap(work, inner, file_names=(build.FV_IMAGE_FILE,), patch_lzma=None):
+def wrap(work, inner, file_names=(FV_IMAGE_FILE,), patch_lzma=None):
     (work / "inner_in.fv").write_bytes(inner)
-    fv_section = build.gensec(work / "inner_fv.sec", [work / "inner_in.fv"], "-s", "EFI_SECTION_FIRMWARE_VOLUME_IMAGE")
-    payload = build.gensec(work / "payload.sec", [fv_section], "--sectionalign", "8")
+    fv_section = gensec(work / "inner_fv.sec", [work / "inner_in.fv"], "-s", "EFI_SECTION_FIRMWARE_VOLUME_IMAGE")
+    payload = gensec(work / "payload.sec", [fv_section], "--sectionalign", "8")
     compressed = work / "payload.lzma"
-    build.run(build.BIN / "LzmaCompress", "-e", "-o", compressed, payload)
+    run(BIN / "LzmaCompress", "-e", "-o", compressed, payload)
     if patch_lzma:
         compressed.write_bytes(patch_lzma(compressed.read_bytes(), payload.read_bytes()))
-    guided = build.gensec(work / "guided.sec", [compressed], "-s", "EFI_SECTION_GUID_DEFINED",
-                          "-g", build.LZMA_GUID, "-r", "PROCESSING_REQUIRED")
-    files = [build.genffs(work / f"{name}.ffs", "EFI_FV_FILETYPE_FIRMWARE_VOLUME_IMAGE", name, [guided])
+    guided = gensec(work / "guided.sec", [compressed], "-s", "EFI_SECTION_GUID_DEFINED",
+                    "-g", check.LZMA, "-r", "PROCESSING_REQUIRED")
+    files = [genffs(work / f"{name}.ffs", "EFI_FV_FILETYPE_FIRMWARE_VOLUME_IMAGE", name, [guided])
              for name in file_names]
-    outer = build.genfv(work / "outer.fv", build.OUTER_FV_NAME, files).read_bytes()
-    return outer + bytes(build.PARTITION_SIZE - len(outer))
+    outer = genfv(work / "outer.fv", OUTER_FV_NAME, files).read_bytes()
+    return outer + bytes(check.PARTITION_SIZE - len(outer))
 
 
 def stage1(work):
-    outer = build.build(work).read_bytes()
-    return outer + bytes(build.PARTITION_SIZE - len(outer))
+    version = section(check.SEC_VERSION, struct.pack("<H", 1) + "stage1".encode("utf-16-le") + b"\0\0")
+    return wrap(work, inner_fv(work, [make_ffs(work, MARKER_FILE, "EFI_FV_FILETYPE_FREEFORM",
+                                               [raw(MARKER.read_bytes()), version, ui("ToolsFvStage1Marker")])]))
 
 
 def with_driver(work):
@@ -94,12 +137,12 @@ def tools_fv_name(work):
 
 
 def ui_wide_char(work):
-    return wrap(work, inner_fv(work, [make_ffs(work, build.MARKER_FILE, "EFI_FV_FILETYPE_FREEFORM",
+    return wrap(work, inner_fv(work, [make_ffs(work, MARKER_FILE, "EFI_FV_FILETYPE_FREEFORM",
                                                [raw(b"x"), ui("BadЖ")])]))
 
 
 def ui_unterminated(work):
-    return wrap(work, inner_fv(work, [make_ffs(work, build.MARKER_FILE, "EFI_FV_FILETYPE_FREEFORM",
+    return wrap(work, inner_fv(work, [make_ffs(work, MARKER_FILE, "EFI_FV_FILETYPE_FREEFORM",
                                                [raw(b"x"), ui("Open", terminator=b"")])]))
 
 
@@ -152,7 +195,7 @@ def lzma_unknown_size(work):
 
 
 def two_slots(work):
-    return wrap(work, inner_fv(work, [marker(work)]), file_names=(build.FV_IMAGE_FILE, SECOND_FV_IMAGE))
+    return wrap(work, inner_fv(work, [marker(work)]), file_names=(FV_IMAGE_FILE, SECOND_FV_IMAGE))
 
 
 def zero_slot_guid(work):
@@ -172,12 +215,12 @@ def apriori(work):
 
 
 def canary(work):
-    return wrap(work, inner_fv(work, [make_ffs(work, build.MARKER_FILE, "EFI_FV_FILETYPE_FREEFORM",
+    return wrap(work, inner_fv(work, [make_ffs(work, MARKER_FILE, "EFI_FV_FILETYPE_FREEFORM",
                                                [unknown_guided(raw(b"canary\n"))])]))
 
 
 def section_tail(work):
-    return wrap(work, inner_fv(work, [make_ffs(work, build.MARKER_FILE, "EFI_FV_FILETYPE_FREEFORM",
+    return wrap(work, inner_fv(work, [make_ffs(work, MARKER_FILE, "EFI_FV_FILETYPE_FREEFORM",
                                                [raw(b"abcd") + b"\0\0\0\0"])]))
 
 
@@ -186,7 +229,7 @@ def f0_section(work):
 
 
 def raw_file(work):
-    return wrap(work, inner_fv(work, [make_ffs(work, build.MARKER_FILE, "EFI_FV_FILETYPE_RAW", [b"rawdata!"])]))
+    return wrap(work, inner_fv(work, [make_ffs(work, MARKER_FILE, "EFI_FV_FILETYPE_RAW", [b"rawdata!"])]))
 
 
 def zero_size_file(work):
@@ -257,7 +300,7 @@ def main():
         with tempfile.TemporaryDirectory() as tmp:
             image = builder(pathlib.Path(tmp))
         checker = check.Checker(stock, 1)
-        checker.check_image(image, build.PARTITION_SIZE)
+        checker.check_image(image, check.PARTITION_SIZE)
         bad = [(lvl, msg) for lvl, _, msg in checker.findings if lvl != check.WARN]
         if level is None:
             ok = not bad and any(text in line for line in checker.log)
