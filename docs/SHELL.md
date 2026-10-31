@@ -96,9 +96,10 @@ never answers, the headset reboots after 5 minutes; then look at
 The entry `ubuntu-RELEASE` boots the
 [new_world](../../dev/galaxy_xr_new_world) Ubuntu image instead of
 staying in the shell: the same kernel and initrd, with
-`toolsfv.rootimg=/data/local/tmp/new-world/default.ext4` (or
+`rd.galaxyxr.rootimg=/data/local/tmp/new-world/default.ext4` (or
 `--rootimg IMAGE`) on its command line. `default ubuntu-*` in
-`\loader\loader.conf` boots it every time. `rc` maps and mounts
+`\loader\loader.conf` boots it every time, unless a packaged kernel's
+entry is there: entries with a `sort-key` come first. `rc` maps and mounts
 `/data` read-write, runs new_world's `e2fsck -f -y` on the image,
 mounts it and hands over to its systemd. sshd answers on 10.66.0.2
 about 20 s after `reboot`. Nothing reboots the headset while these

@@ -21,7 +21,7 @@ mount -t configfs configfs /sys/kernel/config
 hostname toolsfv
 
 option() {
-	/init --option "toolsfv.$1"
+	/init --option "$1"
 }
 
 reboot_later() {
@@ -34,7 +34,7 @@ reboot_later() {
 	timer=$!
 }
 
-rootimg=$(option rootimg)
+rootimg=$(option rd.galaxyxr.rootimg)
 reboot_later
 
 part() {
@@ -138,7 +138,7 @@ start_usb() {
 mount_data() {
 	options=$1 mapping=$2
 	mkdir -p /metadata /data
-	keymint=$(option keymint | sed -n 's/^\([0-9][0-9]*\),\([0-9][0-9]*\),\([0-9][0-9]*\)$/-v \1 -p \2 -V \3/p')
+	keymint=$(option toolsfv.keymint | sed -n 's/^\([0-9][0-9]*\),\([0-9][0-9]*\),\([0-9][0-9]*\)$/-v \1 -p \2 -V \3/p')
 	insmod /toolsfv/user_qsee.ko &&
 		mount -t ext4 -o ro,noload /dev/$(part metadata) /metadata &&
 		run_logged unlock_data $keymint $mapping metadata /metadata/vold/metadata_encryption/key \

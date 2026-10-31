@@ -244,7 +244,7 @@ def main():
                              "unlocks and mounts /data read-only")
     parser.add_argument("--rootimg", nargs="?", const=UBUNTU_IMAGE, metavar="IMAGE",
                         help=f"also write the entry ubuntu-RELEASE, which boots this ext4 image on /data with "
-                             f"systemd (toolsfv.rootimg=, default {UBUNTU_IMAGE}); the initrd then has all of "
+                             f"systemd (rd.galaxyxr.rootimg=, default {UBUNTU_IMAGE}); the initrd then has all of "
                              "this kernel's modules for its /usr/lib/modules, and /data is read-write")
     parser.add_argument("--musl-cc", type=pathlib.Path,
                         help="aarch64 musl C compiler for map_super, panels_off and unlock_data (default: Bootlin's "
@@ -295,7 +295,7 @@ def main():
 
     entries = {"shell": ("USB shell", options)} if args.busybox else {"log": ("Kernel log", options)}
     if args.rootimg:
-        entries["ubuntu"] = ("Ubuntu", [*options, [f"toolsfv.rootimg={args.rootimg}"]])
+        entries["ubuntu"] = ("Ubuntu", [*options, [f"rd.galaxyxr.rootimg={args.rootimg}"]])
     tree = {f"{release}/Image.lzma": kernel, f"{release}/initrd": packed_initrd,
             **{f"{release}/{name}": data for name, data in dtbs.items()},
             **{f"loader/entries/{name}-{release}.conf": boot_entry(name, release, *entry, built_in)

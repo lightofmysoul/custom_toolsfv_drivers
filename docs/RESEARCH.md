@@ -638,7 +638,7 @@ the board revision (SMEM 135 byte 16).
   no bare `m.--` (the module would stop at it).
 - `/init --option NAME` prints NAME's last value before `--`, read
   the same way (quotes dropped as the kernel drops them), and fails
-  without one. `rc` takes `toolsfv.rootimg=` and `toolsfv.keymint=`
+  without one. `rc` takes `rd.galaxyxr.rootimg=` and `toolsfv.keymint=`
   from it, so it reads them as XrBoot does: an entry's quoted
   `"toolsfv.keymint=…"` counts, one after `--` doesn't.
   libmodprobe and kmod pass them too, each a little differently

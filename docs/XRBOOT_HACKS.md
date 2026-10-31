@@ -10,7 +10,7 @@ kernel ones. Details and history in [RESEARCH.md](RESEARCH.md).
 
 Every option ABL sets on Android (`SecUpdateKernelCmdline` 0x431F0
 and `GetDisplayCmdline`). Not listed: our own options, such as
-`toolsfv.rootimg=` for the initramfs and `toolsfv.keymint=`
+`rd.galaxyxr.rootimg=` for the initramfs and `toolsfv.keymint=`
 ([Root of trust](#root-of-trust)), and the kernel's own options that
 don't come from ABL (the kernel tree's `debian/cmdline`). Keep the
 tables in sync with `Hacks.c` and `debian/cmdline`.
