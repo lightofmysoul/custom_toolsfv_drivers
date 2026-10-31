@@ -25,7 +25,7 @@ QSEE_BUILD = LINUX / QSEE_MODULE
 LOG_BUF_LEN = "log_buf_len=4M"
 DT_DIRS = ("vendor/qcom", "samsung/xrvst2")
 DT_DIR = "dtbs"
-VENDOR_OPTIONS = ["cgroup.memory=nokmem,nosocket", "printk.devkmsg=on", "firmware_class.path=/vendor/firmware_mnt/image"]
+VENDOR_OPTIONS = ["cgroup.memory=nokmem,nosocket", "printk.devkmsg=on", "firmware_class.path=/run/firmware"]
 ABL_OPTIONS = ["console=null", "common_muic.muic_param_pmic_info=3", "pdic_notifier_module.pdic_param_lpcharge=0",
                "softdog.soft_margin=100", "softdog.soft_panic=1", "usb_notify_layer.usb_restrict=0",
                "sec_qc_user_reset.boot_recovery=0", "sec_debug.debug_level=0x4f4c", "sec_debug.enable=0",

@@ -68,11 +68,11 @@ itself (so a boot without USB doesn't leave it stuck).
   static picture. No Android services.
 - `/vendor` (read-only, mapped from `super` by `map_super`) and
   `apnhlos` at `/vendor/firmware_mnt`, right after the first stage.
-  The startup script then answers the firmware requests that
-  first-stage drivers made before that from these two directories, as
-  Android's ueventd would, and turns the sysfs fallback off; the
-  drivers loaded after it find `/vendor/firmware` through
-  `/lib/firmware`. `vendor_dlkm` isn't mapped: it holds the stock
+  The startup script then links the firmware of both into
+  `/run/firmware` (`firmware_class.path`, `apnhlos` first), answers
+  from there the firmware requests that first-stage drivers made
+  before that, as Android's ueventd would, and turns the sysfs
+  fallback off. `vendor_dlkm` isn't mapped: it holds the stock
   kernel's modules.
 - `/data`, read-only, right after: the startup script loads
   `user_qsee.ko`, mounts `metadata` at `/metadata`, has `unlock_data`
@@ -112,10 +112,8 @@ calibration partitions: `efs` (`/mnt/vendor/efs`), `sec_efs` (`/efs`)
 and `persist` (`/mnt/vendor/persist`); nothing else of Android. For
 the kernel:
 
-- firmware: `firmware_class.path` is `/vendor/firmware_mnt/image` (the
-  kernel command line, as on Android), then the standard
-  `/lib/firmware/$(uname -r)`, a symlink to `/vendor/firmware` that the
-  boot adds to the image;
+- firmware: `/run/firmware` (`firmware_class.path`), bound into the
+  image with `/vendor`, then the image's own `/lib/firmware`;
 - modules: `/lib/modules/$(uname -r)` is a tmpfs with this kernel's
   modules from the initrd, without Android's blocklist, indexed by the
   image's `depmod`. `modprobe` works and udev loads what matches the

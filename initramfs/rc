@@ -10,9 +10,10 @@ log() {
 	echo "<2>toolsfv rc: $*" > /dev/kmsg
 }
 
-mkdir -p /proc /tmp
+mkdir -p /proc /tmp /run
 mount -t proc proc /proc
 mount -t tmpfs tmpfs /tmp
+mount -t tmpfs -o nosuid,nodev,mode=755,size=20%,nr_inodes=800k tmpfs /run
 mount -t devtmpfs devtmpfs /dev
 mkdir /dev/pts
 mount -t devpts devpts /dev/pts
@@ -67,14 +68,21 @@ serve_firmware() {
 		request=${loading%/loading}
 		name=$(basename "$request" | tr '!' /)
 		echo 1 > "$loading"
-		if cat "/vendor/firmware_mnt/image/$name" > "$request/data" 2>/dev/null ||
-			cat "/vendor/firmware/$name" > "$request/data" 2>/dev/null; then
+		if cat "/run/firmware/$name" > "$request/data" 2>/dev/null; then
 			echo 0 > "$loading"
 			log "firmware: $name"
 		else
 			echo -1 > "$loading"
 			log "firmware: no $name"
 		fi
+	done
+}
+
+link_firmware() {
+	mkdir -p /run/firmware
+	for entry in /vendor/firmware_mnt/image/* /vendor/firmware/*; do
+		[ -e "$entry" ] || [ -L "$entry" ] || continue
+		[ -L "/run/firmware/${entry##*/}" ] || ln -s "$entry" /run/firmware/
 	done
 }
 
@@ -85,10 +93,10 @@ mount_vendor() {
 		mount -t ext4 -o ro /dev/mapper/vendor /vendor
 	mkdir -p /vendor/firmware_mnt
 	mount -t vfat -o ro,shortname=lower /dev/$(part apnhlos) /vendor/firmware_mnt
-	ln -s /vendor/firmware /lib/firmware
+	link_firmware
 	echo 1 > /proc/sys/kernel/firmware_config/ignore_sysfs_fallback
 	serve_firmware
-	log "vendor:$(grep -o ' /vendor[^ ]*' /proc/mounts | tr -d '\n')"
+	log "vendor:$(grep -o ' /vendor[^ ]*' /proc/mounts | tr -d '\n'), $(ls /run/firmware | wc -l) firmware links"
 }
 
 wait_for_displays() {
@@ -143,10 +151,8 @@ mount_data() {
 
 kernel_files() {
 	release=$(uname -r)
-	firmware=/newroot/usr/lib/firmware/$release
 	modules=/newroot/usr/lib/modules/$release
-	mkdir -p /newroot/usr/lib/firmware $modules &&
-		{ [ -L $firmware ] || [ -e $firmware ] || ln -s /vendor/firmware $firmware; } &&
+	mkdir -p $modules &&
 		mount -t tmpfs -o mode=755 modules $modules &&
 		cp /lib/modules/*.ko $modules/
 }
@@ -171,7 +177,8 @@ boot_rootimg() {
 	[ $(($? & ~3)) -eq 0 ] || return
 	loop=$(losetup -f) && losetup "$loop" "$image" && mkdir -p /newroot &&
 		mount -t ext4 -o noatime "$loop" /newroot && [ -x /newroot/usr/lib/systemd/systemd ] &&
-		umount /metadata && kernel_files && mount --rbind /vendor /newroot/vendor || return
+		umount /metadata && kernel_files && mount --rbind /vendor /newroot/vendor &&
+		mount --bind /run /newroot/run || return
 	for target in /sys /dev /data $calibration /proc; do
 		mkdir -p /newroot$target && mount --move $target /newroot$target || return
 	done

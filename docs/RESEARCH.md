@@ -267,6 +267,17 @@ All on 2026-10-25, each stage flashed and verified on the headset.
     Ubuntu as before, with the sound card; the shell with both DRM
     cards and the panels off, no sound card (nothing boots the ADSP
     there), no new warning.
+20. Firmware links (2026-10-31, initrd `6b430984…`): `rc` links
+    `apnhlos` and `/vendor/firmware` into `/run/firmware`
+    (`firmware_class.path`) and binds `/run` into the image instead of
+    adding `/lib/firmware/RELEASE`. Test initrd `6252cd65…` as a
+    one-shot: 282 links, also in the kernel threads' root, systemd kept
+    the `/run` tmpfs, Wi-Fi up, no failed unit, no firmware load
+    failure; the camera ICP's firmware downloaded (it had hit `ELOOP`).
+    `v4l_id`'s earlier open of the ICP still can't reserve its secure
+    heap, as in the boot before. `wlanmdsp.otaupdate`, a link into
+    `/data/vendor/firmware`, was left out; `rc` now links dangling
+    entries too (283 with the initrd's busybox).
 
 The null and marker drivers were removed after stage 3 (git history).
 The Python packer (`build_stage1.py`, `build_launcher.py`) gave way to
@@ -742,13 +753,13 @@ are in the next section.
 - `pivot_root` refuses the initramfs (rootfs has no parent mount).
   `rc` moves `/sys` (with configfs and the gadget), `/dev`, `/data`,
   `/vendor_dlkm`, efs and `/proc` into the image, binds `/vendor` (with
-  `/vendor/firmware_mnt`) and sends SIGQUIT to busybox init. Its restart action, run as PID 1, is
+  `/vendor/firmware_mnt`) and `/run` and sends SIGQUIT to busybox init. Its restart action, run as PID 1, is
   `switch_root /newroot /usr/lib/systemd/systemd`. The restart first
   runs the shutdown action, so `rc stop` skips `umount -a -r` when
   `/tmp/switch_root` exists.
 - Kernel threads share PID 1's root (`CLONE_FS`), so after the switch
   firmware loads resolve in the image: `firmware_class.path` is
-  `/vendor/firmware_mnt/image`, which is why `apnhlos` moves along.
+  `/run/firmware`, links into `/vendor`, which is why both go along.
 - `/dev/watchdog` is the built-in softdog; the image's systemd pets
   it (`RuntimeWatchdogSec=10s`).
 - f2fs mounts read-write with `noatime,inlinecrypt` and the defaults
@@ -770,8 +781,8 @@ are in the next section.
   lease), `insmod qca_cld3_kiwi_v2.ko` (cnss defers it), then
   `1 > /sys/kernel/cnss/fs_ready` starts the cold boot calibration:
   about 7 s, then mission mode and `wlan0`. Calibration loads firmware
-  across the switch, so `/vendor` is bound, not moved: a moved one made
-  the first `kiwi/amss20.bin` load fail (run 15).
+  across the switch, so `/vendor` and `/run` are bound, not moved: a
+  moved `/vendor` made the first `kiwi/amss20.bin` load fail (run 15).
 - Calibration, read-only at Android's paths: `efs` at
   `/mnt/vendor/efs` (display, camera, BT and Wi-Fi addresses),
   `sec_efs` at `/efs` (IPD, amplifiers) and `persist` at
@@ -795,6 +806,16 @@ Firmware: Android's ueventd looks in `/etc/firmware`, `/odm/firmware`,
 `/vendor/firmware`, `/firmware/image` and `/vendor/firmware_mnt/image`;
 only the two vendor ones exist. They share `a740v3_zap.*`, and
 `firmware_class.path` makes the `apnhlos` copy win, also on Android.
+`rc` links the entries of both, `apnhlos` first, into `/run/firmware`,
+which `firmware_class.path` names. It used to add
+`/lib/firmware/RELEASE` → `/vendor/firmware` to the image instead,
+and the camera's `CAMERA_ICP.b09` got `ELOOP` on every `/lib/firmware`
+path: `cam_icp_subdev_open` loads the `.mdt` and its segments
+(`qcom_mdt_load`) inside the subdevice's `open()`, lookups nested in a
+path walk count their symlinks against it (`set_nameidata`, at most
+40 per syscall; mainline does the same), and each file took 4 (`/lib`
+→ `usr/lib` on three of the kernel's tries, then the release link).
+Through `/run/firmware` each takes one.
 Drivers that load firmware at probe (`/init`'s module pass) fail
 before `/vendor` is mounted unless the kernel parks the request in the
 sysfs fallback: the touch key and USB-C PD firmware update checks
