@@ -20,8 +20,8 @@ KERNEL_TREE = ROOT.parent / "opensource_drops/samsung_kernel"
 EFI_ARGUMENTS = "efi=noruntime,novamap"
 FAT_CAPACITY = 57035 * 4096
 QSEE_MODULE = "user_qsee"
+QSEE_SOURCE = INIT_DIR / QSEE_MODULE
 QSEE_BUILD = LINUX / QSEE_MODULE
-QSEE_KBUILD = f"obj-m += {QSEE_MODULE}.o\nccflags-y += -I$(srctree)/drivers/soc/qcom\n"
 LOG_BUF_LEN = "log_buf_len=4M"
 DT_DIRS = ("vendor/qcom", "samsung/xrvst2")
 DT_DIR = "dtbs"
@@ -242,8 +242,8 @@ def kernel_modules(tree, out, release, work):
 
 def qsee_module(tree, out):
     QSEE_BUILD.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(INIT_DIR / f"{QSEE_MODULE}.c", QSEE_BUILD)
-    (QSEE_BUILD / "Kbuild").write_text(QSEE_KBUILD)
+    for name in (f"{QSEE_MODULE}.c", "Kbuild"):
+        shutil.copy2(QSEE_SOURCE / name, QSEE_BUILD)
     kernel_make(tree, out, f"M={QSEE_BUILD}", "modules")
     return QSEE_BUILD / f"{QSEE_MODULE}.ko"
 

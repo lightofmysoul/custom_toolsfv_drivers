@@ -1,0 +1,2 @@
+obj-m += user_qsee.o
+ccflags-y += -I$(srctree)/drivers/soc/qcom

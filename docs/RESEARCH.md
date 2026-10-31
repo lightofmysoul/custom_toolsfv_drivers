@@ -666,7 +666,7 @@ kept), loaded from `/vendor/firmware_mnt/image` (`apnhlos`, vfat):
   `qseecom_start_app` (`smcinvoke_kernel.c`) passes a 64-byte buffer
   to `IQSEEComCompatAppLoader.loadFromBuffer` and fails with
   `SMCI_OBJECT_ERROR_SIZE_OUT`, and this kernel has no
-  `/dev/qseecom`. `initramfs/user_qsee.c` (`/dev/qsee`, from
+  `/dev/qseecom`. `initramfs/user_qsee/` (`/dev/qsee`, from
   `../dev/qsee_cli`, which still serves the stock kernel) does the same
   with 256 bytes: client env (`get_client_env_object`), loader UID 122,
   `lookupTA` or `loadFromBuffer` with the image from
