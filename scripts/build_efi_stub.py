@@ -13,7 +13,7 @@ import build_stage1 as stage1
 
 ROOT = stage1.ROOT
 LINUX = ROOT / "build/linux"
-INIT_DIR = ROOT / "ToolsFvPkg/Payloads/LinuxBoot/Init"
+INIT_DIR = ROOT / "initramfs"
 INIT_SOURCE = INIT_DIR / "init.c"
 LLVM = pathlib.Path(os.environ.get("CLANGDWARF_BIN", "/usr/lib/llvm/23/bin/"))
 KERNEL_TREE = ROOT.parent / "opensource_drops/samsung_kernel"

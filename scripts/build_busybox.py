@@ -19,7 +19,7 @@ TOOLCHAIN_SHA256 = "b388c480a48e8e9f9b99e3d14e69219c4d61e5a2424a82faecb88a015b78
 BUSYBOX_URL = "https://busybox.net/downloads/busybox-1.38.0.tar.bz2"
 BUSYBOX_SHA256 = "34f9ea6ff8636f2c9241153b9114eefa9e65674a45318ae1ef95bb5f31c53bb2"
 CROSS = f"{TOOLCHAIN}/bin/aarch64-linux-"
-CONFIG = ROOT / "ToolsFvPkg/Payloads/LinuxBoot/Init/busybox.config"
+CONFIG = ROOT / "initramfs/busybox.config"
 LLVM = pathlib.Path(os.environ.get("CLANGDWARF_BIN", "/usr/lib/llvm/23/bin/"))
 
 

@@ -141,7 +141,7 @@ writes to `/data`: the image and f2fs's own metadata.
 
 The LinuxBoot boot manager starts our kernel through its EFI stub,
 after sending KeyMint the root of trust from `vbmeta`, with our
-initramfs: `/init`, busybox, `/toolsfv/rc`, `/etc/inittab` and the
+initramfs (`initramfs/`): `/init`, busybox, `/toolsfv/rc`, `/etc/inittab` and the
 kernel's modules. `/init` loads the first-stage modules and starts
 busybox init. `rc` mounts, mounts `/vendor`, has `/init` load the
 other modules, sets up an NCM gadget (04e8:6860) and 10.66.0.2;

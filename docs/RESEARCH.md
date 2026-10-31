@@ -576,7 +576,7 @@ ABL's dynamic command-line options come from: `CcicCheckActive`
 code in `param` (the last MiB, `sec_param_data` +0x1D0, 4 bytes) and
 the board revision (SMEM 135 byte 16).
 
-## /init (`Init/init.c`, no libc)
+## /init (`initramfs/init.c`, no libc)
 
 - Loads the modules in the order libmodprobe gives `modules.load`
   (hard deps reversed, soft pre/post deps), computed at build time.
@@ -695,7 +695,7 @@ kept), loaded from `/vendor/firmware_mnt/image` (`apnhlos`, vfat):
   green, verified boot key and hash). Begin needs Samsung's tag
   0x60000320, the current time in milliseconds.
 
-`Init/unlock_data.c` does it on the headset: `metadata KEYDIR DEVICE
+`initramfs/unlock_data.c` does it on the headset: `metadata KEYDIR DEVICE
 NAME` creates `/dev/mapper/NAME` (`-r` read-only), `fbe KEYDIR
 MOUNTPOINT` adds the key with `FS_IOC_ADD_ENCRYPTION_KEY` and prints
 its identifier. Run 10's boot: identifier equal to vold's `ref`,
@@ -761,7 +761,7 @@ are in the next section.
 `super` (`sda29`) is non-A/B: LP metadata 10.0 at 12 KiB, slot 0,
 `odm`, `product`, `system`, `system_ext`, `vendor` and `vendor_dlkm`,
 each one linear extent, all ext4. Android stacks dm-verity on top;
-`Init/map_super.c` maps them read-only without it.
+`initramfs/map_super.c` maps them read-only without it.
 
 Firmware: Android's ueventd looks in `/etc/firmware`, `/odm/firmware`,
 `/vendor/firmware`, `/firmware/image` and `/vendor/firmware_mnt/image`;
