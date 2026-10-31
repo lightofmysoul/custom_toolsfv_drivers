@@ -376,7 +376,7 @@ AddKeyMintOptions (
 
   Added = 0;
   Kept  = 0;
-  AsciiSPrint (Option, sizeof (Option), "toolsfv.keymint=%u,%u,%u", Root->OsVersion, Root->OsPatchLevel, Root->VendorPatchLevel);
+  AsciiSPrint (Option, sizeof (Option), "rd.galaxyxr.keymint=%u,%u,%u", Root->OsVersion, Root->OsPatchLevel, Root->VendorPatchLevel);
   if (!AddOption (CommandLine, Size, Option, &Added, &Kept)) {
     Log ("xrboot: KeyMint levels: no room\n");
     return EFI_BUFFER_TOO_SMALL;

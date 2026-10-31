@@ -169,20 +169,20 @@ def main():
         options = traced_options(init, modules, cmdline)
         failed += options != wanted
         print(f"{'ok  ' if options == wanted else 'FAIL'} module options {name}{'' if options == wanted else ': ' + repr(options)}")
-    name = "toolsfv.keymint"
+    name = "rd.galaxyxr.keymint"
     for cmdline, wanted in (
-            (b"a=1 toolsfv.keymint=1,2,3 b\n", (0, b"1,2,3\n")),
-            (b'"toolsfv.keymint=1,2,3"\n', (0, b"1,2,3\n")),
-            (b'toolsfv.keymint="1,2 3"\n', (0, b"1,2 3\n")),
-            (b"toolsfv.keymint=4,5,6 -- toolsfv.keymint=1,2,3\n", (0, b"4,5,6\n")),
-            (b'toolsfv.keymint=1 x="toolsfv.keymint=9" toolsfv.keymint=2\n', (0, b"2\n")),
-            (b'"--" toolsfv.keymint=1\n', (1, b"")),
-            (b"a=1\ttoolsfv.keymint=7", (0, b"7\n")),
-            (b"toolsfv.keymint toolsfv.keymintx=1 toolsfv.keymin=2\n", (0, b"\n")),
-            (b"toolsfv.keymintx=1 toolsfv.keymin=2\n", (1, b"")),
-            (b'toolsfv.keymint="\n', (0, b"\n")),
-            (b'"toolsfv.keymint="\n', (0, b"\n")),
-            (b'toolsfv.keymint="a\n', (0, b"a\n"))):
+            (b"a=1 rd.galaxyxr.keymint=1,2,3 b\n", (0, b"1,2,3\n")),
+            (b'"rd.galaxyxr.keymint=1,2,3"\n', (0, b"1,2,3\n")),
+            (b'rd.galaxyxr.keymint="1,2 3"\n', (0, b"1,2 3\n")),
+            (b"rd.galaxyxr.keymint=4,5,6 -- rd.galaxyxr.keymint=1,2,3\n", (0, b"4,5,6\n")),
+            (b'rd.galaxyxr.keymint=1 x="rd.galaxyxr.keymint=9" rd.galaxyxr.keymint=2\n', (0, b"2\n")),
+            (b'"--" rd.galaxyxr.keymint=1\n', (1, b"")),
+            (b"a=1\trd.galaxyxr.keymint=7", (0, b"7\n")),
+            (b"rd.galaxyxr.keymint rd.galaxyxr.keymintx=1 rd.galaxyxr.keymin=2\n", (0, b"\n")),
+            (b"rd.galaxyxr.keymintx=1 rd.galaxyxr.keymin=2\n", (1, b"")),
+            (b'rd.galaxyxr.keymint="\n', (0, b"\n")),
+            (b'"rd.galaxyxr.keymint="\n', (0, b"\n")),
+            (b'rd.galaxyxr.keymint="a\n', (0, b"a\n"))):
         result = option(init, cmdline, name)
         failed += result != wanted
         print(f"{'ok  ' if result == wanted else 'FAIL'} --option {name} in {cmdline!r}"

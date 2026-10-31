@@ -638,9 +638,10 @@ the board revision (SMEM 135 byte 16).
   no bare `m.--` (the module would stop at it).
 - `/init --option NAME` prints NAME's last value before `--`, read
   the same way (quotes dropped as the kernel drops them), and fails
-  without one. `rc` takes `rd.galaxyxr.rootimg=` and `toolsfv.keymint=`
-  from it, so it reads them as XrBoot does: an entry's quoted
-  `"toolsfv.keymint=…"` counts, one after `--` doesn't.
+  without one. `rc` takes `rd.galaxyxr.rootimg=` and
+  `rd.galaxyxr.keymint=` from it, so it reads them as XrBoot does: an
+  entry's quoted `"rd.galaxyxr.keymint=…"` counts, one after `--`
+  doesn't.
   libmodprobe and kmod pass them too, each a little differently
   (neither stops at `--`). ABL's command line has options for
   `msm_drm`, `sec_debug`, `softdog`, `common_muic`, the PD and battery
@@ -750,8 +751,9 @@ kept), loaded from `/vendor/firmware_mnt/image` (`apnhlos`, vfat):
   patch 202602, 0x30000332/0x300002CE vendor patch 20260205, from
   vbmeta's `com.android.build.system.os_version`,
   `.system.security_patch` and `.vendor.security_patch`). XrBoot
-  reads them at boot and passes `toolsfv.keymint=140000,202602,20260205`,
-  `rc` hands them to `unlock_data` (`-v`, `-p`, `-V`, required). They
+  reads them at boot and passes
+  `rd.galaxyxr.keymint=140000,202602,20260205`, `rc` hands them to
+  `unlock_data` (`-v`, `-p`, `-V`, required). They
   used to be the build's: in AOSP's KeyMint a key blob from a newer
   patch level than the configured one is `INVALID_KEY_BLOB`
   (`CheckVersionInfo`), so after an Android update `/data` would have
@@ -1026,8 +1028,8 @@ ABL's uH setup.
   key digest (SHA-256 of the key) and the RoT digest (SHA-256 of the
   key and a zero byte), `com.android.build.boot.security_patch` the
   patch level ((16·Y − 32000) | D << 11 | M), and the KeyMint levels
-  for `toolsfv.keymint=` (`major * 10000 + minor * 100 + sub`, YYYYMM,
-  YYYYMMDD; an option only with all three). Each chain partition
+  for `rd.galaxyxr.keymint=` (`major * 10000 + minor * 100 + sub`,
+  YYYYMM, YYYYMMDD; an option only with all three). Each chain partition
   descriptor names a partition whose vbmeta is at offset 0 or behind
   the AVB footer (the last 64 bytes: offset at 20, size at 28). Here
   that is `dtbo` (footer, 2112 bytes at 0xA34000). The VBH is SHA-256

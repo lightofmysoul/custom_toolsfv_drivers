@@ -77,10 +77,10 @@ itself (so a boot without USB doesn't leave it stuck).
 - `/data`, read-only, right after: the startup script loads
   `user_qsee.ko`, mounts `metadata` at `/metadata`, has `unlock_data`
   decrypt vold's metadata key with KeyMint (configured with the
-  levels XrBoot read from `vbmeta`, `toolsfv.keymint=`) and map `userdata`
-  read-only (`/dev/mapper/userdata`), mounts f2fs and adds the system
-  key, so `/data/local/tmp` is readable. Its steps are in `dmesg` as
-  `toolsfv rc:` lines.
+  levels XrBoot read from `vbmeta`, `rd.galaxyxr.keymint=`) and map
+  `userdata` read-only (`/dev/mapper/userdata`), mounts f2fs and adds
+  the system key, so `/data/local/tmp` is readable. Its steps are in
+  `dmesg` as `toolsfv rc:` lines.
 - `dmesg` has the whole boot.
 - Writes to partitions are real, the same care as anywhere else.
 

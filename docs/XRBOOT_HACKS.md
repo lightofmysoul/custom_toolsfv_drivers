@@ -10,7 +10,7 @@ kernel ones. Details and history in [RESEARCH.md](RESEARCH.md).
 
 Every option ABL sets on Android (`SecUpdateKernelCmdline` 0x431F0
 and `GetDisplayCmdline`). Not listed: our own options, such as
-`rd.galaxyxr.rootimg=` for the initramfs and `toolsfv.keymint=`
+`rd.galaxyxr.rootimg=` for the initramfs and `rd.galaxyxr.keymint=`
 ([Root of trust](#root-of-trust)), and the kernel's own options that
 don't come from ABL (the kernel tree's `debian/cmdline`). Keep the
 tables in sync with `Hacks.c` and `debian/cmdline`.
@@ -148,6 +148,6 @@ Android's KeyMint HAL also configures the TA with the OS version and
 the system and vendor patch levels, from system properties. XrBoot
 reads the same values from `vbmeta` (`com.android.build.system.os_version`,
 `.system.security_patch`, `.vendor.security_patch`) and adds
-`toolsfv.keymint=140000,202602,20260205` to `linux` entries; `rc` gives
-them to `unlock_data`. A key blob from a newer patch level than the
+`rd.galaxyxr.keymint=140000,202602,20260205` to `linux` entries; `rc`
+gives them to `unlock_data`. A key blob from a newer patch level than the
 configured one doesn't load, so they follow Android's updates.

@@ -1921,7 +1921,7 @@ TestVbmeta (
 
     Run ("entry with vbmeta", &Started);
     CHECK (Started && mBoots[0].HasKmRoot, "entry with vbmeta: no root of trust");
-    CHECK (Started && (strcmp (mBoots[0].CommandLine, "toolsfv.keymint=140000,202602,20260205") == 0), "entry with vbmeta: '%s'", mBoots[0].CommandLine);
+    CHECK (Started && (strcmp (mBoots[0].CommandLine, "rd.galaxyxr.keymint=140000,202602,20260205") == 0), "entry with vbmeta: '%s'", mBoots[0].CommandLine);
   }
 }
 
@@ -2718,13 +2718,13 @@ TestKeyMintOptions (
     const char    *Before;
     const char    *After;
   } Cases[] = {
-    { "",                               "toolsfv.keymint=140000,202602,20260205"                                },
-    { "a=1 -- b",                       "a=1 toolsfv.keymint=140000,202602,20260205 -- b"                       },
-    { "toolsfv.keymint=1,2,3 a",        "toolsfv.keymint=1,2,3 a"                                               },
-    { "\"toolsfv.keymint=1,2,3\"",      "\"toolsfv.keymint=1,2,3\""                                             },
-    { "toolsfv.keymint=\"1,2,3\"",      "toolsfv.keymint=\"1,2,3\""                                             },
-    { "-- toolsfv.keymint=1,2,3",       "toolsfv.keymint=140000,202602,20260205 -- toolsfv.keymint=1,2,3"       },
-    { "\"--\" toolsfv.keymint=1,2,3",   "toolsfv.keymint=140000,202602,20260205 \"--\" toolsfv.keymint=1,2,3"   },
+    { "",                                  "rd.galaxyxr.keymint=140000,202602,20260205"                                  },
+    { "a=1 -- b",                          "a=1 rd.galaxyxr.keymint=140000,202602,20260205 -- b"                         },
+    { "rd.galaxyxr.keymint=1,2,3 a",       "rd.galaxyxr.keymint=1,2,3 a"                                                 },
+    { "\"rd.galaxyxr.keymint=1,2,3\"",     "\"rd.galaxyxr.keymint=1,2,3\""                                               },
+    { "rd.galaxyxr.keymint=\"1,2,3\"",     "rd.galaxyxr.keymint=\"1,2,3\""                                               },
+    { "-- rd.galaxyxr.keymint=1,2,3",      "rd.galaxyxr.keymint=140000,202602,20260205 -- rd.galaxyxr.keymint=1,2,3"     },
+    { "\"--\" rd.galaxyxr.keymint=1,2,3",  "rd.galaxyxr.keymint=140000,202602,20260205 \"--\" rd.galaxyxr.keymint=1,2,3" },
   };
   KM_ROOT     Root;
   CHAR8       Line[96];
