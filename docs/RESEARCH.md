@@ -278,6 +278,18 @@ All on 2026-10-25, each stage flashed and verified on the headset.
     heap, as in the boot before. `wlanmdsp.otaupdate`, a link into
     `/data/vendor/firmware`, was left out; `rc` now links dangling
     entries too (283 with the initrd's busybox).
+21. Compressed firmware (2026-10-31, kernel #38, initrd `96368e02…`):
+    the kernel tree's `a52468363` puts upstream's zstd loader
+    (`23cfbc6ec44e`, `07953c54a105`) on the tree's old zstd library,
+    `12cc84365` turns xz and zstd on in the defconfig. A test build
+    with `test_firmware.ko` loaded 53 `.zst` files of `linux-firmware`
+    (the largest 63.5 MB unpacked, 11 symlinks) the same as
+    `zstd -dc`, and upstream's `fw_filesystem.sh` passed, xz and zstd
+    included (it needs `ignore_sysfs_fallback` 0, `rc` sets 1). #38
+    as a one-shot: 283 links, no firmware load failure, Wi-Fi, no
+    failed unit. It drops the uncommitted `sec_qc_qcom_reboot_reason.c`
+    change #37 carried; the reboot through it went through the
+    launcher and XrBoot as before.
 
 The null and marker drivers were removed after stage 3 (git history).
 The Python packer (`build_stage1.py`, `build_launcher.py`) gave way to
