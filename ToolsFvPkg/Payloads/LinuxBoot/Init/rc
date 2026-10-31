@@ -18,14 +18,23 @@ mkdir /dev/pts
 mount -t devpts devpts /dev/pts
 mount -t configfs configfs /sys/kernel/config
 hostname toolsfv
-rootimg=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^toolsfv\.rootimg=//p' | tail -n 1)
 
-(
-	sleep 300
-	[ -e /tmp/stay ] && exit
-	log "no /tmp/stay after 300 s, rebooting"
-	reboot
-) &
+option() {
+	/init --option "toolsfv.$1"
+}
+
+reboot_later() {
+	(
+		sleep 300
+		[ -e /tmp/stay ] && exit
+		log "no /tmp/stay after 300 s, rebooting"
+		reboot
+	) &
+	timer=$!
+}
+
+rootimg=$(option rootimg)
+reboot_later
 
 part() {
 	basename "$(dirname "$(grep -l "^PARTNAME=$1\$" /sys/class/block/*/uevent)")"
@@ -120,7 +129,7 @@ start_usb() {
 mount_data() {
 	options=$1 mapping=$2
 	mkdir -p /metadata /data
-	keymint=$(cat /toolsfv/keymint)
+	keymint=$(option keymint | sed -n 's/^\([0-9][0-9]*\),\([0-9][0-9]*\),\([0-9][0-9]*\)$/-v \1 -p \2 -V \3/p')
 	insmod /toolsfv/user_qsee.ko &&
 		mount -t ext4 -o ro,noload /dev/$(part metadata) /metadata &&
 		run_logged unlock_data $keymint $mapping metadata /metadata/vold/metadata_encryption/key \
@@ -178,7 +187,8 @@ start_usb
 wait_for_displays
 run_logged panels_off /dev/dri/card*
 if [ -n "$rootimg" ]; then
-	(mount_data rw,noatime && boot_rootimg || log "rootimg: not started, staying in the shell") &
+	kill $timer
+	(mount_data rw,noatime && boot_rootimg || { log "rootimg: not started, staying in the shell"; reboot_later; }) &
 elif [ -e /toolsfv/user_qsee.ko ]; then
 	mount_data ro,norecovery -r &
 fi

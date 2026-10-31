@@ -14,6 +14,9 @@
 #include "Sha256.c"
 #include "Vbmeta.c"
 #include "BootManager.c"
+#include "Hacks.c"
+#include "DeviceTree.c"
+#include "Overlay.c"
 
 #define MAX_BOOTS   8
 #define MAX_PARTS   4
@@ -54,9 +57,11 @@ typedef struct {
   BOOLEAN    HasKmRoot;
 } BOOT_RECORD;
 
-STATIC EFI_BOOT_SERVICES  mFakeBootServices;
-EFI_BOOT_SERVICES         *gBS = &mFakeBootServices;
-EFI_SYSTEM_TABLE          *gST;
+STATIC EFI_BOOT_SERVICES     mFakeBootServices;
+EFI_BOOT_SERVICES            *gBS = &mFakeBootServices;
+STATIC EFI_RUNTIME_SERVICES  mFakeRuntimeServices;
+EFI_RUNTIME_SERVICES         *gRT = &mFakeRuntimeServices;
+EFI_SYSTEM_TABLE             *gST;
 
 STATIC char         mRoot[512];
 STATIC const char   *mLabel = "LINUXBOOT";
@@ -87,6 +92,15 @@ STATIC BOOLEAN      mMenuTimesOut;
 STATIC char         mMenuItems[MAX_ENTRIES + 1][MAX_MENU_LABEL];
 STATIC FAKE_PART    mParts[MAX_PARTS];
 STATIC int          mPartCount;
+STATIC const char   *mPanelText;
+STATIC BOARD_INFO   mFakeBoard;
+STATIC EFI_STATUS   mFakeBoardStatus;
+STATIC HYP_OVERLAY  mFakeHyp[MAX_HYP_OVERLAYS];
+STATIC UINTN        mFakeHypCount;
+STATIC EFI_STATUS   mFakeHypStatus;
+STATIC INT32        mFakeCcicActive;
+STATIC BOOLEAN      mSplashSet;
+STATIC SPLASH_BUFFER_INFO  mSplash;
 STATIC int          mFailures;
 
 #define CHECK(Condition, ...)  do { if (!(Condition)) { mFailures++; printf ("FAIL %s:%d: ", __FILE__, __LINE__); printf (__VA_ARGS__); printf ("\n"); } } while (0)
@@ -94,6 +108,8 @@ STATIC int          mFailures;
 UINTN EFIAPI AsciiStrLen (CONST CHAR8 *String) { return strlen (String); }
 INTN EFIAPI AsciiStrCmp (CONST CHAR8 *First, CONST CHAR8 *Second) { return strcmp (First, Second); }
 INTN EFIAPI AsciiStriCmp (CONST CHAR8 *First, CONST CHAR8 *Second) { return strcasecmp (First, Second); }
+INTN EFIAPI AsciiStrnCmp (CONST CHAR8 *First, CONST CHAR8 *Second, UINTN Length) { return strncmp (First, Second, Length); }
+UINTN EFIAPI AsciiStrnLenS (CONST CHAR8 *String, UINTN MaxSize) { return strnlen (String, MaxSize); }
 VOID * EFIAPI CopyMem (VOID *Destination, CONST VOID *Source, UINTN Length) { return memmove (Destination, Source, Length); }
 VOID * EFIAPI ZeroMem (VOID *Buffer, UINTN Length) { return memset (Buffer, 0, Length); }
 INTN EFIAPI CompareMem (CONST VOID *First, CONST VOID *Second, UINTN Length) { return memcmp (First, Second, Length); }
@@ -269,12 +285,20 @@ AsciiSPrint (
   va_list      Marker;
   UINTN        Used;
   CONST CHAR8  *Text;
+  char         Number[16];
 
   Used = 0;
   va_start (Marker, Format);
   for ( ; (*Format != 0) && (Used + 1 < Size); Format++) {
     if ((Format[0] == '%') && (Format[1] == 'a')) {
       for (Text = va_arg (Marker, CONST CHAR8 *); (*Text != 0) && (Used + 1 < Size); Text++) {
+        Buffer[Used++] = *Text;
+      }
+
+      Format++;
+    } else if ((Format[0] == '%') && ((Format[1] == 'u') || (Format[1] == 'd'))) {
+      snprintf (Number, sizeof (Number), (Format[1] == 'u') ? "%u" : "%d", va_arg (Marker, int));
+      for (Text = Number; (*Text != 0) && (Used + 1 < Size); Text++) {
         Buffer[Used++] = *Text;
       }
 
@@ -306,6 +330,7 @@ StatusName (
     case EFI_COMPROMISED_DATA: return "Compromised Data";
     case EFI_LOAD_ERROR: return "Load Error";
     case EFI_BAD_BUFFER_SIZE: return "Bad Buffer Size";
+    case EFI_BUFFER_TOO_SMALL: return "Buffer Too Small";
     case EFI_WARN_DELETE_FAILURE: return "Warning Delete Failure";
   }
 
@@ -482,6 +507,104 @@ FileDevicePath (
   return &Path->Header;
 }
 
+STATIC
+EFI_STATUS
+EFIAPI
+FakeGetVariable (
+  IN     CHAR16    *Name,
+  IN     EFI_GUID  *Guid,
+  OUT    UINT32    *Attributes OPTIONAL,
+  IN OUT UINTN     *DataSize,
+  OUT    VOID      *Data OPTIONAL
+  )
+{
+  EFI_GUID  Expected = QCOM_TOKEN_SPACE_GUID;
+  UINTN     Size;
+
+  if (mSplashSet && (StrCmp (Name, L"DisplaySplashBufferInfo") == 0) && (memcmp (Guid, &Expected, sizeof (Expected)) == 0)) {
+    if (*DataSize < sizeof (mSplash)) {
+      *DataSize = sizeof (mSplash);
+      return EFI_BUFFER_TOO_SMALL;
+    }
+
+    memcpy (Data, &mSplash, sizeof (mSplash));
+    *DataSize = sizeof (mSplash);
+    return EFI_SUCCESS;
+  }
+
+  if ((mPanelText == NULL) || (StrCmp (Name, L"DisplayPanelConfiguration") != 0) || (memcmp (Guid, &Expected, sizeof (Expected)) != 0)) {
+    return EFI_NOT_FOUND;
+  }
+
+  Size = strlen (mPanelText) + 1;
+  if (*DataSize < Size) {
+    *DataSize = Size;
+    return EFI_BUFFER_TOO_SMALL;
+  }
+
+  memcpy (Data, mPanelText, Size);
+  *DataSize = Size;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeCcicCheckActive (
+  OUT INT32  *Active
+  )
+{
+  *Active = mFakeCcicActive;
+  return EFI_SUCCESS;
+}
+
+STATIC SEC_CCIC_PROTOCOL  mFakeCcic = { NULL, NULL, FakeCcicCheckActive };
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeLocateProtocol (
+  IN  EFI_GUID  *Protocol,
+  IN  VOID      *Registration OPTIONAL,
+  OUT VOID      **Interface
+  )
+{
+  if ((memcmp (Protocol, &mSecCcicGuid, sizeof (*Protocol)) == 0) && (mFakeCcicActive >= 0)) {
+    *Interface = &mFakeCcic;
+    return EFI_SUCCESS;
+  }
+
+  return EFI_NOT_FOUND;
+}
+
+EFI_STATUS
+GetBoardInfo (
+  OUT BOARD_INFO  *Board
+  )
+{
+  *Board = mFakeBoard;
+  return mFakeBoardStatus;
+}
+
+EFI_STATUS
+GetHypervisorOverlays (
+  OUT HYP_OVERLAY  Overlays[MAX_HYP_OVERLAYS],
+  OUT UINTN        *Count
+  )
+{
+  memcpy (Overlays, mFakeHyp, sizeof (mFakeHyp));
+  *Count = EFI_ERROR (mFakeHypStatus) ? 0 : mFakeHypCount;
+  return mFakeHypStatus;
+}
+
+UINT64
+GetMilliseconds (
+  VOID
+  )
+{
+  return 0;
+}
+
 EFI_STATUS
 BootLinux (
   IN EFI_HANDLE  ImageHandle,
@@ -506,7 +629,11 @@ BootLinux (
   snprintf (Record->CommandLine, sizeof (Record->CommandLine), "%s", (CommandLine != NULL) ? CommandLine : "");
   Record->InitrdSize = InitrdSize;
   memcpy (Record->Initrd, (Initrd != NULL) ? Initrd : (UINT8 *)"", MIN (InitrdSize, sizeof (Record->Initrd)));
-  snprintf (Record->Dtb, sizeof (Record->Dtb), "%.*s", 8, (char *)Dtb + 8);
+  if (FdtCheckHeader (Dtb) == 0) {
+    snprintf (Record->Dtb, sizeof (Record->Dtb), "%s", (const char *)FdtGetProp (Dtb, 0, "model", NULL));
+  } else {
+    snprintf (Record->Dtb, sizeof (Record->Dtb), "%.*s", 8, (char *)Dtb + 8);
+  }
   Record->HasKmRoot = KmRoot != NULL;
   mRootSent        |= mBootSendsRoot;
   if (mBootResult == EFI_SUCCESS) {
@@ -1169,6 +1296,13 @@ NewRoot (
   mLog[0]        = '\0';
   mPartCount     = 0;
   mKmRootStatus  = EFI_NOT_STARTED;
+  mPanelText     = NULL;
+  memset (&mFakeBoard, 0, sizeof (mFakeBoard));
+  mFakeBoardStatus = EFI_NOT_FOUND;
+  mFakeHypCount    = 0;
+  mFakeHypStatus   = EFI_SUCCESS;
+  mFakeCcicActive  = -1;
+  mSplashSet       = FALSE;
   WriteDtb ("dtb", "basedtb");
 }
 
@@ -1493,6 +1627,84 @@ TestEntryContents (
 
 STATIC
 void
+TestPanelOptions (
+  void
+  )
+{
+  BOOLEAN  Started;
+  char     Long[MAX_COMMAND_LINE + 32];
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\noptions root=x msm_drm.dsi_display1=MINE: msm_drm.lcd_id1=1\n");
+  mPanelText = " msm_drm.dsi_display0=P0: msm_drm.dsi_display1=P1: msm_drm.lcd_id=AABBCC msm_drm.lcd_id1=DDEEFF";
+  Run ("panel options", &Started);
+  CHECK (Started && (strcmp (mBoots[0].CommandLine, "root=x msm_drm.dsi_display1=MINE: msm_drm.lcd_id1=1 msm_drm.dsi_display0=P0: msm_drm.lcd_id=AABBCC") == 0), "panel options: '%s'", mBoots[0].CommandLine);
+  CHECK (strstr (mLog, "2 options added, 2 already in the entry") != NULL, "panel options: log %s", mLog);
+  CHECK (strstr (mLog, "AABBCC") == NULL, "panel options: a value in the log");
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\n");
+  mPanelText = " msm_drm.dsi_display0=P0:";
+  Run ("panel options alone", &Started);
+  CHECK (Started && (strcmp (mBoots[0].CommandLine, "msm_drm.dsi_display0=P0:") == 0), "panel options alone: '%s'", mBoots[0].CommandLine);
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\noptions a=1\n");
+  Run ("no panel variable", &Started);
+  CHECK (Started && (strcmp (mBoots[0].CommandLine, "a=1") == 0) && (strstr (mLog, "DisplayPanelConfiguration: Not Found") != NULL), "no panel variable: '%s'", mBoots[0].CommandLine);
+
+  mBootCount = 0;
+  mPanelText = " msm_drm.dsi_display0=P0:\t";
+  Run ("panel options not printable", &Started);
+  CHECK (Started && (strcmp (mBoots[0].CommandLine, "a=1") == 0) && (strstr (mLog, "not printable") != NULL), "panel options not printable: '%s'", mBoots[0].CommandLine);
+
+  mBootCount = 0;
+  mPanelText = " msm_drm.dsi_display0=\"P0: -- x";
+  Run ("panel options with an unterminated quote", &Started);
+  CHECK (Started && (strcmp (mBoots[0].CommandLine, "a=1") == 0) && (strstr (mLog, "unterminated quote, ignored") != NULL), "panel options with an unterminated quote: '%s'", mBoots[0].CommandLine);
+
+  mBootCount = 0;
+  mPanelText = " \"a=2 3\" msm_drm.dsi_display0=\"P0: x\"";
+  Run ("panel options with quotes", &Started);
+  CHECK (Started && (strcmp (mBoots[0].CommandLine, "a=1 msm_drm.dsi_display0=\"P0: x\"") == 0), "panel options with quotes: '%s'", mBoots[0].CommandLine);
+
+  mBootCount = 0;
+  memset (Long, 'x', 300);
+  Long[0]    = ' ';
+  Long[300]  = '\0';
+  mPanelText = Long;
+  Run ("panel options too long", &Started);
+  CHECK (Started && (strcmp (mBoots[0].CommandLine, "a=1") == 0) && (strstr (mLog, "Buffer Too Small") != NULL), "panel options too long: '%s'", mBoots[0].CommandLine);
+
+  NewRoot ();
+  WriteText ("k", "K");
+  memset (Long, 'x', sizeof (Long));
+  memcpy (Long, "linux /k\noptions ", 17);
+  Long[17 + 2040] = '\n';
+  Long[17 + 2041] = '\0';
+  WriteEntry ("x", Long);
+  mPanelText = " msm_drm.dsi_display0=P0:";
+  Run ("panel options no room", &Started);
+  CHECK (
+    !Started && (mBootCount == 0) && (strstr (mLog, "DisplayPanelConfiguration: no room for its options") != NULL) &&
+    (strstr (mLog, "entry x: no room for LinuxBoot's options in 2047 characters") != NULL),
+    "panel options no room: log %s",
+    mLog
+    );
+
+  NewRoot ();
+  WriteEntry ("tool", "efi /tool.efi\noptions -v\n");
+  WriteText ("tool.efi", "MZtool");
+  mPanelText = " msm_drm.dsi_display0=P0:";
+  Run ("panel options efi", &Started);
+  CHECK ((mEfiStarts == 1) && (strcmp (mEfiOptions, "-v") == 0), "panel options efi: '%s'", mEfiOptions);
+}
+
+STATIC
+void
 TestLimits (
   void
   )
@@ -1659,6 +1871,13 @@ TestVbmeta (
   Status = ReadVerifiedBootRoot (&Root);
   CHECK (Status == EFI_SUCCESS, "vbmeta: %s, log %s", StatusName (Status), mLog);
   CHECK (Root.SecurityPatch == 0x29A2, "vbmeta: patch 0x%x", Root.SecurityPatch);
+  CHECK (
+    (Root.OsVersion == 140000) && (Root.OsPatchLevel == 202602) && (Root.VendorPatchLevel == 20260205),
+    "vbmeta: levels %u,%u,%u",
+    Root.OsVersion,
+    Root.OsPatchLevel,
+    Root.VendorPatchLevel
+    );
   Stream = fopen (DigestPath, "r");
   CHECK ((Stream != NULL) && (fscanf (Stream, "%64s", Want) == 1), "vbmeta: digest file");
   if (Stream != NULL) {
@@ -1702,7 +1921,845 @@ TestVbmeta (
 
     Run ("entry with vbmeta", &Started);
     CHECK (Started && mBoots[0].HasKmRoot, "entry with vbmeta: no root of trust");
+    CHECK (Started && (strcmp (mBoots[0].CommandLine, "toolsfv.keymint=140000,202602,20260205") == 0), "entry with vbmeta: '%s'", mBoots[0].CommandLine);
   }
+}
+
+STATIC
+void
+WriteDts (
+  const char  *Name,
+  const char  *Source
+  )
+{
+  char  Command[1200];
+  FILE  *Pipe;
+
+  WriteData (Name, "", 0);
+  snprintf (Command, sizeof (Command), "dtc -@ -q -I dts -O dtb -o '%s/%s' -", mRoot, Name);
+  Pipe = popen (Command, "w");
+  fputs (Source, Pipe);
+  CHECK (pclose (Pipe) == 0, "dtc %s", Name);
+}
+
+STATIC
+void
+WriteBase (
+  const char  *Name,
+  const char  *Model,
+  const char  *MsmId
+  )
+{
+  char  Source[1024];
+
+  snprintf (
+    Source,
+    sizeof (Source),
+    "/dts-v1/;\n/ {\n\tmodel = \"%s\";\n\tcompatible = \"qcom,base\";\n\tqcom,msm-id = <%s>;\n\tqcom,board-id = <0 0>;\n"
+    "\t#address-cells = <2>;\n\t#size-cells = <2>;\n\tchosen { };\n"
+    "\treserved-memory { #address-cells = <2>; #size-cells = <2>; ranges; };\n"
+    "\tsoc: soc { timer: timer { }; };\n};\n",
+    Model,
+    MsmId
+    );
+  WriteDts (Name, Source);
+}
+
+STATIC
+void
+WriteOverlay (
+  const char  *Name,
+  const char  *BoardId
+  )
+{
+  char  Source[1024];
+
+  snprintf (
+    Source,
+    sizeof (Source),
+    "/dts-v1/;\n/plugin/;\n/ {\n\tmodel = \"Board %s\";\n\tcompatible = \"samsung,board\";\n\tqcom,board-id = <%s>;\n"
+    "\tdtbo-version = <1>;\n"
+    "\tfragment@0 { target-path = \"/reserved-memory\"; __overlay__ { splash_region { reg = <0 0x10000000 0 0x1000>; }; }; };\n"
+    "\tfragment@1 { target = <&soc>; __overlay__ { board = \"%s\"; panel: panel { }; }; };\n};\n",
+    BoardId,
+    BoardId,
+    BoardId
+    );
+  WriteDts (Name, Source);
+}
+
+STATIC
+HYP_OVERLAY
+CompileOverlay (
+  const char  *Source
+  )
+{
+  char  Path[1024];
+  void  *Data;
+  FILE  *Stream;
+  long  Size;
+
+  WriteDts ("hyp.dtbo", Source);
+  snprintf (Path, sizeof (Path), "%s/hyp.dtbo", mRoot);
+  Stream = fopen (Path, "rb");
+  fseek (Stream, 0, SEEK_END);
+  Size = ftell (Stream);
+  rewind (Stream);
+  Data = malloc (Size);
+  CHECK (fread (Data, 1, Size, Stream) == (size_t)Size, "read hyp.dtbo");
+  fclose (Stream);
+  return (HYP_OVERLAY){ Data, (UINTN)Size };
+}
+
+STATIC
+void
+WriteDeviceTrees (
+  void
+  )
+{
+  WriteBase ("dtbs/base.dtb", "Base", "0x225 0x10000");
+  WriteBase ("dtbs/base-p.dtb", "Base P", "0x289 0x10000");
+  WriteOverlay ("dtbs/r21.dtbo", "0x20026 21");
+  WriteOverlay ("dtbs/r22.dtbo", "0x20026 22");
+  WriteOverlay ("dtbs/r25.dtbo", "0x20026 25");
+  WriteOverlay ("dtbs/other.dtbo", "0x20027 24");
+  WriteText ("dtbs/notes.txt", "not a device tree");
+  mFakeBoard.ChipId       = 0x289;
+  mFakeBoard.ChipVersion  = 0x10000;
+  mFakeBoard.PlatformType = 0x26;
+  mFakeBoard.Revision     = 24;
+  mFakeBoardStatus        = EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+Assemble (
+  const char  *Name,
+  CHAR16      *Path,
+  UINT8       **Dtb
+  )
+{
+  EFI_FILE_PROTOCOL  *Root;
+  UINTN              Size;
+  long               Pools;
+  long               Files;
+  EFI_STATUS         Status;
+
+  *Dtb  = NULL;
+  Size  = 0;
+  Pools = mPools;
+  Files = mFiles;
+  OpenVolume (&mFileSystem, &Root);
+  Status = LoadDeviceTree (Root, Path, Dtb, &Size);
+  Root->Close (Root);
+  CHECK (mPools == Pools + (EFI_ERROR (Status) ? 0 : 1), "%s: %ld pool buffers leaked", Name, mPools - Pools);
+  CHECK (mFiles == Files, "%s: %ld file handles left open", Name, mFiles - Files);
+  CHECK (EFI_ERROR (Status) || (FdtTotalSize (*Dtb) == Size), "%s: size %zu", Name, (size_t)Size);
+  return Status;
+}
+
+STATIC
+const char *
+Prop (
+  const void  *Dtb,
+  const char  *Path,
+  const char  *Name
+  )
+{
+  const char  *Value;
+
+  Value = (FdtPathOffset (Dtb, Path) >= 0) ? FdtGetProp (Dtb, FdtPathOffset (Dtb, Path), Name, NULL) : NULL;
+  return (Value != NULL) ? Value : "(none)";
+}
+
+STATIC
+BOOLEAN
+HasBytes (
+  const void   *Dtb,
+  const char   *Path,
+  const char   *Name,
+  const UINT8  *Expected,
+  int          Size
+  )
+{
+  const UINT8  *Value;
+  int          Length;
+
+  Value = (FdtPathOffset (Dtb, Path) >= 0) ? FdtGetProp (Dtb, FdtPathOffset (Dtb, Path), Name, &Length) : NULL;
+  return (Value != NULL) && (Length == Size) && (memcmp (Value, Expected, Size) == 0);
+}
+
+STATIC
+void
+TestDeviceTree (
+  void
+  )
+{
+  static const UINT8  UhHeap[16] = { 0, 0, 0, 0, 0xB0, 0x20, 0, 0, 0, 0, 0, 0, 0, 0x04, 0, 0 };
+  static const UINT8  Splash[16] = { 0, 0, 0, 0, 0x9F, 0xC0, 0, 0, 0, 0, 0, 0, 0x07, 0xE9, 0, 0 };
+  static const UINT8  Base[4]    = { 0, 0, 0x02, 0x25 };
+  static const struct {
+    UINT32        Revision;
+    const char    *Model;
+  } Revisions[] = {
+    { 22, "Board 0x20026 22" }, { 21, "Board 0x20026 21" }, { 25, "Board 0x20026 25" }, { 40, "Board 0x20026 25" }
+  };
+  UINT8        *Dtb;
+  HYP_OVERLAY  Hyp;
+  UINTN        Index;
+  BOOLEAN      Started;
+  EFI_STATUS   Status;
+
+  NewRoot ();
+  WriteDeviceTrees ();
+  Hyp = CompileOverlay (
+          "/dts-v1/;\n/plugin/;\n/ {\n"
+          "\tfragment@0 { target-path = \"/\"; __overlay__ { hypervisor { compatible = \"qcom,gunyah-hypervisor\"; }; }; };\n"
+          "\tfragment@1 { target-path = \"/soc/qcom,wdt@17410000\"; __overlay__ { status = \"disabled\"; }; };\n"
+          "\tfragment@2 { target = <&timer>; __overlay__ { always-on; }; };\n};\n"
+          );
+  mFakeHyp[0]   = Hyp;
+  mFakeHypCount = 1;
+  mSplashSet    = TRUE;
+  mSplash       = (SPLASH_BUFFER_INFO){ 1, 0x9FC00000, 0x7E90000 };
+  Status        = Assemble ("dtbs", L"\\dtbs", &Dtb);
+  CHECK (!EFI_ERROR (Status), "dtbs: %s", StatusName (Status));
+  if (!EFI_ERROR (Status)) {
+    CHECK (strcmp (Prop (Dtb, "/", "model"), "Board 0x20026 22") == 0, "dtbs: model %s", Prop (Dtb, "/", "model"));
+    CHECK (strcmp (Prop (Dtb, "/", "compatible"), "samsung,board") == 0, "dtbs: compatible %s", Prop (Dtb, "/", "compatible"));
+    CHECK (strcmp (Prop (Dtb, "/", "dtbo-version"), "(none)") == 0, "dtbs: a root property only the overlay has");
+    CHECK (strcmp (Prop (Dtb, "/soc", "board"), "0x20026 22") == 0, "dtbs: fragment %s", Prop (Dtb, "/soc", "board"));
+    CHECK (strcmp (Prop (Dtb, "/hypervisor", "compatible"), "qcom,gunyah-hypervisor") == 0, "dtbs: no hypervisor node");
+    CHECK (strcmp (Prop (Dtb, "/soc/timer", "always-on"), "(none)") != 0, "dtbs: no always-on");
+    CHECK (HasBytes (Dtb, "/reserved-memory/uh_heap_region", "reg", UhHeap, sizeof (UhHeap)), "dtbs: uh_heap_region");
+    CHECK (strcmp (Prop (Dtb, "/reserved-memory/uh_guest_region", "reg"), "(none)") != 0, "dtbs: no uh_guest_region");
+    CHECK (HasBytes (Dtb, "/reserved-memory/splash_region", "reg", Splash, sizeof (Splash)), "dtbs: splash_region");
+    CHECK (strcmp (Prop (Dtb, "/__symbols__", "soc"), "/soc") == 0, "dtbs: base symbol %s", Prop (Dtb, "/__symbols__", "soc"));
+    CHECK (strcmp (Prop (Dtb, "/__symbols__", "panel"), "(none)") == 0, "dtbs: overlay symbol merged");
+    gBS->FreePool (Dtb);
+  }
+
+  CHECK (strstr (mLog, "\\dtbs: base-p.dtb with r22.dtbo and 1 hypervisor overlays") != NULL, "dtbs: log %s", mLog);
+  CHECK (strstr (mLog, "overlay 1 fragment@1: no /soc/qcom,wdt@17410000, skipped") != NULL, "dtbs: missing target not skipped");
+  CHECK (strstr (mLog, "splash region 0x9fc00000, 0x7e90000 bytes: set") != NULL, "dtbs: splash log");
+
+  for (Index = 0; Index < ARRAY_SIZE (Revisions); Index++) {
+    mFakeBoard.Revision = Revisions[Index].Revision;
+    Status              = Assemble ("revision", L"\\dtbs\\", &Dtb);
+    CHECK (!EFI_ERROR (Status) && (strcmp (Prop (Dtb, "/", "model"), Revisions[Index].Model) == 0), "revision %u: %s", Revisions[Index].Revision, EFI_ERROR (Status) ? StatusName (Status) : Prop (Dtb, "/", "model"));
+    if (!EFI_ERROR (Status)) {
+      gBS->FreePool (Dtb);
+    }
+  }
+
+  mFakeBoard.Revision = 10;
+  mLogUsed            = 0;
+  Status              = Assemble ("old revision", L"\\dtbs", &Dtb);
+  CHECK ((Status == EFI_NOT_FOUND) && (strstr (mLog, "no overlay matches this board") != NULL), "old revision: %s", StatusName (Status));
+
+  mFakeBoard.Revision     = 24;
+  mFakeBoard.PlatformType = 0x27;
+  Status                  = Assemble ("other platform", L"\\dtbs", &Dtb);
+  CHECK (!EFI_ERROR (Status) && (strcmp (Prop (Dtb, "/", "model"), "Board 0x20027 24") == 0), "other platform: %s", EFI_ERROR (Status) ? StatusName (Status) : Prop (Dtb, "/", "model"));
+  if (!EFI_ERROR (Status)) {
+    gBS->FreePool (Dtb);
+  }
+
+  mFakeBoard.PlatformType = 0x26;
+  mFakeBoard.ChipId       = 0x225;
+  Status                  = Assemble ("other soc", L"\\dtbs", &Dtb);
+  CHECK (!EFI_ERROR (Status) && (memcmp (FdtGetProp (Dtb, 0, "qcom,msm-id", NULL), Base, sizeof (Base)) == 0), "other soc: %s", StatusName (Status));
+  if (!EFI_ERROR (Status)) {
+    gBS->FreePool (Dtb);
+  }
+
+  mFakeBoard.ChipId = 0x300;
+  mLogUsed          = 0;
+  Status            = Assemble ("unknown soc", L"\\dtbs", &Dtb);
+  CHECK ((Status == EFI_NOT_FOUND) && (strstr (mLog, "no device tree matches this board") != NULL), "unknown soc: %s", StatusName (Status));
+
+  mFakeBoard.ChipId = 0x289;
+  mFakeHypStatus    = EFI_DEVICE_ERROR;
+  Status            = Assemble ("hypervisor fails", L"\\dtbs", &Dtb);
+  CHECK (Status == EFI_DEVICE_ERROR, "hypervisor fails: %s", StatusName (Status));
+
+  mFakeHypStatus   = EFI_SUCCESS;
+  mFakeBoardStatus = EFI_NOT_FOUND;
+  Status           = Assemble ("no board", L"\\dtbs", &Dtb);
+  CHECK (Status == EFI_NOT_FOUND, "no board: %s", StatusName (Status));
+
+  mFakeBoardStatus = EFI_SUCCESS;
+  mSplashSet       = FALSE;
+  mLogUsed         = 0;
+  Status           = Assemble ("no splash variable", L"\\dtbs", &Dtb);
+  CHECK (!EFI_ERROR (Status) && (strstr (mLog, "DisplaySplashBufferInfo: Not Found") != NULL), "no splash variable: %s", StatusName (Status));
+  if (!EFI_ERROR (Status)) {
+    gBS->FreePool (Dtb);
+  }
+
+  Status = Assemble ("missing", L"\\none", &Dtb);
+  CHECK (Status == EFI_NOT_FOUND, "missing: %s", StatusName (Status));
+
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\ndevicetree /dtbs\noptions a=1\n");
+  Run ("entry with dtbs", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Dtb, "Board 0x20026 2") == 0), "entry with dtbs: %s", mBoots[0].Dtb);
+
+  mBootCount        = 0;
+  mFakeBoard.ChipId = 0x300;
+  Run ("entry without a match", &Started);
+  CHECK (!Started && (mBootCount == 0), "entry without a match: started");
+
+  NewRoot ();
+  WriteBase ("dtbs/base-p.dtb", "Base P", "0x289 0x10000 0x289 0x20000");
+  WriteBase ("dtbs/base-p2.dtb", "Base P2", "0x289 0x10000");
+  mFakeBoard.ChipId       = 0x289;
+  mFakeBoard.ChipVersion  = 0x30000;
+  mFakeBoard.PlatformType = 0x26;
+  mFakeBoardStatus        = EFI_SUCCESS;
+  Status                  = Assemble ("bases only", L"\\dtbs", &Dtb);
+  CHECK (!EFI_ERROR (Status) && (strcmp (Prop (Dtb, "/", "model"), "Base P") == 0), "bases only: %s", EFI_ERROR (Status) ? StatusName (Status) : Prop (Dtb, "/", "model"));
+  if (!EFI_ERROR (Status)) {
+    gBS->FreePool (Dtb);
+  }
+
+  mFakeBoard.ChipVersion = 0x20000;
+  WriteBase ("dtbs/base-p.dtb", "Base P", "0x289 0x10000");
+  WriteBase ("dtbs/base-p2.dtb", "Base P2", "0x289 0x20000");
+  Status = Assemble ("exact version", L"\\dtbs", &Dtb);
+  CHECK (!EFI_ERROR (Status) && (strcmp (Prop (Dtb, "/", "model"), "Base P2") == 0), "exact version: %s", EFI_ERROR (Status) ? StatusName (Status) : Prop (Dtb, "/", "model"));
+  if (!EFI_ERROR (Status)) {
+    gBS->FreePool (Dtb);
+  }
+
+  NewRoot ();
+  WriteBase ("dtbs/base-v11.dtb", "Base v1.1", "0x289 0x10001");
+  WriteBase ("dtbs/base-v10.dtb", "Base v1.0", "0x289 0x10000");
+  WriteBase ("dtbs/base-v13.dtb", "Base v1.3", "0x289 0x10003");
+  mFakeBoard.ChipId       = 0x289;
+  mFakeBoard.ChipVersion  = 0x10002;
+  mFakeBoard.PlatformType = 0x26;
+  mFakeBoardStatus        = EFI_SUCCESS;
+  Status                  = Assemble ("minor version", L"\\dtbs", &Dtb);
+  CHECK (!EFI_ERROR (Status) && (strcmp (Prop (Dtb, "/", "model"), "Base v1.1") == 0), "minor version: %s", EFI_ERROR (Status) ? StatusName (Status) : Prop (Dtb, "/", "model"));
+  if (!EFI_ERROR (Status)) {
+    gBS->FreePool (Dtb);
+  }
+
+  NewRoot ();
+  mFakeBoard.ChipId       = 0x289;
+  mFakeBoard.ChipVersion  = 0x10002;
+  mFakeBoard.PlatformType = 0x26;
+  mFakeBoardStatus        = EFI_SUCCESS;
+  WriteBase ("dtbs/b.dtb", "B", "0x289 0x10000");
+  WriteBase ("dtbs/a.dtb", "A", "0x289 0x10000");
+  WriteBase ("dtbs/c.dtb", "C", "0x289 0x10000");
+  Status = Assemble ("tie", L"\\dtbs", &Dtb);
+  CHECK (!EFI_ERROR (Status) && (strcmp (Prop (Dtb, "/", "model"), "A") == 0), "tie: %s", EFI_ERROR (Status) ? StatusName (Status) : Prop (Dtb, "/", "model"));
+  if (!EFI_ERROR (Status)) {
+    gBS->FreePool (Dtb);
+  }
+
+  free ((void *)Hyp.Data);
+  mFakeHypCount = 0;
+}
+
+STATIC
+UINTN
+TruncatedTree (
+  OUT UINT8  *Blob
+  )
+{
+  static const UINT8  Struct[] = {
+    0, 0, 0, 1, 0, 0, 0, 0,
+    0, 0, 0, 3, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0x02, 0x89, 0, 1, 0, 0,
+    0, 0, 0, 1, 'a', 'b', 0
+  };
+  static const char   Strings[] = "qcom,msm-id";
+  UINT32              Header[10];
+  UINTN               Index;
+
+  Header[0] = FDT_MAGIC;
+  Header[1] = 56 + sizeof (Strings) + sizeof (Struct);
+  Header[2] = 56 + sizeof (Strings);
+  Header[3] = 56;
+  Header[4] = 40;
+  Header[5] = 17;
+  Header[6] = 16;
+  Header[7] = 0;
+  Header[8] = sizeof (Strings);
+  Header[9] = sizeof (Struct);
+  for (Index = 0; Index < ARRAY_SIZE (Header); Index++) {
+    Header[Index] = SwapBytes32 (Header[Index]);
+  }
+
+  memset (Blob, 0, 56);
+  memcpy (Blob, Header, sizeof (Header));
+  memcpy (Blob + 56, Strings, sizeof (Strings));
+  memcpy (Blob + 56 + sizeof (Strings), Struct, sizeof (Struct));
+  return 56 + sizeof (Strings) + sizeof (Struct);
+}
+
+STATIC
+void
+TestBrokenTrees (
+  void
+  )
+{
+  UINT8        Blob[128];
+  UINT8        *Dtb;
+  UINTN        Size;
+  char         Path[1024];
+  char         Half[65536];
+  FILE         *Stream;
+  size_t       Read;
+  HYP_OVERLAY  Hyp;
+  void         *Short;
+  void         *Tiny;
+  EFI_STATUS   Status;
+
+  NewRoot ();
+  Size = TruncatedTree (Blob);
+  WriteData ("dtbs/truncated.dtb", Blob, Size);
+  mFakeBoard.ChipId       = 0x289;
+  mFakeBoard.ChipVersion  = 0x10000;
+  mFakeBoard.PlatformType = 0x26;
+  mFakeBoard.Revision     = 24;
+  mFakeBoardStatus        = EFI_SUCCESS;
+  Status                  = Assemble ("truncated name", L"\\dtbs", &Dtb);
+  CHECK (Status == EFI_COMPROMISED_DATA, "truncated name: %s", StatusName (Status));
+
+  NewRoot ();
+  WriteDeviceTrees ();
+  mFakeHyp[0]   = (HYP_OVERLAY){ Blob, Size };
+  mFakeHypCount = 1;
+  Status        = Assemble ("truncated hypervisor overlay", L"\\dtbs", &Dtb);
+  CHECK (Status == EFI_COMPROMISED_DATA, "truncated hypervisor overlay: %s", StatusName (Status));
+  mFakeHypCount = 0;
+
+  NewRoot ();
+  WriteDeviceTrees ();
+  WriteOverlay ("dtbs/r22.dtbo", "0x20026 22");
+  snprintf (Path, sizeof (Path), "%s/dtbs/r22.dtbo", mRoot);
+  Stream = fopen (Path, "rb");
+  Read   = fread (Half, 1, sizeof (Half), Stream);
+  fclose (Stream);
+  WriteData ("dtbs/r22.dtbo", Half, Read / 2);
+  mLogUsed = 0;
+  Status   = Assemble ("truncated overlay", L"\\dtbs", &Dtb);
+  CHECK ((Status == EFI_COMPROMISED_DATA) && (strstr (mLog, "r22.dtbo: Compromised Data") != NULL), "truncated overlay: %s", StatusName (Status));
+
+  NewRoot ();
+  mFakeBoardStatus = EFI_SUCCESS;
+  WriteBase ("dtbs/base-p.dtb", "Base P", "0x289 0x10000");
+  WriteOverlay ("dtbs/r22.dtbo", "0x20026 22");
+  snprintf (Path, sizeof (Path), "%s/dtbs/r22.dtbo", mRoot);
+  Stream = fopen (Path, "rb");
+  Read   = fread (Half, 1, sizeof (Half), Stream);
+  fclose (Stream);
+  WriteData ("dtbs/r22.dtbo", Half, Read / 2);
+  Status = Assemble ("only overlay truncated", L"\\dtbs", &Dtb);
+  CHECK (Status == EFI_COMPROMISED_DATA, "only overlay truncated: %s", StatusName (Status));
+
+  NewRoot ();
+  WriteDeviceTrees ();
+  snprintf (Path, sizeof (Path), "%s/dtbs/r22.dtbo", mRoot);
+  Stream = fopen (Path, "rb");
+  Read   = fread (Half, 1, sizeof (Half), Stream);
+  fclose (Stream);
+  CHECK (ReadCell ((UINT8 *)Half + FdtOffsetDtStruct (Half) + 8) == TAG_PROP, "r22.dtbo: no property first");
+  memset (Half + FdtOffsetDtStruct (Half) + 8, 0, 4);
+  WriteData ("dtbs/r22.dtbo", Half, Read);
+  mLogUsed = 0;
+  Status   = Assemble ("damaged overlay", L"\\dtbs", &Dtb);
+  CHECK ((Status == EFI_COMPROMISED_DATA) && (strstr (mLog, "r22.dtbo: Compromised Data") != NULL), "damaged overlay: %s, log %s", StatusName (Status), mLog);
+
+  NewRoot ();
+  WriteDeviceTrees ();
+  snprintf (Path, sizeof (Path), "%s/dtbs/base.dtb", mRoot);
+  Stream = fopen (Path, "rb");
+  Read   = fread (Half, 1, sizeof (Half), Stream);
+  fclose (Stream);
+  CHECK (ReadCell ((UINT8 *)Half + FdtOffsetDtStruct (Half) + FdtSizeDtStruct (Half) - 4) == TAG_END, "base.dtb: no end tag last");
+  memset (Half + FdtOffsetDtStruct (Half) + FdtSizeDtStruct (Half) - 4, 0, 4);
+  WriteData ("dtbs/base.dtb", Half, Read);
+  mLogUsed = 0;
+  Status   = Assemble ("damaged base of another SoC", L"\\dtbs", &Dtb);
+  CHECK ((Status == EFI_COMPROMISED_DATA) && (strstr (mLog, "base.dtb: Compromised Data") != NULL), "damaged base of another SoC: %s, log %s", StatusName (Status), mLog);
+
+  NewRoot ();
+  WriteDeviceTrees ();
+  WriteText ("dtbs/broken.dtb", "broken");
+  mLogUsed = 0;
+  Status   = Assemble ("broken file", L"\\dtbs", &Dtb);
+  CHECK ((Status == EFI_COMPROMISED_DATA) && (strstr (mLog, "broken.dtb: Compromised Data") != NULL), "broken file: %s", StatusName (Status));
+
+  NewRoot ();
+  WriteDeviceTrees ();
+  Hyp = CompileOverlay ("/dts-v1/;\n/plugin/;\n/ {\n\tfragment@0 { target-path = \"/\"; __overlay__ { hypervisor { compatible = \"qcom,gunyah-hypervisor\"; }; }; };\n};\n");
+  CHECK (FdtTotalSize (Hyp.Data) > 160, "hypervisor overlay of %u bytes", FdtTotalSize (Hyp.Data));
+  Short = malloc (160);
+  Tiny  = malloc (16);
+  memcpy (Short, Hyp.Data, 160);
+  memcpy (Tiny, Hyp.Data, 16);
+  mFakeHyp[0]   = (HYP_OVERLAY){ Short, 160 };
+  mFakeHyp[1]   = (HYP_OVERLAY){ Tiny, 16 };
+  mFakeHyp[2]   = Hyp;
+  mFakeHypCount = 3;
+  mLogUsed      = 0;
+  Status        = Assemble ("hypervisor overlays past their size", L"\\dtbs", &Dtb);
+  CHECK (
+    !EFI_ERROR (Status) && (strstr (mLog, "hypervisor overlay 0: no device tree in its 0xa0 bytes, skipped") != NULL) &&
+    (strstr (mLog, "hypervisor overlay 1: no device tree in its 0x10 bytes, skipped") != NULL) && (strstr (mLog, "and 1 hypervisor overlays") != NULL),
+    "hypervisor overlays past their size: %s",
+    StatusName (Status)
+    );
+  if (!EFI_ERROR (Status)) {
+    CHECK (strcmp (Prop (Dtb, "/hypervisor", "compatible"), "qcom,gunyah-hypervisor") == 0, "hypervisor overlays past their size: the valid one not applied");
+    gBS->FreePool (Dtb);
+  }
+
+  free (Short);
+  free (Tiny);
+  free ((void *)Hyp.Data);
+  mFakeHypCount = 0;
+}
+
+STATIC
+void
+WritePhandleTrees (
+  const char  *Phandle
+  )
+{
+  char  Source[1024];
+
+  snprintf (
+    Source,
+    sizeof (Source),
+    "/dts-v1/;\n/ {\n\tqcom,msm-id = <0x289 0x10000>;\n\t#address-cells = <2>;\n\t#size-cells = <2>;\n"
+    "\treserved-memory { #address-cells = <2>; #size-cells = <2>; ranges; };\n"
+    "\tbig: big { phandle = <%s>; };\n\tsmall: small { };\n\tuser { ref = <&small>; };\n};\n",
+    Phandle
+    );
+  WriteDts ("dtbs/base.dtb", Source);
+  WriteDts (
+    "dtbs/board.dtbo",
+    "/dts-v1/;\n/plugin/;\n/ {\n\tqcom,board-id = <0x26 24>;\n"
+    "\tfragment@0 { target = <&big>; __overlay__ { merged = <1>; local: local { }; other { ref = <&local>; }; }; };\n};\n"
+    );
+  mFakeBoard.ChipId       = 0x289;
+  mFakeBoard.ChipVersion  = 0x10000;
+  mFakeBoard.PlatformType = 0x26;
+  mFakeBoard.Revision     = 24;
+  mFakeBoardStatus        = EFI_SUCCESS;
+}
+
+STATIC
+void
+TestPhandles (
+  void
+  )
+{
+  static const UINT8  Local[4] = { 0x80, 0, 0, 1 };
+  UINT8               *Dtb;
+  EFI_STATUS          Status;
+
+  NewRoot ();
+  WritePhandleTrees ("0x80000000");
+  Status = Assemble ("sparse phandle", L"\\dtbs", &Dtb);
+  CHECK (!EFI_ERROR (Status), "sparse phandle: %s", StatusName (Status));
+  if (!EFI_ERROR (Status)) {
+    CHECK (strcmp (Prop (Dtb, "/big", "merged"), "(none)") != 0, "sparse phandle: fragment not applied");
+    CHECK (HasBytes (Dtb, "/big/local", "phandle", Local, sizeof (Local)) && HasBytes (Dtb, "/big/other", "ref", Local, sizeof (Local)), "sparse phandle: local phandle not moved past the base's");
+    gBS->FreePool (Dtb);
+  }
+
+  NewRoot ();
+  WritePhandleTrees ("0xfffffffe");
+  mLogUsed = 0;
+  Status   = Assemble ("phandle overflow", L"\\dtbs", &Dtb);
+  CHECK ((Status == EFI_COMPROMISED_DATA) && (strstr (mLog, "uH regions") == NULL), "phandle overflow: %s", StatusName (Status));
+
+  NewRoot ();
+  WritePhandleTrees ("0xfffffffd");
+  Status = Assemble ("highest phandle", L"\\dtbs", &Dtb);
+  CHECK (!EFI_ERROR (Status), "highest phandle: %s", StatusName (Status));
+  if (!EFI_ERROR (Status)) {
+    gBS->FreePool (Dtb);
+  }
+}
+
+STATIC
+void
+TestAliases (
+  void
+  )
+{
+  static const UINT8  Cells[7][4] = {
+    { 0, 0, 0, 1 }, { 0, 0, 0, 2 }, { 0, 0, 0, 3 }, { 0, 0, 0, 4 }, { 0, 0, 0, 5 }, { 0, 0, 0, 6 }, { 0, 0, 0, 7 }
+  };
+  UINT8               *Dtb;
+  EFI_STATUS          Status;
+
+  NewRoot ();
+  WriteDts (
+    "dtbs/base.dtb",
+    "/dts-v1/;\n/ {\n\tqcom,msm-id = <0x289 0x10000>;\n\t#address-cells = <2>;\n\t#size-cells = <2>;\n"
+    "\taliases { chip = \"/soc\"; relative = \"soc\"; slash = \"/soc/\"; gone = \"/gone\"; };\n"
+    "\t__symbols__ { tick = \"chip/timer\"; };\n"
+    "\treserved-memory { #address-cells = <2>; #size-cells = <2>; ranges; };\n"
+    "\tsoc { timer { phandle = <0x10>; }; };\n};\n"
+    );
+  WriteDts (
+    "dtbs/board.dtbo",
+    "/dts-v1/;\n/plugin/;\n/ {\n\tqcom,board-id = <0x26 24>;\n"
+    "\tfragment@0 { target-path = \"chip\"; __overlay__ { a = <1>; }; };\n"
+    "\tfragment@1 { target-path = \"chip//timer\"; __overlay__ { b = <2>; }; };\n"
+    "\tfragment@2 { target-path = \"relative\"; __overlay__ { c = <3>; }; };\n"
+    "\tfragment@3 { target-path = \"slash\"; __overlay__ { d = <4>; }; };\n"
+    "\tfragment@4 { target-path = \"gone/timer\"; __overlay__ { e = <5>; }; };\n"
+    "\tfragment@5 { target-path = \"soc\"; __overlay__ { f = <6>; }; };\n"
+    "\tfragment@6 { target = <&tick>; __overlay__ { g = <7>; }; };\n};\n"
+    );
+  mFakeBoard.ChipId       = 0x289;
+  mFakeBoard.ChipVersion  = 0x10000;
+  mFakeBoard.PlatformType = 0x26;
+  mFakeBoard.Revision     = 24;
+  mFakeBoardStatus        = EFI_SUCCESS;
+  mLogUsed                = 0;
+  Status                  = Assemble ("aliases", L"\\dtbs", &Dtb);
+  CHECK (!EFI_ERROR (Status), "aliases: %s, log %s", StatusName (Status), mLog);
+  if (EFI_ERROR (Status)) {
+    return;
+  }
+
+  CHECK (HasBytes (Dtb, "/soc", "a", Cells[0], 4), "aliases: an alias as the path");
+  CHECK (HasBytes (Dtb, "/soc/timer", "b", Cells[1], 4), "aliases: a path below an alias");
+  CHECK (HasBytes (Dtb, "/soc", "c", Cells[2], 4), "aliases: a relative alias value, walked from the root");
+  CHECK (HasBytes (Dtb, "/soc/timer", "g", Cells[6], 4), "aliases: a symbol path through an alias");
+  CHECK ((strcmp (Prop (Dtb, "/soc", "d"), "(none)") == 0) && (strstr (mLog, "fragment@3: no slash, skipped") != NULL), "aliases: a value ending in / found a node");
+  CHECK (strstr (mLog, "fragment@4: no gone/timer, skipped") != NULL, "aliases: an alias to nothing");
+  CHECK ((strcmp (Prop (Dtb, "/soc", "f"), "(none)") == 0) && (strstr (mLog, "fragment@5: no soc, skipped") != NULL), "aliases: a node name taken as an alias");
+  gBS->FreePool (Dtb);
+}
+
+STATIC
+void
+WriteParam (
+  const char  *Code
+  )
+{
+  static char  Path[1024];
+  static char  Image[2 * SIZE_1MB];
+
+  memset (Image, 0, sizeof (Image));
+  memcpy (Image + SIZE_1MB + SALES_CODE_OFFSET - 16, "SERIAL0123456789", 16);
+  memcpy (Image + SIZE_1MB + SALES_CODE_OFFSET, Code, strlen (Code));
+  WriteData ("param.img", Image, sizeof (Image));
+  snprintf (Path, sizeof (Path), "%s/param.img", mRoot);
+  AddPart ("param", Path);
+}
+
+STATIC
+void
+TestBoardOptions (
+  void
+  )
+{
+  STATIC CONST char  *KernelCases[][2] = {
+    { "\"sec_qc_hw_param.revision=7\"",       "\"sec_qc_hw_param.revision=7\""                                },
+    { "sec_qc_hw_param.revision",             "sec_qc_hw_param.revision"                                      },
+    { "a=1 \"--\" b",                         "a=1 sec_qc_hw_param.revision=24 \"--\" b"                      },
+    { "\"sec_qc_hw_param.revision\"=7",       "\"sec_qc_hw_param.revision\"=7 sec_qc_hw_param.revision=24"    },
+    { "a=\"sec_qc_hw_param.revision=7 --\"",  "a=\"sec_qc_hw_param.revision=7 --\" sec_qc_hw_param.revision=24" },
+  };
+  STATIC CONST char  *OpenQuotes[] = {
+    "\"sec_qc_hw_param.revision=7", "a=1 \"-- b", "a=1 x=\"y z", "a=1 \"", "\""
+  };
+  BOOLEAN            Started;
+  char               Long[MAX_COMMAND_LINE + 32];
+  UINTN              Index;
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\noptions a=1\n");
+  mFakeBoard.Revision = 24;
+  mFakeBoardStatus    = EFI_SUCCESS;
+  mFakeCcicActive     = 1;
+  WriteParam ("XAA");
+  Run ("board options", &Started);
+  CHECK (Started && (strcmp (mBoots[0].CommandLine, "a=1 sec_qc_hw_param.revision=24 common_muic.muic_param_pdic_info=1 sec-battery.sales_code=XAA") == 0), "board options: '%s'", mBoots[0].CommandLine);
+  CHECK (strstr (mLog, "board options: 3 added, 0 already in the entry (board Success, CCIC Success, sales code Success)") != NULL, "board options: log %s", mLog);
+  CHECK ((strstr (mLog, "XAA") == NULL) && (strstr (mLog, "SERIAL") == NULL), "board options: a value in the log");
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\noptions a=1 sec_qc_hw_param.revision=7 sec-battery.sales_code=ZZZ\n");
+  mFakeBoard.Revision = 24;
+  mFakeBoardStatus    = EFI_SUCCESS;
+  mFakeCcicActive     = 0;
+  WriteParam ("XAA");
+  Run ("board options in the entry", &Started);
+  CHECK (Started && (strcmp (mBoots[0].CommandLine, "a=1 sec_qc_hw_param.revision=7 sec-battery.sales_code=ZZZ common_muic.muic_param_pdic_info=0") == 0), "board options in the entry: '%s'", mBoots[0].CommandLine);
+  CHECK (strstr (mLog, "1 added, 2 already in the entry") != NULL, "board options in the entry: log %s", mLog);
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\noptions a=1\n");
+  WriteParam ("xaa");
+  Run ("bad sales code", &Started);
+  CHECK (Started && (strcmp (mBoots[0].CommandLine, "a=1") == 0) && (strstr (mLog, "board Not Found, CCIC Not Found, sales code Compromised Data") != NULL), "bad sales code: '%s'", mBoots[0].CommandLine);
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\noptions a=1\n");
+  WriteParam ("");
+  Run ("no sales code", &Started);
+  CHECK (Started && (strcmp (mBoots[0].CommandLine, "a=1") == 0) && (strstr (mLog, "sales code Not Found") != NULL), "no sales code: '%s'", mBoots[0].CommandLine);
+
+  NewRoot ();
+  WriteText ("k", "K");
+  memset (Long, 'x', sizeof (Long));
+  memcpy (Long, "linux /k\noptions ", 17);
+  Long[17 + 2040] = '\n';
+  Long[17 + 2041] = '\0';
+  WriteEntry ("x", Long);
+  mFakeBoard.Revision = 24;
+  mFakeBoardStatus    = EFI_SUCCESS;
+  mFakeCcicActive     = 1;
+  Run ("board options no room", &Started);
+  CHECK (
+    !Started && (mBootCount == 0) && (strstr (mLog, "0 added, 0 already in the entry, no room for the rest") != NULL) &&
+    (strstr (mLog, "entry x: no room for LinuxBoot's options") != NULL),
+    "board options no room: log %s",
+    mLog
+    );
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\noptions a=1 sec_battery.sales_code=ZZZ sec-qc-hw-param.revision=7\n");
+  mFakeBoard.Revision = 24;
+  mFakeBoardStatus    = EFI_SUCCESS;
+  mFakeCcicActive     = 1;
+  WriteParam ("XAA");
+  Run ("board options spelled differently", &Started);
+  CHECK (Started && (strcmp (mBoots[0].CommandLine, "a=1 sec_battery.sales_code=ZZZ sec-qc-hw-param.revision=7 common_muic.muic_param_pdic_info=1") == 0), "board options spelled differently: '%s'", mBoots[0].CommandLine);
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\noptions a=\"x sec_qc_hw_param.revision=7\" \"common_muic.muic_param_pdic_info=5\"\n");
+  mFakeBoard.Revision = 24;
+  mFakeBoardStatus    = EFI_SUCCESS;
+  mFakeCcicActive     = 1;
+  Run ("board options and quotes", &Started);
+  CHECK (Started && (strcmp (mBoots[0].CommandLine, "a=\"x sec_qc_hw_param.revision=7\" \"common_muic.muic_param_pdic_info=5\" sec_qc_hw_param.revision=24") == 0), "board options and quotes: '%s'", mBoots[0].CommandLine);
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\noptions a=1 -- sec_qc_hw_param.revision=7 b\n");
+  mFakeBoard.Revision = 24;
+  mFakeBoardStatus    = EFI_SUCCESS;
+  mFakeCcicActive     = 1;
+  Run ("board options before --", &Started);
+  CHECK (Started && (strcmp (mBoots[0].CommandLine, "a=1 sec_qc_hw_param.revision=24 common_muic.muic_param_pdic_info=1 -- sec_qc_hw_param.revision=7 b") == 0), "board options before --: '%s'", mBoots[0].CommandLine);
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\noptions -- b\n");
+  mFakeBoard.Revision = 24;
+  mFakeBoardStatus    = EFI_SUCCESS;
+  Run ("board options before a leading --", &Started);
+  CHECK (Started && (strcmp (mBoots[0].CommandLine, "sec_qc_hw_param.revision=24 -- b") == 0), "board options before a leading --: '%s'", mBoots[0].CommandLine);
+
+  for (Index = 0; Index < ARRAY_SIZE (KernelCases); Index++) {
+    NewRoot ();
+    WriteText ("k", "K");
+    snprintf (Long, sizeof (Long), "linux /k\noptions %s\n", KernelCases[Index][0]);
+    WriteEntry ("x", Long);
+    mFakeBoard.Revision = 24;
+    mFakeBoardStatus    = EFI_SUCCESS;
+    Run ("board options as the kernel parses them", &Started);
+    CHECK (Started && (strcmp (mBoots[0].CommandLine, KernelCases[Index][1]) == 0), "board options as the kernel parses '%s': '%s'", KernelCases[Index][0], mBoots[0].CommandLine);
+  }
+
+  for (Index = 0; Index < ARRAY_SIZE (OpenQuotes); Index++) {
+    NewRoot ();
+    WriteText ("k", "K");
+    snprintf (Long, sizeof (Long), "linux /k\noptions %s\n", OpenQuotes[Index]);
+    WriteEntry ("x", Long);
+    mFakeBoard.Revision = 24;
+    mFakeBoardStatus    = EFI_SUCCESS;
+    Run ("unterminated quote", &Started);
+    CHECK (!Started && (mBootCount == 0) && (strstr (mLog, "entry x: unterminated quote in options") != NULL), "unterminated quote '%s': log %s", OpenQuotes[Index], mLog);
+  }
+
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\noptions a=\"b\noptions c\" d\n");
+  mFakeBoard.Revision = 24;
+  mFakeBoardStatus    = EFI_SUCCESS;
+  Run ("quote across options lines", &Started);
+  CHECK (Started && (strcmp (mBoots[0].CommandLine, "a=\"b c\" d sec_qc_hw_param.revision=24") == 0), "quote across options lines: '%s'", mBoots[0].CommandLine);
+
+  NewRoot ();
+  WriteEntry ("tool", "efi /tool.efi\noptions -v \"x\n");
+  WriteText ("tool.efi", "MZtool");
+  Run ("efi options with a quote", &Started);
+  CHECK ((mEfiStarts == 1) && (strcmp (mEfiOptions, "-v \"x") == 0), "efi options with a quote: '%s'", mEfiOptions);
+}
+
+STATIC
+void
+TestKeyMintOptions (
+  void
+  )
+{
+  STATIC CONST struct {
+    const char    *Before;
+    const char    *After;
+  } Cases[] = {
+    { "",                               "toolsfv.keymint=140000,202602,20260205"                                },
+    { "a=1 -- b",                       "a=1 toolsfv.keymint=140000,202602,20260205 -- b"                       },
+    { "toolsfv.keymint=1,2,3 a",        "toolsfv.keymint=1,2,3 a"                                               },
+    { "\"toolsfv.keymint=1,2,3\"",      "\"toolsfv.keymint=1,2,3\""                                             },
+    { "toolsfv.keymint=\"1,2,3\"",      "toolsfv.keymint=\"1,2,3\""                                             },
+    { "-- toolsfv.keymint=1,2,3",       "toolsfv.keymint=140000,202602,20260205 -- toolsfv.keymint=1,2,3"       },
+    { "\"--\" toolsfv.keymint=1,2,3",   "toolsfv.keymint=140000,202602,20260205 \"--\" toolsfv.keymint=1,2,3"   },
+  };
+  KM_ROOT     Root;
+  CHAR8       Line[96];
+  UINTN       Index;
+  EFI_STATUS  Status;
+
+  ZeroMem (&Root, sizeof (Root));
+  Root.OsVersion        = 140000;
+  Root.OsPatchLevel     = 202602;
+  Root.VendorPatchLevel = 20260205;
+  for (Index = 0; Index < ARRAY_SIZE (Cases); Index++) {
+    AsciiStrCpyS (Line, sizeof (Line), Cases[Index].Before);
+    Status = AddKeyMintOptions (Line, sizeof (Line), &Root);
+    CHECK (!EFI_ERROR (Status) && (strcmp (Line, Cases[Index].After) == 0), "keymint options '%s': %s '%s'", Cases[Index].Before, StatusName (Status), Line);
+  }
+
+  AsciiStrCpyS (Line, sizeof (Line), "a=123456789012345678901234567890");
+  Status = AddKeyMintOptions (Line, 64, &Root);
+  CHECK ((Status == EFI_BUFFER_TOO_SMALL) && (strcmp (Line, "a=123456789012345678901234567890") == 0), "keymint options no room: %s '%s'", StatusName (Status), Line);
+  Status = AddKeyMintOptions (Line, sizeof (Line), NULL);
+  CHECK (!EFI_ERROR (Status) && (strcmp (Line, "a=123456789012345678901234567890") == 0), "keymint options without vbmeta: %s '%s'", StatusName (Status), Line);
+  Root.VendorPatchLevel = 0;
+  Status                = AddKeyMintOptions (Line, sizeof (Line), &Root);
+  CHECK (!EFI_ERROR (Status) && (strcmp (Line, "a=123456789012345678901234567890") == 0), "keymint options without a level: %s '%s'", StatusName (Status), Line);
+
+  CHECK (ParseVersion ((CONST UINT8 *)"14", 2) == 140000, "os version 14");
+  CHECK (ParseVersion ((CONST UINT8 *)"16.1.2", 6) == 160102, "os version 16.1.2");
+  CHECK (ParseVersion ((CONST UINT8 *)"9.0", 3) == 90000, "os version 9.0");
+  CHECK (ParseVersion ((CONST UINT8 *)"", 0) == 0, "os version empty");
+  CHECK (ParseVersion ((CONST UINT8 *)"14.", 3) == 0, "os version 14.");
+  CHECK (ParseVersion ((CONST UINT8 *)".14", 3) == 0, "os version .14");
+  CHECK (ParseVersion ((CONST UINT8 *)"140", 3) == 0, "os version 140");
+  CHECK (ParseVersion ((CONST UINT8 *)"1.2.3.4", 7) == 0, "os version 1.2.3.4");
+  CHECK (ParseVersion ((CONST UINT8 *)"14a", 3) == 0, "os version 14a");
+  CHECK (ParseVersion ((CONST UINT8 *)"14\0", 3) == 0, "os version with a NUL");
 }
 
 int
@@ -1724,6 +2781,8 @@ main (
   mFakeBootServices.LoadImage          = FakeLoadImage;
   mFakeBootServices.StartImage         = FakeStartImage;
   mFakeBootServices.UnloadImage        = FakeUnloadImage;
+  mFakeBootServices.LocateProtocol     = FakeLocateProtocol;
+  mFakeRuntimeServices.GetVariable     = FakeGetVariable;
 
   TestHelpers ();
   TestSha256 ();
@@ -1732,6 +2791,13 @@ main (
   TestOneShot ();
   TestMenu ();
   TestEntryContents ();
+  TestPanelOptions ();
+  TestDeviceTree ();
+  TestBrokenTrees ();
+  TestPhandles ();
+  TestAliases ();
+  TestBoardOptions ();
+  TestKeyMintOptions ();
   TestLimits ();
   if (Argc == 4) {
     TestVbmeta (Argv[1], Argv[2], Argv[3]);

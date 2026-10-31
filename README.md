@@ -29,19 +29,21 @@ Research notes, internals and history: [docs/RESEARCH.md](docs/RESEARCH.md).
 git submodule update --init tools/edk2
 git -C tools/edk2 submodule update --init --depth 1 \
     BaseTools/Source/C/BrotliCompress/brotli \
+    MdePkg/Library/BaseFdtLib/libfdt \
     MdePkg/Library/MipiSysTLib/mipisyst \
     MdeModulePkg/Library/BrotliCustomDecompressLib/brotli
 make -C tools/edk2/BaseTools
 scripts/build_launcher.py
 scripts/check_toolsfv.py build/launcher/toolsfv_launcher.img
+sha256sum build/launcher/toolsfv_launcher.img
 ```
 
 Set `CLANGDWARF_BIN` if LLVM is not in `/usr/lib/llvm/23/bin/`. The
 image is `build/launcher/toolsfv_launcher.img`; an example application
 is `build/edk2/RELEASE_CLANGDWARF/AARCH64/HelloPayload.efi`. Only flash
-an image the checker passes: the mount runs on every boot, before
-Android and download mode, so a bad image can make the headset
-unbootable.
+an image the checker passes, by the sha256 printed here: the mount runs
+on every boot, before Android and download mode, so a bad image can
+make the headset unbootable.
 
 ## Install the launcher (once)
 
@@ -50,12 +52,14 @@ headset's root filesystem (not `/tmp`: backups are 64 MiB each):
 
 ```
 sudo dd if=/dev/disk/by-partlabel/toolsfv of=original_toolsfv.img
-sha256sum toolsfv_launcher.img original_toolsfv.img
-sudo ./flash_toolsfv.py toolsfv_launcher.img --image-sha256 <image> --current-sha256 <original>
+sha256sum original_toolsfv.img
+sudo ./flash_toolsfv.py toolsfv_launcher.img --image-sha256 <from the build> --current-sha256 <original>
 sudo ./tefi.py --status
 ```
 
-Keep `original_toolsfv.img` (ours are in `original_images/azci/`).
+`--image-sha256` is the build host's, so a copy that changed on the
+way isn't written. Keep `original_toolsfv.img` (ours are in
+`original_images/azci/`).
 `--status` must say `toolsfv: launcher`.
 
 ## Run an application
@@ -110,8 +114,15 @@ and starts other applications.
 - `\loader\entries\*.conf`: Boot Loader Spec entries with `title`,
   `version`, `sort-key`, `linux`, `initrd` (repeatable), `devicetree`,
   `options` and `efi`. `linux` boots through the EFI stub (`.lzma` is
-  unpacked) and needs `devicetree`; its `options` lines, joined, are
-  the whole command line (up to 2047 characters). `efi` starts
+  unpacked) and needs `devicetree`: a DTB, used as it is, or a
+  directory of base trees (`.dtb`) and board overlays (`.dtbo`), from
+  which LinuxBoot builds the tree ABL would: the base for this SoC, the
+  overlay for this board revision and the hypervisor's overlays. Its
+  `options` lines, joined, are the command line (up to 2047
+  characters, quotes closed), plus the panel and board options that
+  ABL would add and the KeyMint levels for `/data`, unless the entry
+  sets them ([docs/LINUXBOOT_HACKS.md](docs/LINUXBOOT_HACKS.md)); if
+  they don't fit, the entry fails. `efi` starts
   another application, with `DeviceHandle` and `FilePath` pointing to
   its file and `options` as its load options. Entries
   with a `sort-key` come first, then the newest `version`, compared
@@ -133,8 +144,9 @@ and starts other applications.
 
 It tries the one-shot entry, then the default entry, and otherwise
 returns to ABL. The KeyMint root of
-trust comes from `vbmeta` at boot, so an Android update needs no
-rebuild. It is sent once, for the first kernel that loads, and ABL
+trust and levels come from `vbmeta` at boot, so an Android update
+needs no rebuild. The root of trust is sent once, for the first
+kernel that loads, and ABL
 can't send it again: if that kernel's EFI stub returns, the next
 entries boot with it, and when nothing boots the payload writes the
 one-shot `android` and resets instead of returning.
@@ -145,17 +157,21 @@ sudo ./tefi.py --install LinuxBootPayload.efi
 
 `scripts/build_efi_stub.py` makes a tree to copy onto `LINUXBOOT`
 from a `galaxyxr_defconfig` build of the Samsung kernel tree in
-`out/galaxyxr`: `RELEASE/Image.lzma`, `initrd` and `dtb` (`RELEASE`
-is the kernel release) and an entry for them in `loader/entries`
-with ABL's command line. The initrd's `/init` loads the first-stage
-modules, writes the kernel log to `logfs:\linuxboot.log` and reboots,
-which boots it again: hold VolUp for a normal boot and `--uninstall`
-there. With busybox it gives a shell over USB instead, and
+`out/galaxyxr`: `RELEASE/Image.lzma`, `initrd` and `dtbs` (the
+build's base trees and board overlays; `RELEASE` is the kernel
+release) and an entry for them in `loader/entries`. Its command line
+is the base trees' `bootargs` and the static options that Android's
+`vendor_boot` and ABL add, at most 1535 characters so that
+LinuxBoot's own fit. The initrd's `/init`
+loads the first-stage modules, writes the kernel log to
+`logfs:\kernel.log` and reboots, which boots it again: hold VolUp
+for a normal boot and `--uninstall` there. With busybox it gives a
+shell over USB instead, and
 `--rootimg` adds an entry that boots Ubuntu from `/data`, see
-[docs/SHELL.md](docs/SHELL.md). The build needs three files from this
-headset in `build/linux/` (not in git): `abl.dtb`
-(`/sys/firmware/fdt`), the `vendor_boot` partition (or just its
-ramdisk) and the `vbmeta` partition as `vbmeta.img`.
+[docs/SHELL.md](docs/SHELL.md). The build needs this headset's
+`vendor_boot` partition (or just its ramdisk), by default as
+`build/linux/vendor_ramdisk.bin` (not in git; `--vendor-ramdisk` for
+another file).
 
 ## Uninstall
 
@@ -198,14 +214,16 @@ there), so the boot still ends in Linux.
 ## Tests
 
 `scripts/test_check_toolsfv.py` and `scripts/test_init.py` (needs user
-namespaces) on the build host, and the boot manager's sources against
-fakes (the vbmeta part needs the `vbmeta` and `dtbo` partitions and
-`androidboot.vbmeta.digest` from `/proc/bootconfig` as `vbmeta.digest`
-in `build/linux/`):
+namespaces and `strace`) on the build host, and the boot manager's sources against
+fakes (needs `dtc`; the vbmeta part needs the `vbmeta` and `dtbo`
+partitions and `androidboot.vbmeta.digest` from `/proc/bootconfig` as
+`vbmeta.digest` in `build/linux/`):
 
 ```
-gcc -fshort-wchar -DEFIAPI= -I tools/edk2/MdePkg/Include -I tools/edk2/MdePkg/Include/X64 \
-    -I ToolsFvPkg/Payloads/LinuxBoot -o build/test_boot_manager scripts/test_boot_manager.c
+L=tools/edk2/MdePkg/Library/BaseFdtLib/libfdt/libfdt
+gcc -Wno-discarded-qualifiers -fshort-wchar -DEFIAPI= -I tools/edk2/MdePkg/Include \
+    -I tools/edk2/MdePkg/Include/X64 -I ToolsFvPkg/Payloads/LinuxBoot -I $L -o build/test_boot_manager \
+    scripts/test_boot_manager.c scripts/test_fdt_lib.c $L/fdt*.c
 build/test_boot_manager build/linux/vbmeta.img build/linux/dtbo.img build/linux/vbmeta.digest
 ```
 

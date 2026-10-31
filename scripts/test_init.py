@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+import ast
+import os
 import pathlib
 import re
 import shutil
@@ -68,7 +70,7 @@ def uevent(name, major, minor, partname=None):
     return (text + (f"PARTN={minor}\nPARTNAME={partname}\n" if partname else "")).encode()
 
 
-def run(init, files, done=DONE, timeout=10, args=()):
+def run(init, files, done=DONE, timeout=10, args=(), trace=None):
     root = pathlib.Path(tempfile.mkdtemp(prefix="init_test."))
     try:
         for path, data in {**files, "init": init, "dev/kmsg": b"", "mnt/.keep": b"", "proc/.keep": b"",
@@ -79,14 +81,42 @@ def run(init, files, done=DONE, timeout=10, args=()):
             if (root / path).exists():
                 (root / path).chmod(0o755)
         kmsg = root / "dev/kmsg"
-        process = subprocess.Popen(["unshare", "--user", "--map-root-user", "--mount", "chroot", root, "/init", *args])
+        command = ["unshare", "--user", "--map-root-user", "--mount", "chroot", root, "/init", *args]
+        if trace:
+            command = ["strace", "-f", "-qq", "-s", "4096", "-e", "trace=finit_module", "-e", "signal=none", "-o", trace,
+                       *command]
+        process = subprocess.Popen(command, start_new_session=True)
         deadline = time.monotonic() + timeout
         while done not in kmsg.read_text() and process.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
-        process.kill()
+        os.killpg(process.pid, 9)
         process.wait()
         lines = [line.removeprefix("<2>toolsfv init: ") for line in kmsg.read_text().splitlines()]
         return [re.sub(r"(at second) \d+$", r"\1 N", line) for line in lines]
+    finally:
+        shutil.rmtree(root)
+
+
+def traced_options(init, files, cmdline):
+    work = pathlib.Path(tempfile.mkdtemp(prefix="init_trace."))
+    try:
+        run(init, {**files, "proc/cmdline": cmdline}, "modules failed", args=("/toolsfv/modules",), trace=work / "trace")
+        calls = re.findall(r'finit_module\(\d+, ("(?:[^"\\]|\\.)*"), 0\)', (work / "trace").read_text())
+        return [ast.literal_eval(call) for call in calls]
+    finally:
+        shutil.rmtree(work)
+
+
+def option(init, cmdline, name):
+    root = pathlib.Path(tempfile.mkdtemp(prefix="init_option."))
+    try:
+        for path, data in {"init": init, "dev/kmsg": b"", "proc/cmdline": cmdline}.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_bytes(data)
+        (root / "init").chmod(0o755)
+        result = subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "chroot", root, "/init",
+                                 "--option", name], capture_output=True, timeout=10)
+        return result.returncode, result.stdout
     finally:
         shutil.rmtree(root)
 
@@ -127,9 +157,36 @@ def main():
     cmdline = b'kasan.s=off a.x=1 b_c.y="p q.r=s" a.flag b-c.z=2 .x=1 x=a.b a.=3 aa.x=4\n'
     expect("module options from the command line",
            run(init, {**modules, **disks, **logfs, "proc/cmdline": cmdline}),
-           ["module options a.ko 1", f"module a.ko {EPERM}", f"module missing.ko {ENOENT}", "module options b-c.ko 2",
+           ["module options a.ko 2", f"module a.ko {EPERM}", f"module missing.ko {ENOENT}", "module options b-c.ko 2",
             f"module b-c.ko {EPERM}", "modules loaded 0", "modules failed 3", "logfs partitions 1",
             f"logfs mount {EPERM}"], cmdline=len(cmdline))
+    for name, cmdline, wanted in (
+            ("as the kernel parses them", b'kasan.s=off a.x=1 b_c.y="p q.r=s" a.flag b-c.z=2 .x=1 x=a.b a.=3 aa.x=4 '
+             b'"a.q=r s" "b_c.w=1" a."k=1" a.k"=1" "--" a.after=1\n', ["x=1 flag \"q=r s\"", 'y="p q.r=s" z=2 "w=1"']),
+            ("up to --", b"a.x=1 -- a.y=2 b_c.z=3\n", ["x=1", ""]),
+            ("without a module's --", b'a.x=1 a.-- a.y=2 "b_c.--" b_c.--=v b_c.z=3\n', ["x=1 y=2", "--=v z=3"]),
+            ("an unterminated quote at the end", b'a.x=1\tb_c.y=2 "b_c.z=p q\n', ["x=1", 'y=2 "z=p q'])):
+        options = traced_options(init, modules, cmdline)
+        failed += options != wanted
+        print(f"{'ok  ' if options == wanted else 'FAIL'} module options {name}{'' if options == wanted else ': ' + repr(options)}")
+    name = "toolsfv.keymint"
+    for cmdline, wanted in (
+            (b"a=1 toolsfv.keymint=1,2,3 b\n", (0, b"1,2,3\n")),
+            (b'"toolsfv.keymint=1,2,3"\n', (0, b"1,2,3\n")),
+            (b'toolsfv.keymint="1,2 3"\n', (0, b"1,2 3\n")),
+            (b"toolsfv.keymint=4,5,6 -- toolsfv.keymint=1,2,3\n", (0, b"4,5,6\n")),
+            (b'toolsfv.keymint=1 x="toolsfv.keymint=9" toolsfv.keymint=2\n', (0, b"2\n")),
+            (b'"--" toolsfv.keymint=1\n', (1, b"")),
+            (b"a=1\ttoolsfv.keymint=7", (0, b"7\n")),
+            (b"toolsfv.keymint toolsfv.keymintx=1 toolsfv.keymin=2\n", (0, b"\n")),
+            (b"toolsfv.keymintx=1 toolsfv.keymin=2\n", (1, b"")),
+            (b'toolsfv.keymint="\n', (0, b"\n")),
+            (b'"toolsfv.keymint="\n', (0, b"\n")),
+            (b'toolsfv.keymint="a\n', (0, b"a\n"))):
+        result = option(init, cmdline, name)
+        failed += result != wanted
+        print(f"{'ok  ' if result == wanted else 'FAIL'} --option {name} in {cmdline!r}"
+              f"{'' if result == wanted else ': ' + repr(result)}")
     expect("busybox: started as init with PATH, no log on logfs",
            run(init, {**modules, **disks, **logfs, "bin/busybox": stub}, "stub "), loaded, ["stub init PATH=/bin"])
     lines = run(init, {**modules, "toolsfv/late": b"b-c.ko\nmissing.ko\n", "proc/cmdline": b"b_c.y=1 a.x=2\n"},

@@ -20,14 +20,17 @@ KERNEL_TREE = ROOT.parent / "opensource_drops/samsung_kernel"
 EFI_ARGUMENTS = "efi=noruntime,novamap"
 FAT_CAPACITY = 57035 * 4096
 QSEE_MODULE = "user_qsee"
-AVB_HEADER_SIZE = 256
-AVB_PROPERTY_TAG = 0
-OS_VERSION = "com.android.build.system.os_version"
-SYSTEM_PATCH = "com.android.build.system.security_patch"
-VENDOR_PATCH = "com.android.build.vendor.security_patch"
-INITRD_PROPERTIES = ("linux,initrd-start", "linux,initrd-end")
 LOG_BUF_LEN = "log_buf_len=4M"
+DT_DIRS = ("vendor/qcom", "samsung/xrvst2")
+DT_DIR = "dtbs"
+VENDOR_OPTIONS = ["cgroup.memory=nokmem,nosocket", "printk.devkmsg=on", "firmware_class.path=/vendor/firmware_mnt/image"]
+ABL_OPTIONS = ["console=null", "common_muic.muic_param_pmic_info=3", "pdic_notifier_module.pdic_param_lpcharge=0",
+               "softdog.soft_margin=100", "softdog.soft_panic=1", "usb_notify_layer.usb_restrict=0",
+               "sec_qc_user_reset.boot_recovery=0", "sec_debug.debug_level=0x4f4c", "sec_debug.enable=0",
+               "sec_debug.enable_user=0", "sec_debug.force_upload=0x0", "sec_debug.dump_sink=0x0",
+               "sec_debug.reboot_multicmd=0x1"]
 MAX_COMMAND_LINE = 2048
+LINUXBOOT_OPTIONS = 512
 MAX_ID = 64
 MODULE_DIR = "lib/modules/"
 MODULE_LIST = "toolsfv/modules"
@@ -138,7 +141,10 @@ def module_stages(files, load_list, blocked):
 
 
 def ramdisk_files(path):
-    data = path.read_bytes()
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        raise SystemExit(f"{path}: {error.strerror} (--vendor-ramdisk: the vendor_boot partition or its ramdisk)")
     if data[:8] == b"VNDRBOOT":
         page_size, size = struct.unpack_from("<I", data, 12)[0], struct.unpack_from("<I", data, 24)[0]
         start = align(struct.unpack_from("<I", data, 2096)[0], page_size)
@@ -146,41 +152,6 @@ def ramdisk_files(path):
             raise SystemExit(f"{path}: the vendor ramdisk ends past the end of the file")
         data = data[start:start + size]
     return data, cpio_files(subprocess.run(["lz4", "-dc"], input=data, capture_output=True, check=True).stdout)
-
-
-def vbmeta_properties(path):
-    vbmeta = path.read_bytes()
-    if vbmeta[:4] != b"AVB0":
-        raise SystemExit(f"{path}: not a vbmeta image")
-    auth_size, aux_size = struct.unpack_from(">QQ", vbmeta, 12)
-    descriptors_offset, descriptors_size = struct.unpack_from(">QQ", vbmeta, 96)
-    aux = vbmeta[AVB_HEADER_SIZE + auth_size:AVB_HEADER_SIZE + auth_size + aux_size]
-    offset, properties = descriptors_offset, {}
-    while offset < descriptors_offset + descriptors_size:
-        tag, size = struct.unpack_from(">QQ", aux, offset)
-        if tag == AVB_PROPERTY_TAG:
-            name_size, value_size = struct.unpack_from(">QQ", aux, offset + 16)
-            name = aux[offset + 32:offset + 32 + name_size].decode()
-            properties[name] = aux[offset + 33 + name_size:offset + 33 + name_size + value_size].decode()
-        offset += 16 + size
-    return properties
-
-
-def date_parts(properties, name):
-    try:
-        year, month, day = (int(part) for part in properties[name].split("-"))
-    except (KeyError, ValueError):
-        raise SystemExit(f"vbmeta: no YYYY-MM-DD {name}")
-    return year, month, day
-
-
-def keymint_configuration(vbmeta_path):
-    properties = vbmeta_properties(vbmeta_path)
-    version = [int(part) for part in properties.get(OS_VERSION, "0").split(".")[:3]] + [0, 0]
-    year, month, _ = date_parts(properties, SYSTEM_PATCH)
-    vendor_year, vendor_month, vendor_day = date_parts(properties, VENDOR_PATCH)
-    return (f"-v {version[0] * 10000 + version[1] * 100 + version[2]} -p {year * 100 + month} "
-            f"-V {vendor_year * 10000 + vendor_month * 100 + vendor_day}\n").encode()
 
 
 def build_tool(work, cc, name, *sources):
@@ -197,10 +168,28 @@ def stripped_module(work, module):
     return out.read_bytes()
 
 
-def abl_arguments(dtb):
-    bootargs = subprocess.run(["fdtget", "-t", "s", dtb, "/chosen", "bootargs"], capture_output=True, text=True,
-                              check=True).stdout.split()
-    return [arg for arg in bootargs if arg != "bootconfig" and not arg.startswith("log_buf_len=")]
+def fdtget(path, node, name, kind="s"):
+    result = subprocess.run(["fdtget", "-t", kind, path, node, name], capture_output=True, text=True)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def device_trees(out):
+    root = out / "arch/arm64/boot/dts"
+    missing = [name for name in DT_DIRS if not (root / name).is_dir()]
+    if missing:
+        raise SystemExit(f"{root}: no {', '.join(missing)}")
+    paths = sorted(path for name in DT_DIRS for path in (root / name).iterdir() if path.suffix in (".dtb", ".dtbo"))
+    bases = [path for path in paths if path.suffix == ".dtb"]
+    if not bases or len(bases) == len(paths) or len({path.name for path in paths}) != len(paths):
+        raise SystemExit(f"{root}: {', '.join(DT_DIRS)} need a .dtb, a .dtbo and names that don't repeat")
+    for path in paths:
+        name = "qcom,msm-id" if path.suffix == ".dtb" else "qcom,board-id"
+        if fdtget(path, "/", name, "x") is None:
+            raise SystemExit(f"{path}: no {name}, LinuxBoot could not choose it")
+    bootargs = {fdtget(path, "/chosen", "bootargs") or "" for path in bases}
+    if len(bootargs) != 1:
+        raise SystemExit(f"{root}: the device trees' bootargs differ")
+    return {f"{DT_DIR}/{path.name}": path.read_bytes() for path in paths}, bootargs.pop().split()
 
 
 def shell_entries(work, busybox, musl_cc):
@@ -211,10 +200,9 @@ def shell_entries(work, busybox, musl_cc):
             ("bin/panels_off", 0o100755, build_tool(work, musl_cc, "panels_off"), (0, 0))]
 
 
-def data_entries(work, musl_cc, qsee_module, vbmeta):
+def data_entries(work, musl_cc, qsee_module):
     return [("bin/unlock_data", 0o100755, build_tool(work, musl_cc, "unlock_data", "dm.c"), (0, 0)),
-            ("toolsfv/user_qsee.ko", 0o100644, stripped_module(work, qsee_module), (0, 0)),
-            ("toolsfv/keymint", 0o100644, keymint_configuration(vbmeta), (0, 0))]
+            ("toolsfv/user_qsee.ko", 0o100644, stripped_module(work, qsee_module), (0, 0))]
 
 
 def initrd_entries(init, modules, late):
@@ -263,23 +251,24 @@ def boot_entry(name, release, title, options):
     if len(f"{name}-{release}") >= MAX_ID:
         raise SystemExit(f"{name}-{release}: entry names and versions must stay under {MAX_ID} characters")
     lines = [("title", title), ("version", release), ("linux", f"/{release}/Image.lzma"),
-             ("initrd", f"/{release}/initrd"), ("devicetree", f"/{release}/dtb"),
+             ("initrd", f"/{release}/initrd"), ("devicetree", f"/{release}/{DT_DIR}"),
              *(("options", " ".join(group)) for group in options if group)]
     command_line = " ".join(word for group in options for word in group)
-    if len(command_line) >= MAX_COMMAND_LINE:
-        raise SystemExit(f"{title}: the command line has {len(command_line)} characters, the limit is "
-                         f"{MAX_COMMAND_LINE - 1}")
+    limit = MAX_COMMAND_LINE - 1 - LINUXBOOT_OPTIONS
+    if len(command_line) > limit:
+        raise SystemExit(f"{title}: the command line has {len(command_line)} characters, the limit is {limit}: "
+                         f"LinuxBoot adds up to {LINUXBOOT_OPTIONS} within its {MAX_COMMAND_LINE - 1}")
+    if command_line.count('"') % 2 != 0:
+        raise SystemExit(f"{title}: the command line leaves a quote open, LinuxBoot would refuse it")
     return "".join(f"{key:<11}{value}\n" for key, value in lines).encode()
 
 
 def main():
     parser = argparse.ArgumentParser(description="Build a tree for the LINUXBOOT partition (the FAT filesystem on "
-                                                 "sde45): RELEASE/Image.lzma, initrd and dtb of a galaxyxr_defconfig "
+                                                 "sde45): RELEASE/Image.lzma, initrd and dtbs of a galaxyxr_defconfig "
                                                  "kernel and Boot Loader Spec entries for them in loader/entries")
     parser.add_argument("--kernel-tree", type=pathlib.Path, default=KERNEL_TREE)
     parser.add_argument("--kernel-out", type=pathlib.Path, help="kernel build directory (default: TREE/out/galaxyxr)")
-    parser.add_argument("--dtb", type=pathlib.Path, default=LINUX / "abl.dtb",
-                        help="device tree captured from /sys/firmware/fdt")
     parser.add_argument("--vendor-ramdisk", type=pathlib.Path, default=LINUX / "vendor_ramdisk.bin",
                         help="the device's vendor_boot ramdisk: the kernel's builds of its modules are loaded")
     parser.add_argument("--recovery-modules", action="store_true",
@@ -290,8 +279,6 @@ def main():
     parser.add_argument("--qsee-source", type=pathlib.Path,
                         help=f"directory with {QSEE_MODULE}.c and its Makefile, built against this kernel: the "
                              "shell then unlocks and mounts /data read-only")
-    parser.add_argument("--vbmeta", type=pathlib.Path, default=LINUX / "vbmeta.img",
-                        help="the device's vbmeta partition, for the KeyMint version and patch levels")
     parser.add_argument("--rootimg", nargs="?", const=UBUNTU_IMAGE, metavar="IMAGE",
                         help=f"also write the entry ubuntu-RELEASE, which boots this ext4 image on /data with "
                              f"systemd (toolsfv.rootimg=, default {UBUNTU_IMAGE}); the initrd then has all of "
@@ -313,6 +300,9 @@ def main():
         raise SystemExit("--rootimg: the kernel command line can't carry spaces or quotes")
 
     release = (out / "include/config/kernel.release").read_text().strip()
+    dtbs, bootargs = device_trees(out)
+    options = [[arg for arg in bootargs if not arg.startswith("log_buf_len=")], VENDOR_OPTIONS, ABL_OPTIONS,
+               [LOG_BUF_LEN, EFI_ARGUMENTS, *args.append]]
     _, stock = ramdisk_files(args.vendor_ramdisk)
     blocked = blocked_modules(stock)
     load_list = "modules.load.recovery" if args.recovery_modules else "modules.load"
@@ -334,8 +324,7 @@ def main():
             modules, late = module_order(files, load_list, blocked), []
         shell = shell_entries(work, args.busybox, musl_cc) if args.busybox else []
         if args.qsee_source:
-            shell += data_entries(work, musl_cc, qsee_module(args.kernel_tree, out, args.qsee_source, work),
-                                  args.vbmeta)
+            shell += data_entries(work, musl_cc, qsee_module(args.kernel_tree, out, args.qsee_source, work))
         shipped = modules + late
         if args.rootimg:
             shipped = sorted(name.removeprefix(MODULE_DIR) for name in files if name.endswith(".ko") and
@@ -346,17 +335,12 @@ def main():
         packed_initrd = subprocess.run(["zstd", "-19", "-q", "-c"], input=initrd, capture_output=True,
                                        check=True).stdout
         kernel = compress(work, out / "arch/arm64/boot/Image")
-        dtb = work / "dtb"
-        dtb.write_bytes(args.dtb.read_bytes())
-        for name in INITRD_PROPERTIES:
-            stage1.run("fdtput", "-d", dtb, "/chosen", name)
-        options = [abl_arguments(dtb), [LOG_BUF_LEN, EFI_ARGUMENTS, *args.append]]
-        dtb = dtb.read_bytes()
 
     entries = {"shell": ("USB shell", options)} if args.busybox else {"log": ("Kernel log", options)}
     if args.rootimg:
         entries["ubuntu"] = ("Ubuntu", [*options, [f"toolsfv.rootimg={args.rootimg}"]])
-    tree = {f"{release}/Image.lzma": kernel, f"{release}/initrd": packed_initrd, f"{release}/dtb": dtb,
+    tree = {f"{release}/Image.lzma": kernel, f"{release}/initrd": packed_initrd,
+            **{f"{release}/{name}": data for name, data in dtbs.items()},
             **{f"loader/entries/{name}-{release}.conf": boot_entry(name, release, *entry)
                for name, entry in entries.items()}}
     used = sum(align(len(data), 4096) for data in tree.values())
@@ -365,6 +349,9 @@ def main():
     for name in ("log", "shell", "ubuntu"):
         if name not in entries:
             (args.output / f"loader/entries/{name}-{release}.conf").unlink(missing_ok=True)
+    for path in (args.output / release / DT_DIR).glob("*"):
+        if f"{release}/{DT_DIR}/{path.name}" not in tree:
+            path.unlink()
     for name, data in tree.items():
         (args.output / name).parent.mkdir(parents=True, exist_ok=True)
         (args.output / name).write_bytes(data)

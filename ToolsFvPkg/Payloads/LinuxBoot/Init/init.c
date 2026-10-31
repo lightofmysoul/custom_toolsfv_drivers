@@ -56,7 +56,7 @@
 #define LINE_SIZE          160
 #define LINE_TEXT          (LINE_SIZE - 24)
 #define LOG_PARTITION      "logfs"
-#define LOG_FILE           "/mnt/linuxboot.log"
+#define LOG_FILE           "/mnt/kernel.log"
 #define LOG_RESERVE        (128 << 10)
 #define MODULE_LIST        "/toolsfv/modules"
 #define KERNEL_CMDLINE     "/proc/cmdline"
@@ -258,49 +258,194 @@ same_module (const char *file, const char *name, unsigned long size)
   return (file[size] == '.') && (file[size + 1] == 'k') && (file[size + 2] == 'o') && (file[size + 3] == 0);
 }
 
+static int
+is_space (char c)
+{
+  return (c == ' ') || ((c >= '\t') && (c <= '\r')) || ((unsigned char)c == 0xa0);
+}
+
+static const char *
+next_arg (const char *args, const char **token, const char **param, unsigned long *param_size, int *has_value)
+{
+  unsigned long  size;
+  unsigned long  equals = 0;
+  int            quoted;
+  int            in_quote;
+
+  while (is_space (*args)) {
+    args++;
+  }
+
+  *token   = args;
+  quoted   = *args == '"';
+  args    += quoted;
+  in_quote = quoted;
+  for (size = 0; (args[size] != 0) && (in_quote || !is_space (args[size])); size++) {
+    if ((equals == 0) && (args[size] == '=')) {
+      equals = size;
+    }
+
+    if (args[size] == '"') {
+      in_quote = !in_quote;
+    }
+  }
+
+  *param      = args;
+  *has_value  = equals != 0;
+  *param_size = equals != 0 ? equals : size - (quoted && (size > 0) && (args[size - 1] == '"'));
+  return args + size;
+}
+
+static int
+is_separator (const char *param, unsigned long size, int has_value)
+{
+  return !has_value && (size == 2) && (param[0] == '-') && (param[1] == '-');
+}
+
+static const char *
+module_dot (const char *param, unsigned long size)
+{
+  const char     *dot = 0;
+  unsigned long  index;
+
+  for (index = 0; index < size; index++) {
+    if (param[index] == '"') {
+      return 0;
+    }
+
+    if ((param[index] == '.') && (dot == 0)) {
+      dot = param + index;
+    }
+  }
+
+  return (dot != 0) && (dot > param) && (dot + 1 < param + size) ? dot : 0;
+}
+
 static long
 options_for (const char *file)
 {
-  const char     *token = command_line;
+  const char     *cursor = command_line;
+  const char     *token;
+  const char     *param;
+  const char     *dot;
   const char     *end;
+  unsigned long  size;
   unsigned long  used  = 0;
   long           count = 0;
+  int            has_value;
 
-  while (*token != 0) {
-    const char  *dot    = 0;
-    const char  *equals = 0;
-    int         quoted  = 0;
-
-    for (end = token; (*end != 0) && (quoted || ((*end != ' ') && (*end != '\n'))); end++) {
-      if (*end == '"') {
-        quoted = !quoted;
-      } else if (!quoted && (*end == '.') && (dot == 0) && (equals == 0)) {
-        dot = end;
-      } else if (!quoted && (*end == '=') && (equals == 0)) {
-        equals = end;
-      }
+  for ( ; ; cursor = end) {
+    end = next_arg (cursor, &token, &param, &size, &has_value);
+    if ((end == token) || is_separator (param, size, has_value)) {
+      break;
     }
 
-    if ((dot != 0) && (equals != 0) && (equals > dot + 1) && same_module (file, token, dot - token) &&
-        (used + (end - dot) < sizeof (module_options)))
+    dot = module_dot (param, size);
+    if ((dot != 0) && same_module (file, param, dot - param) && !is_separator (dot + 1, param + size - dot - 1, has_value) &&
+        (used + (param - token) + (end - dot) < sizeof (module_options)))
     {
       if (used != 0) {
         module_options[used++] = ' ';
       }
 
-      for (token = dot + 1; token < end; token++) {
-        module_options[used++] = *token;
+      if (param != token) {
+        module_options[used++] = '"';
+      }
+
+      for (cursor = dot + 1; cursor < end; cursor++) {
+        module_options[used++] = *cursor;
       }
 
       count++;
-    }
-
-    for (token = end; (*token == ' ') || (*token == '\n'); token++) {
     }
   }
 
   module_options[used] = 0;
   return count;
+}
+
+static int
+same_text (const char *a, const char *b)
+{
+  while ((*a != 0) && (*a == *b)) {
+    a++;
+    b++;
+  }
+
+  return *a == *b;
+}
+
+static int
+same_param (const char *param, unsigned long size, const char *name)
+{
+  unsigned long  index;
+
+  for (index = 0; index < size; index++) {
+    char  a = param[index] == '-' ? '_' : param[index];
+    char  b = name[index] == '-' ? '_' : name[index];
+
+    if ((b == 0) || (a != b)) {
+      return 0;
+    }
+  }
+
+  return name[size] == 0;
+}
+
+static long
+print_option (const char *name)
+{
+  const char     *cursor = command_line;
+  const char     *token;
+  const char     *param;
+  const char     *end;
+  const char     *value = 0;
+  const char     *value_end = 0;
+  unsigned long  size;
+  int            has_value;
+  int            quoted;
+
+  for ( ; ; cursor = end) {
+    end = next_arg (cursor, &token, &param, &size, &has_value);
+    if ((end == token) || is_separator (param, size, has_value)) {
+      break;
+    }
+
+    if (same_param (param, size, name)) {
+      value     = has_value ? param + size + 1 : end;
+      value_end = end;
+      quoted    = param != token;
+      if ((value < value_end) && (*value == '"')) {
+        value++;
+        quoted = 1;
+      }
+
+      if (quoted && (value_end > value) && (value_end[-1] == '"')) {
+        value_end--;
+      }
+    }
+  }
+
+  if (value == 0) {
+    return 1;
+  }
+
+  write_all (1, value, value_end - value);
+  write_all (1, "\n", 1);
+  return 0;
+}
+
+static long
+read_command_line (void)
+{
+  long  size;
+
+  size = read_file (KERNEL_CMDLINE, command_line, sizeof (command_line));
+  if ((size > 0) && (command_line[size - 1] == '\n')) {
+    command_line[size - 1] = 0;
+  }
+
+  return size;
 }
 
 static long
@@ -561,14 +706,18 @@ start (long *stack)
 
   kmsg = open_file ("/dev/kmsg", O_WRONLY, 0);
   if ((stack[0] > 1) && (sys (SYS_GETPID, 0, 0, 0, 0, 0) != 1)) {
-    read_file (KERNEL_CMDLINE, command_line, sizeof (command_line));
+    read_command_line ();
+    if ((stack[0] == 3) && same_text (argv[1], "--option")) {
+      sys (SYS_EXIT_GROUP, print_option (argv[2]), 0, 0, 0, 0);
+    }
+
     sys (SYS_EXIT_GROUP, load_modules (argv[1]) != 0, 0, 0, 0, 0);
   }
 
   report ("started at second", "", seconds ());
   report ("sysfs mount", "", sys (SYS_MOUNT, (long)"sysfs", (long)"/sys", (long)"sysfs", 0, 0));
   report ("proc mount", "", sys (SYS_MOUNT, (long)"proc", (long)"/proc", (long)"proc", 0, 0));
-  report ("kernel command line bytes", "", read_file (KERNEL_CMDLINE, command_line, sizeof (command_line)));
+  report ("kernel command line bytes", "", read_command_line ());
   sys (SYS_UMOUNT2, (long)"/proc", 0, 0, 0, 0);
   load_modules (MODULE_LIST);
   busybox = open_file (BUSYBOX, O_RDONLY, 0);

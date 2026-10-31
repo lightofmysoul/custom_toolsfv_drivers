@@ -16,13 +16,11 @@ one-shot on `LINUXBOOT`. The same boot can also start
   the Ubuntu setup), and `socat` or OpenBSD `nc`.
 - A `galaxyxr_defconfig` build of `../opensource_drops/samsung_kernel`
   in its `out/galaxyxr` (`--kernel-tree`, `--kernel-out`).
-- Three files from this headset's normal system in `build/linux/` (not
-  in git, the device tree holds identifiers):
+- This headset's `vendor_boot` partition in `build/linux/` (not in
+  git), saved on its normal system:
 
   ```
-  sudo cat /sys/firmware/fdt > abl.dtb
   sudo dd if=/dev/disk/by-partlabel/vendor_boot of=vendor_boot.img
-  sudo dd if=/dev/disk/by-partlabel/vbmeta of=vbmeta.img
   ```
 
 - Internet access the first time: `build_busybox.py` downloads
@@ -45,7 +43,7 @@ scripts/build_efi_stub.py --recovery-modules --busybox build/busybox/busybox \
 Leave out `--qsee-source` (and `--rootimg`) for a boot that doesn't
 touch `/data`. Copy `build/linux/LINUXBOOT` onto `LINUXBOOT`
 (`/dev/sde45`, for example mounted at `/efi`): a directory named
-after the kernel release with `Image.lzma`, `initrd` and `dtb`, and
+after the kernel release with `Image.lzma`, `initrd` and `dtbs`, and
 the entries `loader/entries/shell-RELEASE.conf` and, with
 `--rootimg`, `ubuntu-RELEASE.conf`. Boot the shell once: its entry
 name in `\loader\oneshot`, or the menu (VolDown+Power).
@@ -86,7 +84,8 @@ itself (so a boot without USB doesn't leave it stuck).
   kernel's modules.
 - `/data`, read-only, right after: the startup script loads
   `user_qsee.ko`, mounts `metadata` at `/metadata`, has `unlock_data`
-  decrypt vold's metadata key with KeyMint and map `userdata`
+  decrypt vold's metadata key with KeyMint (configured with the
+  levels LinuxBoot read from `vbmeta`, `toolsfv.keymint=`) and map `userdata`
   read-only (`/dev/mapper/userdata`), mounts f2fs and adds the system
   key, so `/data/local/tmp` is readable. Its steps are in `dmesg` as
   `toolsfv rc:` lines.
@@ -110,8 +109,10 @@ staying in the shell: the same kernel and initrd, with
 `\loader\loader.conf` boots it every time. `rc` maps and mounts
 `/data` read-write, runs new_world's `e2fsck -f -y` on the image,
 mounts it and hands over to its systemd. sshd answers on 10.66.0.2
-about 20 s after `reboot`. If a step fails before the switch, the
-shell stays (`toolsfv rc: rootimg:` lines in `dmesg`).
+about 20 s after `reboot`. Nothing reboots the headset while these
+steps run, however long `e2fsck` takes. If one fails before the
+switch, the shell stays (`toolsfv rc: rootimg:` lines in `dmesg`) and
+the 5 minutes for `/tmp/stay` start then.
 
 Ubuntu gets all of the RAM, the USB network, `/data`, `/vendor` (with
 `/vendor/firmware_mnt`) and, read-only at Android's paths, the

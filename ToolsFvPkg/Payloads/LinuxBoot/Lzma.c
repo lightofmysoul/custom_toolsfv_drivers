@@ -46,6 +46,7 @@ Unpack (
     return Status;
   }
 
+  ZeroMem (*Buffer, *UnpackedSize);
   Status = gBS->AllocatePool (EfiLoaderData, ScratchSize, &Scratch);
   if (!EFI_ERROR (Status)) {
     Status = LzmaUefiDecompress (Data, Size, *Buffer, Scratch);

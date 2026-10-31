@@ -11,7 +11,10 @@
 #define MAX_CHAINS        8
 #define MAX_LABEL         36
 #define VBMETA_LABEL      L"vbmeta"
-#define PATCH_PROPERTY    "com.android.build.boot.security_patch"
+#define BOOT_PATCH        "com.android.build.boot.security_patch"
+#define SYSTEM_VERSION    "com.android.build.system.os_version"
+#define SYSTEM_PATCH      "com.android.build.system.security_patch"
+#define VENDOR_PATCH      "com.android.build.vendor.security_patch"
 #define PATCH_DATE_SIZE   10
 #define BOOT_LABEL        L"boot"
 #define BOOT_MAGIC        "ANDROID!"
@@ -178,34 +181,103 @@ ReadVbmeta (
 }
 
 STATIC
-UINT32
-ParsePatchDate (
-  IN CONST UINT8  *Date
+BOOLEAN
+ParseDate (
+  IN  CONST UINT8  *Date,
+  IN  UINT64       Size,
+  OUT UINT32       *Year,
+  OUT UINT32       *Month,
+  OUT UINT32       *Day
   )
 {
-  UINT32  Year;
-  UINT32  Month;
-  UINT32  Day;
-  UINTN   Index;
+  UINTN  Index;
+
+  if (Size != PATCH_DATE_SIZE) {
+    return FALSE;
+  }
 
   for (Index = 0; Index < PATCH_DATE_SIZE; Index++) {
     if ((Index == 4) || (Index == 7)) {
       if (Date[Index] != '-') {
-        return 0;
+        return FALSE;
       }
     } else if ((Date[Index] < '0') || (Date[Index] > '9')) {
+      return FALSE;
+    }
+  }
+
+  *Year  = (Date[0] - '0') * 1000 + (Date[1] - '0') * 100 + (Date[2] - '0') * 10 + (Date[3] - '0');
+  *Month = (Date[5] - '0') * 10 + (Date[6] - '0');
+  *Day   = (Date[8] - '0') * 10 + (Date[9] - '0');
+  return (*Year >= 2000) && (*Month >= 1) && (*Month <= 12) && (*Day >= 1) && (*Day <= 31);
+}
+
+STATIC
+UINT32
+ParseVersion (
+  IN CONST UINT8  *Text,
+  IN UINT64       Size
+  )
+{
+  UINT32  Parts[3];
+  UINTN   Part;
+  UINTN   Digits;
+  UINT64  Index;
+
+  ZeroMem (Parts, sizeof (Parts));
+  Part   = 0;
+  Digits = 0;
+  for (Index = 0; Index < Size; Index++) {
+    if ((Text[Index] == '.') && (Digits > 0) && (Part < 2)) {
+      Part++;
+      Digits = 0;
+    } else if ((Text[Index] >= '0') && (Text[Index] <= '9') && (Digits < 2)) {
+      Parts[Part] = Parts[Part] * 10 + (Text[Index] - '0');
+      Digits++;
+    } else {
       return 0;
     }
   }
 
-  Year  = (Date[0] - '0') * 1000 + (Date[1] - '0') * 100 + (Date[2] - '0') * 10 + (Date[3] - '0');
-  Month = (Date[5] - '0') * 10 + (Date[6] - '0');
-  Day   = (Date[8] - '0') * 10 + (Date[9] - '0');
-  if ((Year < 2000) || (Month < 1) || (Month > 12) || (Day < 1) || (Day > 31)) {
-    return 0;
-  }
+  return (Digits > 0) ? (Parts[0] * 100 + Parts[1]) * 100 + Parts[2] : 0;
+}
 
-  return (16 * Year - 32000) | (Day << 11) | Month;
+STATIC
+BOOLEAN
+IsProperty (
+  IN CONST UINT8  *Name,
+  IN UINT64       NameSize,
+  IN CONST CHAR8  *Wanted
+  )
+{
+  return (NameSize == AsciiStrLen (Wanted)) && (CompareMem (Name, Wanted, (UINTN)NameSize) == 0);
+}
+
+STATIC
+VOID
+ReadProperty (
+  IN OUT KM_ROOT      *Root,
+  IN     CONST UINT8  *Name,
+  IN     UINT64       NameSize,
+  IN     CONST UINT8  *Value,
+  IN     UINT64       ValueSize
+  )
+{
+  UINT32   Year;
+  UINT32   Month;
+  UINT32   Day;
+  BOOLEAN  IsDate;
+
+  IsDate = ParseDate (Value, ValueSize, &Year, &Month, &Day);
+  if (IsProperty (Name, NameSize, BOOT_PATCH)) {
+    Root->SecurityPatch = IsDate ? (16 * Year - 32000) | (Day << 11) | Month : 0;
+  } else if (IsProperty (Name, NameSize, SYSTEM_VERSION)) {
+    Root->OsVersion = ParseVersion (Value, ValueSize);
+  } else if (IsProperty (Name, NameSize, SYSTEM_PATCH)) {
+    Root->OsPatchLevel = IsDate ? Year * 100 + Month : 0;
+  } else if (IsProperty (Name, NameSize, VENDOR_PATCH)) {
+    Root->VendorPatchLevel = IsDate ? (Year * 100 + Month) * 100 + Day : 0;
+  }
 }
 
 EFI_STATUS
@@ -277,11 +349,8 @@ ReadVerifiedBootRoot (
     if ((Be64 (Descriptor) == AVB_PROPERTY) && (Following >= 18)) {
       NameSize  = Be64 (Body);
       ValueSize = Be64 (Body + 8);
-      if ((NameSize == sizeof (PATCH_PROPERTY) - 1) && (ValueSize == PATCH_DATE_SIZE) &&
-          (Following >= 16 + NameSize + 1 + ValueSize + 1) &&
-          (CompareMem (Body + 16, PATCH_PROPERTY, (UINTN)NameSize) == 0))
-      {
-        Root->SecurityPatch = ParsePatchDate (Body + 16 + NameSize + 1);
+      if ((NameSize < Following) && (ValueSize < Following) && (16 + NameSize + 1 + ValueSize + 1 <= Following)) {
+        ReadProperty (Root, Body + 16, NameSize, Body + 16 + NameSize + 1, ValueSize);
       }
     } else if ((Be64 (Descriptor) == AVB_CHAIN) && (Following >= AVB_CHAIN_NAME)) {
       LabelSize = Be32 (Body + 4);
@@ -319,10 +388,13 @@ ReadVerifiedBootRoot (
   }
 
   Log (
-    "linuxboot: vbmeta: key %lu bytes, %u chained, patch 0x%x, vbh %02x%02x%02x%02x...: %r\n",
+    "linuxboot: vbmeta: key %lu bytes, %u chained, patch 0x%x, levels %u,%u,%u, vbh %02x%02x%02x%02x...: %r\n",
     KeySize,
     (UINT32)LabelCount,
     Root->SecurityPatch,
+    Root->OsVersion,
+    Root->OsPatchLevel,
+    Root->VendorPatchLevel,
     Root->Vbh[0],
     Root->Vbh[1],
     Root->Vbh[2],

@@ -226,6 +226,39 @@ All on 2026-10-25, each stage flashed and verified on the headset.
     on a volume key; `USB shell` chosen from it booted (337 modules,
     both DSI connectors disabled). Not tried: a key stopping the
     one-shot's 60 s.
+14. Panel options at boot (2026-10-30, `LinuxBootPayload.efi`
+    `f1325555…`): `linux` entries get DisplayDxe's
+    `DisplayPanelConfiguration` the way ABL's command line does, and
+    the entries lost their copies of it (184 bytes each). Ubuntu
+    booted with the same six options and values as before and the
+    rest of the command line unchanged; `msm_drm` took both panel
+    names from them (`boot_disp_en=1`), both DRM cards came up.
+15. Device tree and command line at boot (2026-10-30,
+    `LinuxBootPayload.efi` `a5a613f5…`): `devicetree` names the kernel
+    build's `dtbs` directory, and LinuxBoot picks `anorakp.dtb` by the
+    SoC and r22 by the board revision, then merges r22 and Gunyah's
+    overlay the way ABL does (`Overlay.c`, 35 ms with the files;
+    libfdt's `fdt_overlay_apply` took 2.8 s for r22) and adds the uH
+    regions and `splash_region`. The tree is the one ABL passes but
+    for the resource manager's IDs, now this boot's, and what nothing
+    reads. The command line comes from the base tree's `bootargs` and
+    fixed lists in the builder; LinuxBoot adds the board revision, the
+    CCIC state and the sales code. Ubuntu came up with no failed unit,
+    both DRM cards, the Gunyah watchdog and Wi-Fi.
+16. Review fixes (2026-10-31, `LinuxBootPayload.efi` `4235bfb3…`): a
+    `.dtb` or `.dtbo` with a damaged structure fails the entry (r22
+    with a zeroed tag had left the choice to r21), so does no room for
+    LinuxBoot's options (a 2010-character entry had booted without
+    `dsi_display1` and the board options) and, at parse time, a quote
+    that never closes; `/init` drops a bare `m.--`; the KeyMint levels
+    come from `vbmeta` at boot (`toolsfv.keymint=`), no longer from the
+    build, and `rc` reads its options with `/init`'s parser (initrd
+    `d6d2e738…`). Ubuntu came up with no failed unit, both DRM cards, Wi-Fi,
+    `/data` read-write and the same tree but for `/chosen` and this
+    boot's resource manager IDs.
+17. Aliases (2026-10-31, `LinuxBootPayload.efi` `90fea456…`): paths
+    without a leading `/` resolve through `/aliases` as in ABL, where
+    the fragment used to be skipped.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -322,6 +355,11 @@ buffer 0xBFC00000, 0x3408000 bytes. It is the left panel only.
   Reserved" (the DT's `splash_region`, 0x7E90000 bytes), 256-byte
   aligned, zeroes the region and sets both displays' mode count to 1.
   `MaxMode` stays 7, so `QueryMode` fails for modes 1 to 6.
+- Each `SetMode` also rebuilds the volatile variable
+  `DisplayPanelConfiguration` (`gQcomTokenSpaceGuid`): Qualcomm's
+  ` msm_drm.dsi_display0=`/`1=` with the panel nodes, then Samsung's
+  `update_cmdline` adds the panel IDs. ABL appends it to the kernel
+  command line, LinuxBoot too ([LINUXBOOT_HACKS.md](LINUXBOOT_HACKS.md)).
 - The GOP interface has two more entries: +0x20
   `QuerySecondaryMode (This, Mode, &SizeOfInfo, &Info, UINT8 Flags[4])`
   for the right panel's mode (3552x3840, the same format) and +0x28
@@ -374,8 +412,8 @@ through the EFI stub only the KeyMint part is left (Boot manager).
   `qcom-scm.ko`, answers -3 on every boot, ABL's included
   (`scm_mem_protection_init_do: SCM call failed 0, resp -3`).
 - `GetVmData` 0x3cb90: SCM 0x02000609, `Results[1]` is the hypervisor
-  boot info ("Hyp version: 1"). Its DTBOs are already in the
-  captured DT.
+  boot info ("Hyp version: 1"). LinuxBoot asks for its DTBOs the same
+  way ([ABL's device tree](#abls-device-tree)).
 - uH (`maybe_ReserveUhRegions` 0x22450, `uh_call` 0x21cc0, SMC
   0xC300C000): command 0, command 2 per RAM partition (base, length),
   command 4 (&base, &size) → guest region 0xB1000000+0x1E00000, which
@@ -416,19 +454,152 @@ zeroed `kaslr-seed` in it, so there is no KASLR. The stock mode's
 initrd was our uncompressed cpio followed by the `vendor_boot` ramdisk
 read at boot (lz4, 13.8 MB), pinned by size and CRC32.
 
+## ABL's device tree
+
+ABL builds the DT it passes from a base tree for the SoC in
+`vendor_boot` (two: `anorak`, msm-id 0x225, and `anorakp`, 0x289) and
+the `dtbo` overlay for the board revision in SMEM item 135
+(`GetBoardMatchDtb` 0x21110, `ReadDtbFindMatch` 0x1DD80: the exact
+revision wins, otherwise the highest below it; the table entries carry
+no IDs, so it reads each overlay's `qcom,board-id`). Revision 24 here
+gives entry 22, r22. Against the same base and overlay merged by
+libfdt (`fdtoverlay`), compared by names only (`build/linux/dt_diff/`):
+
+- Root: `compatible`, `model` and `qcom,board-id` become the overlay's
+  (libfdt's merge keeps the base's).
+- Added nodes: `/hypervisor` with `qcom,gh-watchdog`, `qcom,gunyah-vm`
+  and `qcom,resource-manager-rpc@…` (Gunyah's DTBOs, `GetVmData`), and
+  in `/reserved-memory` `uh_guest_region`, `uh_heap_region` (uH) and
+  `kaslr_region` (ABL's KASLR record).
+- Added properties: `/chosen` `kaslr-seed`, `linux,initrd-start` and
+  `-end`; `/ddr-regions` `region0` to `region2`; `/memory`
+  `ddr_device_type`; `/firmware/qcom_scm` `interrupts` and
+  `qcom,max-queues`, with a second `compatible`; `/soc/timer`
+  `always-on`.
+- Changed: `/chosen` `bootargs`, `/memory` `reg` (16 → 128 bytes) and
+  `/reserved-memory/splash_region` `reg`.
+- Nothing else but phandle numbering (libufdt numbers the overlay's
+  nodes differently: `phandle`, `parent-node`, `pinctrl-N`,
+  `qcom,rproc-handle`) and `__symbols__` (libfdt adds the overlay's
+  566, ABL doesn't).
+
+The kernel tree's `anorakp.dtb` with its r22 differs from the
+headset's pair only in `/chosen` `bootargs` (the headset's has
+`cgroup.memory=nokmem,nosocket`), two `qcom,iommu-group` references
+and three phandles. The EFI stub rewrites `/chosen` and keeps
+`/memory`; only the memory reserve map goes, and RAM comes from the
+EFI memory map.
+
+Where the additions come from, and who reads them in our build:
+
+- Gunyah's resource manager writes overlays at boot (the strings are
+  in `hypvm_resource_manager.elf`): `/hypervisor`, `/firmware/qcom_scm`
+  and the timer's `always-on`. ABL asks for them with SCM
+  `HYP_INFO_GET_HYP_DTB_ADDRESS_ID` 0x02000609 (`GetVmData` 0x3CB90):
+  result 1 is `HypBootInfo` (magic 0xC06B0071), a page outside UEFI's
+  memory map that `MapHypInfo` 0x3D0D0 adds to the GCD; `SetHypInfo`
+  0x3D2F0 takes up to 4 overlay addresses from `primary_vm_info`, and
+  `DTBImgCheckAndAppendDT` applies them after the board's. Readers:
+  `gh_virt_wdt` (`qcom,gh-watchdog`), `gh_rm_drv` (`qcom,gunyah-vm`,
+  the resource manager's message queues), the arch timer
+  (`always-on`); nothing reads `qcom,max-queues`.
+- `UhSetupAndReserveRegions` 0x22450 (from `UpdateDeviceTree`
+  0x23460) registers RAM with uH and reserves `uh_heap_region`
+  (0xB0200000, 0x40000), `uh_guest_region` (uH command 4) and
+  `kaslr_region` (0xB01FF000, a no-map page). Only the reserved-memory
+  core reads them, by their `reg`.
+- `UpdateSplashMemInfo` 0x25290 sets `splash_region`'s `reg` from the
+  UEFI variable `DisplaySplashBufferInfo` (`gQcomTokenSpaceGuid`, frame
+  address and size); `msm_drm` (`sde_kms.c`) reads the region.
+- `GetDDRInfo` gives `ddr_device_type` and the `/ddr-regions`
+  (`AddDDrRegionNode` 0x28010). No reader: `mem-offline` isn't
+  configured.
+
+An ABL boot on 2026-10-30 (the one-shot `android`) passed the same
+tree as the one captured on 2026-10-26, but for the resource manager
+node: `qcom,resource-manager-rpc@` and its `reg` hold message-queue
+capability IDs that change on every boot. Until history 15 our boots
+had the captured tree's stale ones.
+
+LinuxBoot builds the tree the same way (`DeviceTree.c`, `Overlay.c`)
+from a directory with the kernel build's base trees and overlays:
+
+- Choice: ABL scores every tree (`ReadDtbFindMatch`). A base must
+  carry the chip's ID in `qcom,msm-id` (low 16 bits, bit 55); the
+  exact SoC version beats a lower one, and of the lower ones the
+  highest wins (LinuxBoot breaks a full tie by the file name). An
+  overlay's `qcom,board-id` must have the platform type (PlatformInfo,
+  38 here) in its low byte (bit 54), and its revision byte must not be
+  above SMEM 135's; on a tie the higher revision wins
+  (`GetBoardMatchDtb`). LinuxBoot scores the same fields: ChipInfo
+  `GetChipId` +0x18 and `GetChipVersion` +0x08, PlatformInfo
+  `GetPlatformInfo` +0x08, SMEM `SmemGetAddr` +0x10 (no `This`).
+  Foundry, PMIC, DDR size, OEM ID and the variant version also count
+  in ABL; they are equal or absent in these trees.
+- Merge: ABL's libufdt (`ufdt_overlay_apply` 0x51F30) first lets the
+  overlay's root properties replace the base's where the base has
+  them (r22's `model`, `compatible`, `qcom,board-id`), adds the base's
+  highest phandle to the overlay's (LinuxBoot refuses an overlay
+  that this would take past 0xFFFFFFFE), resolves `__local_fixups__` and
+  `__fixups__` against the base's `__symbols__`, then merges each
+  fragment: properties replaced in place, new ones and new nodes
+  appended. A fragment whose target is missing is skipped (an error
+  print and on), the overlay's `__symbols__` are never added. libfdt
+  differs in all three and puts new nodes first, and its flat
+  searches made r22 take 2.8 s on the headset. `Overlay.c` parses the
+  base and the overlays into nodes once, merges as libufdt does and
+  writes the tree once.
+- Paths (`target-path`, `__symbols__` values, fixup locations) go
+  through `ufdt_get_node_by_path_len` 0x56D90: names compare whole,
+  unit address included; a path without a leading `/` starts with an
+  `/aliases` property of that tree, whose value is walked from the
+  root with its NUL (one ending in `/` finds nothing), and the rest
+  from there. None of our trees use one.
+- Gunyah's overlay (1444 bytes): `/hypervisor` for `/`,
+  `status = "disabled"` for `/soc/qcom,wdt@17410000` (not in this
+  tree, so skipped), `always-on` for `&arch_timer` and the
+  `/firmware/qcom_scm` properties. The boot info page was 0x804F2000,
+  the overlay right behind it at 0x804F2080 with 0xF80 bytes (the
+  rest of the page) as its `linux_aarch64[0].dtbo_size`. ABL ignores
+  the size; LinuxBoot skips an overlay whose header claims more.
+- With the headset's own `anorakp` and r22 the merge gives ABL's tree
+  node for node and property for property, in the same order, but
+  for this boot's resource manager IDs, `/memory` and what LinuxBoot
+  leaves out (`kaslr_region`, `/ddr-regions`, `ddr_device_type`).
+  With the kernel tree's pair the differences above remain (two
+  `qcom,iommu-group`, three phandles) plus the order of `qcom,vidc`
+  and `qcom,cvp` in `/soc` and of `__symbols__`, which is the kernel
+  tree's own. All 48 pairs of the kernel build give libfdt's tree.
+
+ABL's dynamic command-line options come from: `CcicCheckActive`
+(SEC CCIC protocol `BFAB1BE9-…`, +0x10, `(INT32 *Active)`), the sales
+code in `param` (the last MiB, `sec_param_data` +0x1D0, 4 bytes) and
+the board revision (SMEM 135 byte 16).
+
 ## /init (`Init/init.c`, no libc)
 
 - Loads the modules in the order libmodprobe gives `modules.load`
   (hard deps reversed, soft pre/post deps), computed at build time.
   It equals the order of a normal boot's first stage.
-- Passes each module its `module.option=value` words from
-  `/proc/cmdline`, as libmodprobe and kmod do (the kernel applies them
-  only to built-in code). ABL's command line has options for
+- Passes each module its `module.option` words from
+  `/proc/cmdline` the way the kernel reads them for built-in code
+  (and `Hacks.c` for LinuxBoot's options): split as `next_arg` splits
+  them, up to `--`, with or without a value, a leading quote kept
+  (`"m.a=b c"` gives `"a=b c"`), a key with a quote in it skipped, and
+  no bare `m.--` (the module would stop at it).
+- `/init --option NAME` prints NAME's last value before `--`, read
+  the same way (quotes dropped as the kernel drops them), and fails
+  without one. `rc` takes `toolsfv.rootimg=` and `toolsfv.keymint=`
+  from it, so it reads them as LinuxBoot does: an entry's quoted
+  `"toolsfv.keymint=…"` counts, one after `--` doesn't.
+  libmodprobe and kmod pass them too, each a little differently
+  (neither stops at `--`). ABL's command line has options for
   `msm_drm`, `sec_debug`, `softdog`, `common_muic`, the PD and battery
   drivers and a few more.
 - Waits up to 30 s, busy, for `PARTNAME=logfs` in sysfs (no
   devtmpfs), mknods and mounts it (vfat is built in) and writes the
-  kernel log to `linuxboot.log`, at most free space - 128 KiB (the
+  kernel log to `kernel.log` (`linuxboot.log` is LinuxBoot's), at
+  most free space - 128 KiB (the
   tail if it must cut), then reboots. With these modules a reboot is
   warm, so the log is also in the next boot's `/proc/last_kmsg`.
 - With `/bin/busybox` in the initramfs it execs `busybox init`
@@ -513,7 +684,14 @@ kept), loaded from `/vendor/firmware_mnt/image` (`apnhlos`, vfat):
 - Every connection must configure first (bin0 build type, par:
   0x30000325/0x300002C1 os version 140000, 0x30000326/0x300002C2
   patch 202602, 0x30000332/0x300002CE vendor patch 20260205, from
-  vbmeta's properties). Its log shows the TA's root of trust (locked,
+  vbmeta's `com.android.build.system.os_version`,
+  `.system.security_patch` and `.vendor.security_patch`). LinuxBoot
+  reads them at boot and passes `toolsfv.keymint=140000,202602,20260205`,
+  `rc` hands them to `unlock_data` (`-v`, `-p`, `-V`, required). They
+  used to be the build's: in AOSP's KeyMint a key blob from a newer
+  patch level than the configured one is `INVALID_KEY_BLOB`
+  (`CheckVersionInfo`), so after an Android update `/data` would have
+  stayed locked until a rebuild. Its log shows the TA's root of trust (locked,
   green, verified boot key and hash). Begin needs Samsung's tag
   0x60000320, the current time in milliseconds.
 
@@ -635,9 +813,10 @@ ABL's uH setup.
   `SetVirtualAddressMap`. 5.10 prints "installing virtual address map"
   either way.
 - Of ABL's steps only the KeyMint root of trust and milestone (for
-  `/data`): no uH calls, no RTIC kernel base, no hypervisor boot info
-  or UART handover, no `kaslr_region` record. No "normal booting"
-  event, so DisplayDxe switches the panels off at ExitBootServices.
+  `/data`) and the device tree with the hypervisor's overlays: no uH
+  calls, no RTIC kernel base, no UART handover, no `kaslr_region`
+  record. No "normal booting" event, so DisplayDxe switches the
+  panels off at ExitBootServices.
 - Memory: the stub kernel takes RAM from the UEFI memory map only.
   That map lacks about 1 GiB of ABL's `/memory`, among it Samsung's
   debug region at 0x800000000-0x800B00000. `sec_log_buf` and the other
@@ -697,9 +876,12 @@ ABL's uH setup.
 - Entries: up to 32 `.conf` files in `\loader\entries`, the name
   without `.conf` (printable ASCII, under 64) is the id. Unknown keys
   are ignored; a bad value, more than 4 `initrd`, options over 2047
-  characters, not exactly one of `linux` and `efi` or a `linux`
-  without `devicetree` drops the entry with a log line. Paths are made
-  absolute and get backslashes.
+  characters, not exactly one of `linux` and `efi`, a `linux` without
+  `devicetree` or with an odd number of quotes in its options drops
+  the entry with a log line. Paths are made absolute and get
+  backslashes. The quotes because this kernel's `next_arg`
+  (`lib/cmdline.c`, also in the EFI stub) reads `args[i - 1]` with an
+  unsigned `i` of 0 for a last lone `"`, 4 GiB away.
 - Order: entries with a `sort-key` first (by it), then the newer
   `version`, then the newer id. Versions and ids compare like
   systemd's `strverscmp_improved` (the UAPI version format): a `~`
@@ -733,9 +915,25 @@ ABL's uH setup.
   redraws.
 - A `linux` entry: the kernel (`.lzma` through EDK2's LZMA decoder,
   `Lzma.c`), the initrds concatenated with each padded to 4 bytes, the
-  entry's `devicetree` (FDT magic and size checked) and its `options`
-  as the command line, then `BootLinux` (`EfiStub.c`). An `.lzma`
-  under 13 bytes (its header) is refused before the decoder. There
+  entry's `devicetree` and its `options` as the command line, plus the
+  panel, board and KeyMint options that the entry doesn't set
+  ([LINUXBOOT_HACKS.md](LINUXBOOT_HACKS.md)), then `BootLinux`
+  (`EfiStub.c`). A `devicetree` file is used as it is (FDT magic and
+  size checked); a directory is assembled like ABL's tree from its
+  `.dtb` and `.dtbo` files ([ABL's device tree](#abls-device-tree)).
+  Any failure there fails the entry, a file in it that isn't a valid
+  tree too (header, size and the structure block, walked as
+  `Overlay.c` parses it): a damaged overlay must not leave the board's
+  tree to a lower revision. An option counts as set when the kernel
+  would read its key from the command line: LinuxBoot splits and
+  reads it as `next_arg` does (a quoted value is one word, a leading
+  quote is dropped, `-` and `_` alike in the key, nothing after `--`
+  or `"--"`) and puts its options before `--`. If they don't fit in
+  2047 characters the entry fails: without `dsi_display0`/`1`
+  `msm_drm` takes the path that crashed in run 8. An `.lzma` under 13
+  bytes (its header) is refused before the decoder, and the buffer is
+  zeroed first: `LzmaUefiDecompress` ignores `LzmaDecode`'s status,
+  so an end marker before the header's size returns Success. There
   are no defaults on the partition: until history 13, entries got
   `\dtb` and `\cmdline`, and `\Image.lzma` with `\initrd` booted
   without an entry.
@@ -749,7 +947,9 @@ ABL's uH setup.
 - Root of trust, once per boot: `vbmeta`'s public key gives the
   key digest (SHA-256 of the key) and the RoT digest (SHA-256 of the
   key and a zero byte), `com.android.build.boot.security_patch` the
-  patch level ((16·Y − 32000) | D << 11 | M). Each chain partition
+  patch level ((16·Y − 32000) | D << 11 | M), and the KeyMint levels
+  for `toolsfv.keymint=` (`major * 10000 + minor * 100 + sub`, YYYYMM,
+  YYYYMMDD; an option only with all three). Each chain partition
   descriptor names a partition whose vbmeta is at offset 0 or behind
   the AVB footer (the last 64 bytes: offset at 20, size at 28). Here
   that is `dtbo` (footer, 2112 bytes at 0xA34000). The VBH is SHA-256
@@ -777,15 +977,19 @@ ABL's uH setup.
   goes to ABL with a fresh TA.
 
 `scripts/test_boot_manager.c` compiles `Files.c`, `Sha256.c`,
-`Vbmeta.c` and `BootManager.c` against MdePkg's headers with a fake
-FAT volume (a temporary directory), fake partitions, `LoadImage` and
-`BootLinux`, and checks pool, page and file handle leaks: SHA-256
-vectors, patterns, versions, the selection, stale default and one-shot
-cases (with the one-shot `android` written after a root of trust),
-the menu's items and choices, bad entries, initrd concatenation,
-`efi` device path and load options, and the root of trust from this
-headset's `vbmeta.img` and `dtbo.img` against `vbmeta.digest`. Clean
-under ASan and UBSan.
+`Vbmeta.c`, `BootManager.c`, `Hacks.c`, `DeviceTree.c` and `Overlay.c`
+against MdePkg's headers and EDK2's libfdt (`scripts/test_fdt_lib.c`)
+with a fake FAT volume (a temporary directory), fake partitions,
+protocols, `LoadImage` and `BootLinux`, and checks pool, page and file
+handle leaks: SHA-256 vectors, patterns, versions, the selection,
+stale default and one-shot cases (with the one-shot `android` written
+after a root of trust), the menu's items and choices, bad entries,
+initrd concatenation, `efi` device path and load options, the panel
+and board options, device tree choice and merging on trees that `dtc`
+compiles, and the root of trust from this headset's `vbmeta.img` and
+`dtbo.img` against `vbmeta.digest`. Clean under ASan and UBSan (with
+leak detection, the boots that `longjmp` out of the fake `BootLinux`
+leave their buffers).
 
 ## Evidence
 

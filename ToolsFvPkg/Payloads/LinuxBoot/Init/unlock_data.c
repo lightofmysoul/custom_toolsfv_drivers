@@ -74,9 +74,9 @@ static unsigned char  frame[FRAME + 5];
 static unsigned char  answer[FRAME + 4];
 static int            qsee = -1;
 static int            read_only;
-static uint32_t       os_version = 140000;
-static uint32_t       os_patch = 202602;
-static uint32_t       vendor_patch = 20260205;
+static uint32_t       os_version;
+static uint32_t       os_patch;
+static uint32_t       vendor_patch;
 
 static void
 fail (const char *what)
@@ -743,14 +743,15 @@ main (int argc, char **argv)
     }
   }
 
-  if ((argc - optind != 4) || (strcmp (argv[optind], "metadata") != 0)) {
-    if ((argc - optind != 3) || (strcmp (argv[optind], "fbe") != 0)) {
-      fprintf (stderr, "usage: unlock_data [-r] [-v OS_VERSION] [-p OS_PATCH] [-V VENDOR_PATCH] metadata KEYDIR DEVICE NAME\n"
-                       "       unlock_data [...] fbe KEYDIR MOUNTPOINT\n"
-                       "  decrypts a vold key with Samsung's KeyMint TA through " QSEE_DEVICE ", then creates the\n"
-                       "  dm-default-key mapping /dev/mapper/NAME (-r: read-only) or adds the key to MOUNTPOINT's filesystem\n");
-      return 2;
-    }
+  if ((os_version == 0) || (os_patch == 0) || (vendor_patch == 0) ||
+      (((argc - optind != 4) || (strcmp (argv[optind], "metadata") != 0)) &&
+       ((argc - optind != 3) || (strcmp (argv[optind], "fbe") != 0))))
+  {
+    fprintf (stderr, "usage: unlock_data [-r] -v OS_VERSION -p OS_PATCH -V VENDOR_PATCH metadata KEYDIR DEVICE NAME\n"
+                     "       unlock_data [...] fbe KEYDIR MOUNTPOINT\n"
+                     "  decrypts a vold key with Samsung's KeyMint TA through " QSEE_DEVICE ", then creates the\n"
+                     "  dm-default-key mapping /dev/mapper/NAME (-r: read-only) or adds the key to MOUNTPOINT's filesystem\n");
+    return 2;
   }
 
   start_ta ();

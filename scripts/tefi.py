@@ -643,8 +643,12 @@ def show(state):
     log(f"quest_param: {state_text(state.quest)}" +
         ("" if state.param == state.quest else f"; param copy {state_text(state.param)}"))
     if state_name(state.quest) == "armed":
-        log(f"next boot: quest boot, the launcher runs {PAYLOAD}" if PAYLOAD in state.files
-            else f"next boot: quest boot, but there is no {PAYLOAD}")
+        if not state.launcher:
+            log("next boot: quest boot, but toolsfv holds no launcher")
+        elif PAYLOAD in state.files:
+            log(f"next boot: quest boot, the launcher runs {PAYLOAD}")
+        else:
+            log(f"next boot: quest boot, but there is no {PAYLOAD}")
     else:
         log("next boot: normal")
     try:
@@ -706,8 +710,11 @@ def verify(logfs, param, state, data, quest):
 
 
 def load_backup(path):
-    sums = dict(reversed(line.split("  ", 1)) for line in (path / "SHA256SUMS").read_text().splitlines())
-    image = (path / "logfs.img").read_bytes()
+    try:
+        sums = dict(reversed(line.split("  ", 1)) for line in (path / "SHA256SUMS").read_text().splitlines())
+        image = (path / "logfs.img").read_bytes()
+    except (OSError, ValueError) as error:
+        raise Abort(f"backup {path}: {error}") from None
     if sha256(image) != sums.get("logfs.img") or len(image) != LOGFS[1]:
         raise Abort(f"{path}/logfs.img does not match SHA256SUMS or is not {LOGFS[1]:#x} bytes")
     volume = Volume(image)

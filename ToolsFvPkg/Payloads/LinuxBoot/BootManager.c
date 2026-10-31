@@ -299,6 +299,11 @@ ParseEntry (
     return EFI_UNSUPPORTED;
   }
 
+  if ((Entry->Linux[0] != L'\0') && !QuotesClosed (Entry->Options)) {
+    Log ("linuxboot: entry %a: unterminated quote in options\n", Entry->Id);
+    return EFI_INVALID_PARAMETER;
+  }
+
   return EFI_SUCCESS;
 }
 
@@ -823,6 +828,7 @@ StartLinuxEntry (
   UINTN       InitrdSize;
   UINT8       *Dtb;
   UINTN       DtbSize;
+  CHAR8       CommandLine[MAX_COMMAND_LINE];
   EFI_STATUS  Status;
 
   Status = ReadKernelImage (Root, Entry->Linux, &Kernel, &KernelSize, &PackedSize);
@@ -831,7 +837,7 @@ StartLinuxEntry (
     return Status;
   }
 
-  Status = ReadDtb (Root, Entry->Devicetree, &Dtb, &DtbSize);
+  Status = LoadDeviceTree (Root, Entry->Devicetree, &Dtb, &DtbSize);
   if (EFI_ERROR (Status)) {
     Log ("linuxboot: entry %a: %s: %r\n", Entry->Id, Entry->Devicetree, Status);
     goto FreeKernel;
@@ -842,16 +848,31 @@ StartLinuxEntry (
     goto FreeDtb;
   }
 
-  Log (
-    "linuxboot: entry %a: kernel 0x%lx bytes (packed 0x%lx), initrd 0x%lx, dtb 0x%lx, command line %lu characters\n",
-    Entry->Id,
-    KernelSize,
-    PackedSize,
-    InitrdSize,
-    DtbSize,
-    AsciiStrLen (Entry->Options)
-    );
-  Status = BootLinux (ImageHandle, Kernel, KernelSize, Dtb, Initrd, InitrdSize, Entry->Options, GetKmRoot ());
+  AsciiStrCpyS (CommandLine, sizeof (CommandLine), Entry->Options);
+  Status = AddPanelOptions (CommandLine, sizeof (CommandLine));
+  if (!EFI_ERROR (Status)) {
+    Status = AddBoardOptions (CommandLine, sizeof (CommandLine));
+  }
+
+  if (!EFI_ERROR (Status)) {
+    Status = AddKeyMintOptions (CommandLine, sizeof (CommandLine), GetKmRoot ());
+  }
+
+  if (EFI_ERROR (Status)) {
+    Log ("linuxboot: entry %a: no room for LinuxBoot's options in %u characters\n", Entry->Id, MAX_COMMAND_LINE - 1);
+  } else {
+    Log (
+      "linuxboot: entry %a: kernel 0x%lx bytes (packed 0x%lx), initrd 0x%lx, dtb 0x%lx, command line %lu characters\n",
+      Entry->Id,
+      KernelSize,
+      PackedSize,
+      InitrdSize,
+      DtbSize,
+      AsciiStrLen (CommandLine)
+      );
+    Status = BootLinux (ImageHandle, Kernel, KernelSize, Dtb, Initrd, InitrdSize, CommandLine, GetKmRoot ());
+  }
+
   if (Initrd != NULL) {
     gBS->FreePool (Initrd);
   }

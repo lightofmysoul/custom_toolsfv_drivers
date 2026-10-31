@@ -15,6 +15,7 @@
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/DevicePathLib.h>
+#include <Library/FdtLib.h>
 #include <Library/PrintLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
@@ -37,18 +38,40 @@
 #define LINUX_INITRD_MEDIA_GUID \
   { 0x5568E427, 0x68FC, 0x4F3D, { 0xAC, 0x74, 0xCA, 0x55, 0x52, 0x31, 0xCC, 0x68 } }
 
+#define QCOM_TOKEN_SPACE_GUID \
+  { 0x882F8C2B, 0x9646, 0x435F, { 0x8D, 0xE5, 0xF2, 0x08, 0xFF, 0x80, 0xC1, 0xBD } }
+
+#define CHIP_INFO_PROTOCOL_GUID \
+  { 0xB0760469, 0x970C, 0x487A, { 0xA4, 0xB5, 0x28, 0xDB, 0x7B, 0x45, 0xCE, 0xF1 } }
+
+#define PLATFORM_INFO_PROTOCOL_GUID \
+  { 0x157A5C45, 0x21B2, 0x43C5, { 0xBA, 0x7C, 0x82, 0x2F, 0xEE, 0x5F, 0xE5, 0x99 } }
+
+#define SMEM_PROTOCOL_GUID \
+  { 0xF4E5C7D0, 0xD239, 0x47CB, { 0xAA, 0xCD, 0x7F, 0x66, 0xEF, 0x76, 0x32, 0x38 } }
+
+#define SCM_PROTOCOL_GUID \
+  { 0x77ED108D, 0x8524, 0x4B8B, { 0x9D, 0x2E, 0x34, 0x98, 0x7A, 0xEC, 0xB9, 0xC1 } }
+
+#define SEC_CCIC_PROTOCOL_GUID \
+  { 0xBFAB1BE9, 0x653F, 0x4624, { 0xAE, 0x2D, 0x7B, 0x7F, 0x00, 0xCC, 0x91, 0xF3 } }
+
 #define FDT_MAGIC           0xD00DFEED
 #define KM_DIGEST_SIZE      32
 #define SHA256_DIGEST_SIZE  32
 #define FONT_GLYPHS         95
 #define FONT_WIDTH          8
 #define FONT_HEIGHT         19
+#define MAX_HYP_OVERLAYS    4
 
 typedef struct {
   UINT32    SecurityPatch;
   UINT8     RotDigest[KM_DIGEST_SIZE];
   UINT8     KeyDigest[KM_DIGEST_SIZE];
   UINT8     Vbh[KM_DIGEST_SIZE];
+  UINT32    OsVersion;
+  UINT32    OsPatchLevel;
+  UINT32    VendorPatchLevel;
 } KM_ROOT;
 
 typedef struct {
@@ -62,6 +85,18 @@ typedef struct {
   UINT64    Base;
   UINT64    AvailableLength;
 } RAM_PARTITION_ENTRY;
+
+typedef struct {
+  UINT32    ChipId;
+  UINT32    ChipVersion;
+  UINT32    PlatformType;
+  UINT32    Revision;
+} BOARD_INFO;
+
+typedef struct {
+  CONST VOID    *Data;
+  UINTN         Size;
+} HYP_OVERLAY;
 
 typedef struct _QSEECOM_PROTOCOL QSEECOM_PROTOCOL;
 
@@ -188,6 +223,22 @@ GetRamPartitions (
   OUT UINT32               *Count
   );
 
+UINT64
+GetMilliseconds (
+  VOID
+  );
+
+EFI_STATUS
+GetBoardInfo (
+  OUT BOARD_INFO  *Board
+  );
+
+EFI_STATUS
+GetHypervisorOverlays (
+  OUT HYP_OVERLAY  Overlays[MAX_HYP_OVERLAYS],
+  OUT UINTN        *Count
+  );
+
 BOOLEAN
 RootOfTrustSent (
   VOID
@@ -250,6 +301,29 @@ ReadDtb (
   );
 
 EFI_STATUS
+LoadDeviceTree (
+  IN  EFI_FILE_PROTOCOL  *Root,
+  IN  CHAR16             *Path,
+  OUT UINT8              **Dtb,
+  OUT UINTN              *DtbSize
+  );
+
+EFI_STATUS
+CheckTree (
+  IN UINT8  *Blob
+  );
+
+EFI_STATUS
+ApplyOverlays (
+  IN  UINT8  *Base,
+  IN  UINT8  **Overlays,
+  IN  UINTN  Count,
+  IN  UINTN  ExtraSpace,
+  OUT UINT8  **Fdt,
+  OUT UINTN  *BufferSize
+  );
+
+EFI_STATUS
 BootLinux (
   IN EFI_HANDLE  ImageHandle,
   IN UINT8       *Kernel,
@@ -259,6 +333,40 @@ BootLinux (
   IN UINTN       InitrdSize,
   IN CHAR8       *CommandLine OPTIONAL,
   IN KM_ROOT     *KmRoot OPTIONAL
+  );
+
+BOOLEAN
+QuotesClosed (
+  IN CONST CHAR8  *Text
+  );
+
+EFI_STATUS
+AddPanelOptions (
+  IN OUT CHAR8  *CommandLine,
+  IN     UINTN  Size
+  );
+
+EFI_STATUS
+AddBoardOptions (
+  IN OUT CHAR8  *CommandLine,
+  IN     UINTN  Size
+  );
+
+EFI_STATUS
+AddKeyMintOptions (
+  IN OUT CHAR8          *CommandLine,
+  IN     UINTN          Size,
+  IN     CONST KM_ROOT  *Root OPTIONAL
+  );
+
+INT32
+AddUhRegions (
+  IN OUT VOID  *Fdt
+  );
+
+VOID
+UpdateSplashRegion (
+  IN OUT VOID  *Fdt
   );
 
 EFI_STATUS

@@ -1,4 +1,6 @@
 #include "LinuxBoot.h"
+#include <Guid/DxeServices.h>
+#include <Pi/PiDxeCis.h>
 
 #define KM_APP               "keymaster"
 #define KM_GET_VERSION       0x200
@@ -7,6 +9,102 @@
 #define KM_SET_VBH           0x211
 #define KM_GET_DATE_SUPPORT  0x215
 #define KM_GREEN             0
+#define BOARD_INFO_ITEM      135
+#define BOARD_REVISION_BYTE  16
+#define HYP_DTB_ADDRESS_ID   0x02000609
+#define HYP_BOOT_INFO_MAGIC  0xC06B0071
+#define SCM_MAX_PARAMETERS   10
+#define SCM_MAX_RESULTS      4
+
+typedef struct _CHIP_INFO_PROTOCOL CHIP_INFO_PROTOCOL;
+
+typedef
+EFI_STATUS
+(EFIAPI *CHIP_INFO_GET)(
+  IN  CHIP_INFO_PROTOCOL  *This,
+  OUT UINT32              *Value
+  );
+
+struct _CHIP_INFO_PROTOCOL {
+  UINT64           Revision;
+  CHIP_INFO_GET    GetChipVersion;
+  VOID             *GetRawChipVersion;
+  CHIP_INFO_GET    GetChipId;
+};
+
+typedef struct {
+  UINT32     Platform;
+  UINT32     Version;
+  UINT32     Subtype;
+  BOOLEAN    Fusion;
+  UINT32     OemVariantId;
+} PLATFORM_INFO;
+
+typedef struct _PLATFORM_INFO_PROTOCOL PLATFORM_INFO_PROTOCOL;
+
+typedef
+EFI_STATUS
+(EFIAPI *PLATFORM_INFO_GET)(
+  IN  PLATFORM_INFO_PROTOCOL  *This,
+  OUT PLATFORM_INFO           *Info
+  );
+
+struct _PLATFORM_INFO_PROTOCOL {
+  UINT64               Version;
+  PLATFORM_INFO_GET    GetPlatformInfo;
+};
+
+typedef
+EFI_STATUS
+(EFIAPI *SMEM_GET_ADDRESS)(
+  IN  UINT32  Item,
+  OUT UINT32  *Size,
+  OUT VOID    **Address
+  );
+
+typedef struct {
+  UINT64              Revision;
+  VOID                *Allocate;
+  SMEM_GET_ADDRESS    GetAddress;
+} SMEM_PROTOCOL;
+
+typedef struct _SCM_PROTOCOL SCM_PROTOCOL;
+
+typedef
+EFI_STATUS
+(EFIAPI *SCM_SIP_SYS_CALL)(
+  IN  SCM_PROTOCOL  *This,
+  IN  UINT32        SmcId,
+  IN  UINT32        ParamId,
+  IN  UINT64        Parameters[SCM_MAX_PARAMETERS],
+  OUT UINT64        Results[SCM_MAX_RESULTS]
+  );
+
+struct _SCM_PROTOCOL {
+  UINT64              Revision;
+  VOID                *SysCall;
+  VOID                *FastCall2;
+  VOID                *GetVersion;
+  VOID                *RegisterCallback;
+  VOID                *SendCommand;
+  VOID                *ExitBootServicesHandler;
+  SCM_SIP_SYS_CALL    SipSysCall;
+};
+
+typedef struct {
+  UINT64    Base;
+  UINT64    Size;
+} HYP_DTBO;
+
+typedef struct {
+  UINT32      Magic;
+  UINT32      Version;
+  UINT32      Size;
+  UINT32      PilEnable;
+  UINT32      VmType;
+  UINT32      DtboCount;
+  HYP_DTBO    Dtbos[MAX_HYP_OVERLAYS];
+} HYP_BOOT_INFO;
 
 typedef struct _RAM_PARTITION_PROTOCOL RAM_PARTITION_PROTOCOL;
 
@@ -61,9 +159,15 @@ STATIC EFI_GUID  mPartitionRecordGuid = PARTITION_RECORD_GUID;
 STATIC EFI_GUID  mRamPartitionGuid    = RAM_PARTITION_PROTOCOL_GUID;
 STATIC EFI_GUID  mQseecomGuid         = QSEECOM_PROTOCOL_GUID;
 STATIC EFI_GUID  mVerifiedBootGuid    = VERIFIED_BOOT_PROTOCOL_GUID;
+STATIC EFI_GUID  mChipInfoGuid        = CHIP_INFO_PROTOCOL_GUID;
+STATIC EFI_GUID  mPlatformInfoGuid    = PLATFORM_INFO_PROTOCOL_GUID;
+STATIC EFI_GUID  mSmemGuid            = SMEM_PROTOCOL_GUID;
+STATIC EFI_GUID  mScmGuid             = SCM_PROTOCOL_GUID;
 
 STATIC EFI_STATUS  mRootOfTrustStatus = EFI_NOT_STARTED;
 STATIC BOOLEAN     mRootOfTrustSent;
+STATIC EFI_STATUS  mBoardStatus = EFI_NOT_STARTED;
+STATIC BOARD_INFO  mBoard;
 
 EFI_STATUS
 OpenPartition (
@@ -135,6 +239,162 @@ GetRamPartitions (
     gBS->FreePool (*Partitions);
   }
 
+  return Status;
+}
+
+UINT64
+GetMilliseconds (
+  VOID
+  )
+{
+  UINT64  Count;
+  UINT64  Frequency;
+
+  __asm__ __volatile__ ("mrs %0, cntvct_el0" : "=r" (Count));
+  __asm__ __volatile__ ("mrs %0, cntfrq_el0" : "=r" (Frequency));
+  return (Frequency != 0) ? DivU64x64Remainder (MultU64x32 (Count, 1000), Frequency, NULL) : 0;
+}
+
+EFI_STATUS
+GetBoardInfo (
+  OUT BOARD_INFO  *Board
+  )
+{
+  CHIP_INFO_PROTOCOL      *ChipInfo;
+  PLATFORM_INFO_PROTOCOL  *PlatformInfo;
+  SMEM_PROTOCOL           *Smem;
+  PLATFORM_INFO           Platform;
+  UINT8                   *Item;
+  UINT32                  ItemSize;
+  EFI_STATUS              Status;
+
+  if (mBoardStatus == EFI_NOT_STARTED) {
+    ZeroMem (&Platform, sizeof (Platform));
+    Item     = NULL;
+    ItemSize = 0;
+    Status   = gBS->LocateProtocol (&mChipInfoGuid, NULL, (VOID **)&ChipInfo);
+    if (!EFI_ERROR (Status)) {
+      Status = ChipInfo->GetChipId (ChipInfo, &mBoard.ChipId);
+    }
+
+    if (!EFI_ERROR (Status)) {
+      Status = ChipInfo->GetChipVersion (ChipInfo, &mBoard.ChipVersion);
+    }
+
+    if (!EFI_ERROR (Status)) {
+      Status = gBS->LocateProtocol (&mPlatformInfoGuid, NULL, (VOID **)&PlatformInfo);
+    }
+
+    if (!EFI_ERROR (Status)) {
+      Status = PlatformInfo->GetPlatformInfo (PlatformInfo, &Platform);
+    }
+
+    if (!EFI_ERROR (Status)) {
+      Status = gBS->LocateProtocol (&mSmemGuid, NULL, (VOID **)&Smem);
+    }
+
+    if (!EFI_ERROR (Status)) {
+      Status = Smem->GetAddress (BOARD_INFO_ITEM, &ItemSize, (VOID **)&Item);
+    }
+
+    if (!EFI_ERROR (Status) && ((Item == NULL) || (ItemSize <= BOARD_REVISION_BYTE))) {
+      Status = EFI_NOT_FOUND;
+    }
+
+    if (!EFI_ERROR (Status)) {
+      mBoard.PlatformType = Platform.Platform;
+      mBoard.Revision     = Item[BOARD_REVISION_BYTE];
+    }
+
+    mBoardStatus = Status;
+    Log (
+      "linuxboot: chip 0x%x version 0x%x, platform %u, board revision %u: %r\n",
+      mBoard.ChipId,
+      mBoard.ChipVersion,
+      mBoard.PlatformType,
+      mBoard.Revision,
+      Status
+      );
+  }
+
+  CopyMem (Board, &mBoard, sizeof (*Board));
+  return mBoardStatus;
+}
+
+STATIC
+EFI_DXE_SERVICES *
+GetDxeServices (
+  VOID
+  )
+{
+  UINTN  Index;
+
+  for (Index = 0; Index < gST->NumberOfTableEntries; Index++) {
+    if (CompareGuid (&gST->ConfigurationTable[Index].VendorGuid, &gEfiDxeServicesTableGuid)) {
+      return gST->ConfigurationTable[Index].VendorTable;
+    }
+  }
+
+  return NULL;
+}
+
+EFI_STATUS
+GetHypervisorOverlays (
+  OUT HYP_OVERLAY  Overlays[MAX_HYP_OVERLAYS],
+  OUT UINTN        *Count
+  )
+{
+  SCM_PROTOCOL      *Scm;
+  EFI_DXE_SERVICES  *Dxe;
+  UINT64            Parameters[SCM_MAX_PARAMETERS];
+  UINT64            Results[SCM_MAX_RESULTS];
+  HYP_BOOT_INFO     *Info;
+  UINT32            Index;
+  EFI_STATUS        Status;
+
+  *Count = 0;
+  ZeroMem (Parameters, sizeof (Parameters));
+  ZeroMem (Results, sizeof (Results));
+  Info   = NULL;
+  Dxe    = GetDxeServices ();
+  Status = (Dxe != NULL) ? gBS->LocateProtocol (&mScmGuid, NULL, (VOID **)&Scm) : EFI_NOT_FOUND;
+  if (!EFI_ERROR (Status)) {
+    Status = Scm->SipSysCall (Scm, HYP_DTB_ADDRESS_ID, 0, Parameters, Results);
+  }
+
+  if (!EFI_ERROR (Status) && ((Results[1] == 0) || ((Results[1] & EFI_PAGE_MASK) != 0))) {
+    Status = EFI_NOT_FOUND;
+  }
+
+  if (!EFI_ERROR (Status)) {
+    Dxe->AddMemorySpace (EfiGcdMemoryTypeReserved, Results[1], EFI_PAGE_SIZE, EFI_MEMORY_WB);
+    Status = Dxe->SetMemorySpaceAttributes (Results[1], EFI_PAGE_SIZE, EFI_MEMORY_WB);
+  }
+
+  if (!EFI_ERROR (Status)) {
+    Info   = (HYP_BOOT_INFO *)(UINTN)Results[1];
+    Status = (Info->Magic == HYP_BOOT_INFO_MAGIC) ? EFI_SUCCESS : EFI_UNSUPPORTED;
+  }
+
+  if (!EFI_ERROR (Status)) {
+    for (Index = 0; (Index < Info->DtboCount) && (Index < MAX_HYP_OVERLAYS); Index++) {
+      Log ("linuxboot: hypervisor overlay %u at 0x%lx, 0x%lx bytes\n", Index, Info->Dtbos[Index].Base, Info->Dtbos[Index].Size);
+      if (Info->Dtbos[Index].Base != 0) {
+        Overlays[*Count].Data = (CONST VOID *)(UINTN)Info->Dtbos[Index].Base;
+        Overlays[*Count].Size = (UINTN)Info->Dtbos[Index].Size;
+        (*Count)++;
+      }
+    }
+  }
+
+  Log (
+    "linuxboot: hypervisor boot info 0x%lx version %u, %lu of %u overlays: %r\n",
+    Results[1],
+    (Info != NULL) ? Info->Version : 0,
+    *Count,
+    (Info != NULL) ? Info->DtboCount : 0,
+    Status
+    );
   return Status;
 }
 

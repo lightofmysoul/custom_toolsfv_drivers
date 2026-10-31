@@ -10,13 +10,16 @@
   LinuxBoot.h
   LinuxBoot.c
   BootManager.c
+  DeviceTree.c
   EfiStub.c
   Files.c
   Font.c
+  Hacks.c
   Log.c
   Lzma.c
   MemoryMap.c
   Menu.c
+  Overlay.c
   Platform.c
   Sha256.c
   Vbmeta.c
@@ -28,6 +31,7 @@
   BaseLib
   BaseMemoryLib
   DevicePathLib
+  FdtLib
   PrintLib
   UefiApplicationEntryPoint
   UefiBootServicesTableLib
@@ -43,5 +47,6 @@
   gEfiSimpleTextInputExProtocolGuid
 
 [Guids]
+  gEfiDxeServicesTableGuid
   gEfiFileInfoGuid
   gEfiFileSystemInfoGuid
