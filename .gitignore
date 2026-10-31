@@ -1,3 +1,4 @@
 /build/
 *.img
+!/testdata/**/*.img
 __pycache__/

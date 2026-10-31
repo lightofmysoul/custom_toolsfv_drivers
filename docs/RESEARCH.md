@@ -43,8 +43,7 @@ All on 2026-10-25, each stage flashed and verified on the headset.
    UEFI runs at EL1. ConOut text lands in the RAM log
    (`toolsfv hello payload: ConOut` right after `SetResetReason`);
    UEFI 1572 ms, ABL `BootReason: 0x0`, normal boot. In run 1 Android
-   never handed over to Ubuntu (no `new_world_init` in its kernel log,
-   `build/headset_logs/last_kmsg_quest_hello_run1.txt`, not in git)
+   never handed over to Ubuntu (no `new_world_init` in its kernel log)
    and was rebooted from the Android shell; run 2 handed over
    normally. Cause unknown.
 5. Console log (image `9935a8ad…`, `ToolsFvLauncherDxe.efi`
@@ -61,8 +60,7 @@ All on 2026-10-25, each stage flashed and verified on the headset.
    toolsfv: payload returned Success
    ```
 
-   ABL `BootReason: 0x0`, Ubuntu up
-   (`build/headset_logs/last_kmsg_console_hello_run5.txt`). The
+   ABL `BootReason: 0x0`, Ubuntu up. The
    leftover `toolsfv.log` and `toolsfv_marker.txt` were then removed
    from logfs.
 6. Failure paths, same launcher. `Payloads/Crash` (`b44606e9…`)
@@ -76,14 +74,14 @@ All on 2026-10-25, each stage flashed and verified on the headset.
    `BootReason: 0x1F` (`PON_RESTART_REASON_WTSR`, no case in
    `ConvertParamFlagToBootMode`), Ubuntu up 107 s after the reboot
    (97 s for a clean quest run). The crashed boot's whole log stays in
-   `/proc/last_kmsg` (`build/headset_logs/last_kmsg_after_crash_run.txt`).
+   `/proc/last_kmsg`.
    `Payloads/Hang` (`7249a9cb…`) prints a line and spins with
    interrupts on: no recovery for 4 minutes until power was cut, then
    a normal boot (UEFI 1239 ms, `BootReason: 0x0`); the hung boot's
    log is lost. Both left `payload.ran` and consumed quest_param;
    neither ran twice.
 7. Stock kernel without ABL (`Payloads/LinuxBoot`, 2026-10-26), same
-   launcher; logs in `build/headset_logs/` (not in git).
+   launcher.
    - Run 1 (`7e29c2ee…`): data abort at Image+0x16380 right after the
      jump. MdePkg's `BaseCacheMaintenanceLib` range functions are
      `ASSERT (FALSE)` stubs on ARM, so nothing was cleaned; ArmPkg's
@@ -473,7 +471,7 @@ the `dtbo` overlay for the board revision in SMEM item 135
 revision wins, otherwise the highest below it; the table entries carry
 no IDs, so it reads each overlay's `qcom,board-id`). Revision 24 here
 gives entry 22, r22. Against the same base and overlay merged by
-libfdt (`fdtoverlay`), compared by names only (`build/linux/dt_diff/`):
+libfdt (`fdtoverlay`), compared by names only:
 
 - Root: `compatible`, `model` and `qcom,board-id` become the overlay's
   (libfdt's merge keeps the base's).

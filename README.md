@@ -42,12 +42,13 @@ scripts/check_toolsfv.py build/launcher/toolsfv_launcher.img
 sha256sum build/launcher/toolsfv_launcher.img
 ```
 
-Set `CLANGDWARF_BIN` if LLVM is not in `/usr/lib/llvm/23/bin/`. The
-image is `build/launcher/toolsfv_launcher.img`; an example application
-is `build/edk2/RELEASE_CLANGDWARF/AARCH64/HelloPayload.efi`. Only flash
-an image the checker passes, by the sha256 printed here: the mount runs
-on every boot, before Android and download mode, so a bad image can
-make the headset unbootable.
+`build/` holds only what the scripts make and can be deleted. Set
+`CLANGDWARF_BIN` if LLVM is not in `/usr/lib/llvm/23/bin/`. The image is
+`build/launcher/toolsfv_launcher.img`; an example application is
+`build/edk2/RELEASE_CLANGDWARF/AARCH64/HelloPayload.efi`. Only flash an
+image the checker passes, by the sha256 printed here: the mount runs on
+every boot, before Android and download mode, so a bad image can make
+the headset unbootable.
 
 ## Install the launcher (once)
 
@@ -221,14 +222,14 @@ there), so the boot still ends in Linux.
 namespaces and `strace`) on the build host, and the boot manager's sources against
 fakes (needs `dtc`; the vbmeta part needs the `vbmeta` and `dtbo`
 partitions and `androidboot.vbmeta.digest` from `/proc/bootconfig` as
-`vbmeta.digest` in `build/linux/`):
+`vbmeta.digest`, this firmware's in `testdata/azci/`):
 
 ```
 L=tools/edk2/MdePkg/Library/BaseFdtLib/libfdt/libfdt
 gcc -Wno-discarded-qualifiers -fshort-wchar -DEFIAPI= -I tools/edk2/MdePkg/Include \
     -I tools/edk2/MdePkg/Include/X64 -I ToolsFvPkg/Payloads/LinuxBoot -I $L -o build/test_boot_manager \
     scripts/test_boot_manager.c scripts/test_fdt_lib.c $L/fdt*.c
-build/test_boot_manager build/linux/vbmeta.img build/linux/dtbo.img build/linux/vbmeta.digest
+build/test_boot_manager testdata/azci/vbmeta.img testdata/azci/dtbo.img testdata/azci/vbmeta.digest
 ```
 
 On the headset (copies and loop devices only):
