@@ -1,4 +1,4 @@
-#include "LinuxBoot.h"
+#include "XrBoot.h"
 
 #define MAX_COMMAND_LINE  2048
 
@@ -84,14 +84,14 @@ StartKernel (
 
   if (!EFI_ERROR (Status)) {
     if (KmRoot != NULL) {
-      Log ("linuxboot: root of trust: %r\n", SetRootOfTrust (KmRoot));
+      Log ("xrboot: root of trust: %r\n", SetRootOfTrust (KmRoot));
     }
 
     Loaded->LoadOptions     = Options;
     Loaded->LoadOptionsSize = OptionsSize;
     StartRamMemoryMap (Partitions, PartitionCount);
     LogMemoryMap ();
-    Log ("linuxboot: EFI stub kernel 0x%lx bytes, %u RAM partitions, starting\n", KernelSize, PartitionCount);
+    Log ("xrboot: EFI stub kernel 0x%lx bytes, %u RAM partitions, starting\n", KernelSize, PartitionCount);
     Status = gBS->StartImage (KernelHandle, NULL, NULL);
     StopRamMemoryMap ();
   }
@@ -154,7 +154,7 @@ BootLinux (
     Status = StartKernel (ImageHandle, Kernel, KernelSize, Options, OptionsSize, KmRoot);
   }
 
-  Log ("linuxboot: EFI stub kernel: %r\n", Status);
+  Log ("xrboot: EFI stub kernel: %r\n", Status);
   if (InitrdHandle != NULL) {
     gBS->UninstallMultipleProtocolInterfaces (
            InitrdHandle,

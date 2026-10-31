@@ -1,4 +1,4 @@
-#include "LinuxBoot.h"
+#include "XrBoot.h"
 
 #define PANEL_VARIABLE     L"DisplayPanelConfiguration"
 #define MAX_PANEL_TEXT     256
@@ -208,20 +208,20 @@ AddPanelOptions (
   TextSize = MAX_PANEL_TEXT;
   Status   = gRT->GetVariable (PANEL_VARIABLE, &mQcomTokenSpaceGuid, NULL, &TextSize, Text);
   if (EFI_ERROR (Status)) {
-    Log ("linuxboot: %s: %r\n", PANEL_VARIABLE, Status);
+    Log ("xrboot: %s: %r\n", PANEL_VARIABLE, Status);
     return EFI_SUCCESS;
   }
 
   Text[TextSize] = '\0';
   for (Cursor = Text; *Cursor != '\0'; Cursor++) {
     if ((*Cursor < ' ') || (*Cursor > '~')) {
-      Log ("linuxboot: %s: not printable, ignored\n", PANEL_VARIABLE);
+      Log ("xrboot: %s: not printable, ignored\n", PANEL_VARIABLE);
       return EFI_SUCCESS;
     }
   }
 
   if (!QuotesClosed (Text)) {
-    Log ("linuxboot: %s: unterminated quote, ignored\n", PANEL_VARIABLE);
+    Log ("xrboot: %s: unterminated quote, ignored\n", PANEL_VARIABLE);
     return EFI_SUCCESS;
   }
 
@@ -230,12 +230,12 @@ AddPanelOptions (
   Cursor = Text;
   while (NextArgument (&Cursor, &Argument)) {
     if (!AddOption (CommandLine, Size, Argument.Text, &Added, &Kept)) {
-      Log ("linuxboot: %s: no room for its options\n", PANEL_VARIABLE);
+      Log ("xrboot: %s: no room for its options\n", PANEL_VARIABLE);
       return EFI_BUFFER_TOO_SMALL;
     }
   }
 
-  Log ("linuxboot: %s: %lu options added, %lu already in the entry\n", PANEL_VARIABLE, Added, Kept);
+  Log ("xrboot: %s: %lu options added, %lu already in the entry\n", PANEL_VARIABLE, Added, Kept);
   return EFI_SUCCESS;
 }
 
@@ -347,7 +347,7 @@ AddBoardOptions (
   }
 
   Log (
-    "linuxboot: board options: %lu added, %lu already in the entry%a (board %r, CCIC %r, sales code %r)\n",
+    "xrboot: board options: %lu added, %lu already in the entry%a (board %r, CCIC %r, sales code %r)\n",
     Added,
     Kept,
     Room ? "" : ", no room for the rest",
@@ -370,7 +370,7 @@ AddKeyMintOptions (
   UINTN  Kept;
 
   if ((Root == NULL) || (Root->OsVersion == 0) || (Root->OsPatchLevel == 0) || (Root->VendorPatchLevel == 0)) {
-    Log ("linuxboot: KeyMint levels: not in vbmeta\n");
+    Log ("xrboot: KeyMint levels: not in vbmeta\n");
     return EFI_SUCCESS;
   }
 
@@ -378,11 +378,11 @@ AddKeyMintOptions (
   Kept  = 0;
   AsciiSPrint (Option, sizeof (Option), "toolsfv.keymint=%u,%u,%u", Root->OsVersion, Root->OsPatchLevel, Root->VendorPatchLevel);
   if (!AddOption (CommandLine, Size, Option, &Added, &Kept)) {
-    Log ("linuxboot: KeyMint levels: no room\n");
+    Log ("xrboot: KeyMint levels: no room\n");
     return EFI_BUFFER_TOO_SMALL;
   }
 
-  Log ("linuxboot: KeyMint levels: %a\n", (Added != 0) ? "added" : "already in the entry");
+  Log ("xrboot: KeyMint levels: %a\n", (Added != 0) ? "added" : "already in the entry");
   return EFI_SUCCESS;
 }
 
@@ -450,7 +450,7 @@ UpdateSplashRegion (
   Node = FdtPathOffset (Fdt, SPLASH_NODE);
   Reg  = (Node >= 0) ? FdtGetProp (Fdt, Node, "reg", &Length) : NULL;
   if (EFI_ERROR (Status) || (Reg == NULL) || (Length != sizeof (NewReg))) {
-    Log ("linuxboot: %s: %r, %a: %a\n", SPLASH_VARIABLE, Status, SPLASH_NODE, (Reg == NULL) ? "not found" : "found");
+    Log ("xrboot: %s: %r, %a: %a\n", SPLASH_VARIABLE, Status, SPLASH_NODE, (Reg == NULL) ? "not found" : "found");
     return;
   }
 
@@ -460,7 +460,7 @@ UpdateSplashRegion (
   NewReg[3] = CpuToFdt32 (Info.FrameSize);
   Error     = FdtSetProp (Fdt, Node, "reg", NewReg, sizeof (NewReg));
   Log (
-    "linuxboot: splash region 0x%x, 0x%x bytes: %a\n",
+    "xrboot: splash region 0x%x, 0x%x bytes: %a\n",
     Info.FrameAddress,
     Info.FrameSize,
     (Error == 0) ? "set" : FdtStrerror (Error)

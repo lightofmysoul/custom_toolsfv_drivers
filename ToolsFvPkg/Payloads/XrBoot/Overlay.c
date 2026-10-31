@@ -1,4 +1,4 @@
-#include "LinuxBoot.h"
+#include "XrBoot.h"
 
 #define TAG_BEGIN_NODE  1
 #define TAG_END_NODE    2
@@ -523,7 +523,7 @@ FixReferences (
     Path    = FindProp (Symbols, Fixup->Name);
     Phandle = (Path != NULL) ? GetPhandle (FindPath (Root, (CONST CHAR8 *)Path->Data, StringLength (Path))) : 0;
     if (Phandle == 0) {
-      Log ("linuxboot: overlay: no symbol %a\n", Fixup->Name);
+      Log ("xrboot: overlay: no symbol %a\n", Fixup->Name);
       return EFI_NOT_FOUND;
     }
 
@@ -617,9 +617,9 @@ ApplyFragments (
 
     Content = FindChild (Fragment, "__overlay__", 11);
     if ((Prop != NULL) && (Target == NULL)) {
-      Log ("linuxboot: overlay %lu %a: no %a, skipped\n", Index, Fragment->Name, (Path != NULL) ? Path : "target");
+      Log ("xrboot: overlay %lu %a: no %a, skipped\n", Index, Fragment->Name, (Path != NULL) ? Path : "target");
     } else if ((Prop != NULL) && (Content == NULL)) {
-      Log ("linuxboot: overlay %lu %a: no __overlay__, skipped\n", Index, Fragment->Name);
+      Log ("xrboot: overlay %lu %a: no __overlay__, skipped\n", Index, Fragment->Name);
     }
 
     if ((Target != NULL) && (Content != NULL)) {

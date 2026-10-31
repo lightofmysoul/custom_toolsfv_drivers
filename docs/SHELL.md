@@ -4,12 +4,12 @@ One boot of our kernel with the vendor modules and busybox, no ABL,
 Android or Ubuntu: a root shell over the USB cable about 20 s after
 `reboot`, handy for looking around the hardware. `reboot` in the shell
 boots as before. Nothing outside RAM is written except logfs and the
-one-shot on `LINUXBOOT`. The same boot can also start
+one-shot on `XRBOOT`. The same boot can also start
 [Ubuntu](#ubuntu) from `/data`.
 
 ## Needs
 
-- The launcher in `toolsfv` and `LinuxBootPayload.efi` installed (see
+- The launcher in `toolsfv` and `XrBootPayload.efi` installed (see
   the [README](../README.md)).
 - This machine: a NetworkManager profile for the headset's USB network,
   10.66.0.1/24 (the headset takes 10.66.0.2, the same link and MACs as
@@ -28,11 +28,11 @@ one-shot on `LINUXBOOT`. The same boot can also start
 
 ```
 initramfs/build_busybox.py
-initramfs/build_linuxboot.py --busybox build/busybox/busybox --data --rootimg
+initramfs/build_xrboot.py --busybox build/busybox/busybox --data --rootimg
 ```
 
 Leave out `--data` (and `--rootimg`) for a boot that doesn't touch
-`/data`. Copy `build/linux/LINUXBOOT` onto `LINUXBOOT`
+`/data`. Copy `build/linux/XRBOOT` onto `XRBOOT`
 (`/dev/sde45`, for example mounted at `/efi`): a directory named
 after the kernel release with `Image.lzma`, `initrd` and `dtbs`, and
 the entries `loader/entries/shell-RELEASE.conf` and, with
@@ -77,7 +77,7 @@ itself (so a boot without USB doesn't leave it stuck).
 - `/data`, read-only, right after: the startup script loads
   `user_qsee.ko`, mounts `metadata` at `/metadata`, has `unlock_data`
   decrypt vold's metadata key with KeyMint (configured with the
-  levels LinuxBoot read from `vbmeta`, `toolsfv.keymint=`) and map `userdata`
+  levels XrBoot read from `vbmeta`, `toolsfv.keymint=`) and map `userdata`
   read-only (`/dev/mapper/userdata`), mounts f2fs and adds the system
   key, so `/data/local/tmp` is readable. Its steps are in `dmesg` as
   `toolsfv rc:` lines.
@@ -131,7 +131,7 @@ writes to `/data`: the image and f2fs's own metadata.
 
 ## How it works
 
-The LinuxBoot boot manager starts our kernel through its EFI stub,
+The XrBoot boot manager starts our kernel through its EFI stub,
 after sending KeyMint the root of trust from `vbmeta`, with our
 initramfs (`initramfs/`): `/init`, busybox, `/toolsfv/rc`, `/etc/inittab` and the
 kernel's modules. `/init` loads the first-stage modules and starts

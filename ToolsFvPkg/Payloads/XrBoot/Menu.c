@@ -1,4 +1,4 @@
-#include "LinuxBoot.h"
+#include "XrBoot.h"
 
 #define KEY_VOLUP        BIT0
 #define KEY_VOLDOWN      BIT1
@@ -23,7 +23,7 @@
 #define TEXT_COLOR       0xA0A0A0
 #define SELECTED_COLOR   0xC0C0C0
 #define HINT_COLOR       0x606060
-#define MENU_TITLE       "LinuxBoot"
+#define MENU_TITLE       "XrBoot"
 #define MENU_HINT        "VolUp/VolDown: move, Power: boot"
 
 typedef

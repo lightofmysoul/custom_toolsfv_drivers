@@ -1,4 +1,4 @@
-#include "LinuxBoot.h"
+#include "XrBoot.h"
 
 #define LZMA_HEADER_SIZE  13
 

@@ -4,7 +4,7 @@ FV             := build/edk2/RELEASE_CLANGDWARF/FV/TOOLSFV.Fv
 IMAGE          := build/toolsfv_launcher.img
 PARTITION_SIZE := 2097152
 LIBFDT         := $(EDK2)/MdePkg/Library/BaseFdtLib/libfdt/libfdt
-LINUXBOOT      := ToolsFvPkg/Payloads/LinuxBoot
+XRBOOT         := ToolsFvPkg/Payloads/XrBoot
 TESTDATA       := testdata/azci
 
 export CLANGDWARF_BIN ?= /usr/lib/llvm/23/bin/
@@ -30,10 +30,10 @@ check: $(IMAGE)
 	scripts/check_toolsfv.py $<
 	sha256sum $<
 
-build/test_boot_manager: scripts/test_boot_manager.c scripts/test_fdt_lib.c $(wildcard $(LINUXBOOT)/*.[ch])
+build/test_boot_manager: scripts/test_boot_manager.c scripts/test_fdt_lib.c $(wildcard $(XRBOOT)/*.[ch])
 	mkdir -p build
 	gcc $(CFLAGS) -Wno-discarded-qualifiers -fshort-wchar -DEFIAPI= -I $(EDK2)/MdePkg/Include \
-		-I $(EDK2)/MdePkg/Include/X64 -I $(LINUXBOOT) -I $(LIBFDT) -o $@ \
+		-I $(EDK2)/MdePkg/Include/X64 -I $(XRBOOT) -I $(LIBFDT) -o $@ \
 		scripts/test_boot_manager.c scripts/test_fdt_lib.c $(LIBFDT)/fdt*.c
 
 test: build/test_boot_manager | $(EDK2_BIN)/GenFv

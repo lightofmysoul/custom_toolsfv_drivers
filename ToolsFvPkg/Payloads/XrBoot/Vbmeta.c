@@ -1,4 +1,4 @@
-#include "LinuxBoot.h"
+#include "XrBoot.h"
 
 #define AVB_MAGIC         SIGNATURE_32 ('A', 'V', 'B', '0')
 #define AVB_FOOTER_MAGIC  SIGNATURE_32 ('A', 'V', 'B', 'f')
@@ -388,7 +388,7 @@ ReadVerifiedBootRoot (
   }
 
   Log (
-    "linuxboot: vbmeta: key %lu bytes, %u chained, patch 0x%x, levels %u,%u,%u, vbh %02x%02x%02x%02x...: %r\n",
+    "xrboot: vbmeta: key %lu bytes, %u chained, patch 0x%x, levels %u,%u,%u, vbh %02x%02x%02x%02x...: %r\n",
     KeySize,
     (UINT32)LabelCount,
     Root->SecurityPatch,

@@ -1,4 +1,4 @@
-#include "LinuxBoot.h"
+#include "XrBoot.h"
 
 STATIC
 UINT64
@@ -14,7 +14,7 @@ CurrentEl (
 
 EFI_STATUS
 EFIAPI
-LinuxBootEntryPoint (
+XrBootEntryPoint (
   IN EFI_HANDLE        ImageHandle,
   IN EFI_SYSTEM_TABLE  *SystemTable
   )
@@ -22,13 +22,13 @@ LinuxBootEntryPoint (
   EFI_STATUS  Status;
 
   if (CurrentEl () != 1) {
-    Log ("linuxboot: not at EL1, not booting\n");
+    Log ("xrboot: not at EL1, not booting\n");
     return EFI_UNSUPPORTED;
   }
 
   Status = RunBootManager (ImageHandle);
   if (RootOfTrustSent ()) {
-    Log ("linuxboot: root of trust sent, ABL can't set it again, resetting\n");
+    Log ("xrboot: root of trust sent, ABL can't set it again, resetting\n");
     StopFileLog ();
     gRT->ResetSystem (EfiResetCold, Status, 0, NULL);
     CpuDeadLoop ();

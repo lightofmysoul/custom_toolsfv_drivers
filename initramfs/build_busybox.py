@@ -60,7 +60,7 @@ def make(src, *args, **kwargs):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Build the small static aarch64 busybox of the LinuxBoot initrd from "
+    parser = argparse.ArgumentParser(description="Build the small static aarch64 busybox of our initrd from "
                                                  "the busybox release with Bootlin's aarch64 musl toolchain, both "
                                                  "downloaded into build/ once and checked against their SHA-256")
     parser.add_argument("--out", type=pathlib.Path, default=ROOT / "build/busybox")

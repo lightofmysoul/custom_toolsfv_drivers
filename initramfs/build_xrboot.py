@@ -32,7 +32,7 @@ ABL_OPTIONS = ["console=null", "common_muic.muic_param_pmic_info=3", "pdic_notif
                "sec_debug.enable_user=0", "sec_debug.force_upload=0x0", "sec_debug.dump_sink=0x0",
                "sec_debug.reboot_multicmd=0x1"]
 MAX_COMMAND_LINE = 2048
-LINUXBOOT_OPTIONS = 512
+XRBOOT_OPTIONS = 512
 MAX_ID = 64
 MODULE_DIR = "lib/modules/"
 MODULE_LIST = "toolsfv/modules"
@@ -161,7 +161,7 @@ def device_trees(out):
     for path in paths:
         name = "qcom,msm-id" if path.suffix == ".dtb" else "qcom,board-id"
         if fdtget(path, "/", name, "x") is None:
-            raise SystemExit(f"{path}: no {name}, LinuxBoot could not choose it")
+            raise SystemExit(f"{path}: no {name}, XrBoot could not choose it")
     bootargs = {fdtget(path, "/chosen", "bootargs") or "" for path in bases}
     if len(bootargs) != 1:
         raise SystemExit(f"{root}: the device trees' bootargs differ")
@@ -229,17 +229,17 @@ def boot_entry(name, release, title, options):
              ("initrd", f"/{release}/initrd"), ("devicetree", f"/{release}/{DT_DIR}"),
              *(("options", " ".join(group)) for group in options if group)]
     command_line = " ".join(word for group in options for word in group)
-    limit = MAX_COMMAND_LINE - 1 - LINUXBOOT_OPTIONS
+    limit = MAX_COMMAND_LINE - 1 - XRBOOT_OPTIONS
     if len(command_line) > limit:
         raise SystemExit(f"{title}: the command line has {len(command_line)} characters, the limit is {limit}: "
-                         f"LinuxBoot adds up to {LINUXBOOT_OPTIONS} within its {MAX_COMMAND_LINE - 1}")
+                         f"XrBoot adds up to {XRBOOT_OPTIONS} within its {MAX_COMMAND_LINE - 1}")
     if command_line.count('"') % 2 != 0:
-        raise SystemExit(f"{title}: the command line leaves a quote open, LinuxBoot would refuse it")
+        raise SystemExit(f"{title}: the command line leaves a quote open, XrBoot would refuse it")
     return "".join(f"{key:<11}{value}\n" for key, value in lines).encode()
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Build a tree for the LINUXBOOT partition (the FAT filesystem on "
+    parser = argparse.ArgumentParser(description="Build a tree for the XRBOOT partition (the FAT filesystem on "
                                                  "sde45): RELEASE/Image.lzma, initrd and dtbs of a galaxyxr_defconfig "
                                                  "kernel and Boot Loader Spec entries for them in loader/entries")
     parser.add_argument("--kernel-tree", type=pathlib.Path, default=KERNEL_TREE)
@@ -257,8 +257,8 @@ def main():
     parser.add_argument("--musl-cc", type=pathlib.Path,
                         help="aarch64 musl C compiler for map_super, panels_off and unlock_data (default: Bootlin's "
                              "toolchain, which build_busybox.py downloads into build/toolchain)")
-    parser.add_argument("--output", type=pathlib.Path, default=LINUX / "LINUXBOOT",
-                        help="the tree to copy onto LINUXBOOT (default build/linux/LINUXBOOT); entries of this "
+    parser.add_argument("--output", type=pathlib.Path, default=LINUX / "XRBOOT",
+                        help="the tree to copy onto XRBOOT (default build/linux/XRBOOT); entries of this "
                              "release that the build doesn't write are removed from it")
     parser.add_argument("--append", action="append", default=[], metavar="ARG", help="extra kernel argument")
     args = parser.parse_args()
@@ -310,7 +310,7 @@ def main():
                for name, entry in entries.items()}}
     used = sum(align(len(data), 4096) for data in tree.values())
     if used > FAT_CAPACITY:
-        raise SystemExit(f"{used} bytes do not fit the {FAT_CAPACITY} bytes of LINUXBOOT")
+        raise SystemExit(f"{used} bytes do not fit the {FAT_CAPACITY} bytes of XRBOOT")
     for name in ("log", "shell", "ubuntu"):
         if name not in entries:
             (args.output / f"loader/entries/{name}-{release}.conf").unlink(missing_ok=True)

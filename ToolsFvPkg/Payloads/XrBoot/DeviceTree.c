@@ -1,4 +1,4 @@
-#include "LinuxBoot.h"
+#include "XrBoot.h"
 
 #define DTB_SUFFIX      L".dtb"
 #define DTBO_SUFFIX     L".dtbo"
@@ -164,7 +164,7 @@ ChooseFiles (
     }
 
     if (EFI_ERROR (Status)) {
-      Log ("linuxboot: %s%s%s: %r\n", Path, Separator, Info->FileName, Status);
+      Log ("xrboot: %s%s%s: %r\n", Path, Separator, Info->FileName, Status);
       return Status;
     }
 
@@ -234,7 +234,7 @@ AssembleDeviceTree (
   Count         = 0;
   Status        = ChooseFiles (Root, Directory, Path, Info, &Board, &Base, &Overlay, &OverlayCount);
   if (!EFI_ERROR (Status) && ((Base.Data == NULL) || ((OverlayCount > 0) && (Overlay.Data == NULL)))) {
-    Log ("linuxboot: %s: %a matches this board\n", Path, (Base.Data == NULL) ? "no device tree" : "no overlay");
+    Log ("xrboot: %s: %a matches this board\n", Path, (Base.Data == NULL) ? "no device tree" : "no overlay");
     Status = EFI_NOT_FOUND;
   }
 
@@ -250,7 +250,7 @@ AssembleDeviceTree (
     if ((HypOverlays[Index].Size < sizeof (FDT_HEADER)) || (FdtCheckHeader (HypOverlays[Index].Data) != 0) ||
         (FdtTotalSize (HypOverlays[Index].Data) > HypOverlays[Index].Size))
     {
-      Log ("linuxboot: hypervisor overlay %lu: no device tree in its 0x%lx bytes, skipped\n", Index, HypOverlays[Index].Size);
+      Log ("xrboot: hypervisor overlay %lu: no device tree in its 0x%lx bytes, skipped\n", Index, HypOverlays[Index].Size);
       continue;
     }
 
@@ -280,7 +280,7 @@ AssembleDeviceTree (
     }
 
     if (Error != 0) {
-      Log ("linuxboot: %s: %a: %a\n", Path, Step, FdtStrerror (Error));
+      Log ("xrboot: %s: %a: %a\n", Path, Step, FdtStrerror (Error));
       gBS->FreePool (*Dtb);
       Status = EFI_COMPROMISED_DATA;
     } else {
@@ -289,7 +289,7 @@ AssembleDeviceTree (
   }
 
   Log (
-    "linuxboot: %s: %s with %s and %lu hypervisor overlays, %lu ms: %r\n",
+    "xrboot: %s: %s with %s and %lu hypervisor overlays, %lu ms: %r\n",
     Path,
     (Base.Data != NULL) ? Base.Name : L"-",
     (Overlay.Data != NULL) ? Overlay.Name : L"no overlay",

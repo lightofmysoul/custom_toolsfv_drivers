@@ -18,8 +18,8 @@
   { 0xFE2555BE, 0xD716, 0x4686, { 0xB9, 0xD0, 0x79, 0xDB, 0x59, 0x21, 0xB7, 0x0D } }
 
 #define CHAIN_PARTITION  L"pad"
-#define CHAIN_LABEL      L"LINUXBOOT"
-#define CHAIN_FILE       L"linuxboot.efi"
+#define CHAIN_LABEL      L"XRBOOT"
+#define CHAIN_FILE       L"xrboot.efi"
 #define MAX_CHAIN_SIZE   SIZE_4MB
 
 #define MAX_SURFACES   4

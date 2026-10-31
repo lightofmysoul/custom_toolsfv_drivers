@@ -1,6 +1,6 @@
-#include "LinuxBoot.h"
+#include "XrBoot.h"
 
-#define LOADER_LABEL      L"LINUXBOOT"
+#define LOADER_LABEL      L"XRBOOT"
 #define LOADER_CONF       L"\\loader\\loader.conf"
 #define ENTRIES_DIR       L"\\loader\\entries"
 #define ONESHOT_FILE      L"\\loader\\oneshot"
@@ -284,23 +284,23 @@ ParseEntry (
     }
 
     if (!Valid) {
-      Log ("linuxboot: entry %a: bad %a\n", Entry->Id, Key);
+      Log ("xrboot: entry %a: bad %a\n", Entry->Id, Key);
       return EFI_INVALID_PARAMETER;
     }
   }
 
   if ((Entry->Linux[0] == L'\0') == (Entry->Efi[0] == L'\0')) {
-    Log ("linuxboot: entry %a: needs either linux or efi\n", Entry->Id);
+    Log ("xrboot: entry %a: needs either linux or efi\n", Entry->Id);
     return EFI_UNSUPPORTED;
   }
 
   if ((Entry->Linux[0] != L'\0') && (Entry->Devicetree[0] == L'\0')) {
-    Log ("linuxboot: entry %a: needs devicetree\n", Entry->Id);
+    Log ("xrboot: entry %a: needs devicetree\n", Entry->Id);
     return EFI_UNSUPPORTED;
   }
 
   if ((Entry->Linux[0] != L'\0') && !QuotesClosed (Entry->Options)) {
-    Log ("linuxboot: entry %a: unterminated quote in options\n", Entry->Id);
+    Log ("xrboot: entry %a: unterminated quote in options\n", Entry->Id);
     return EFI_INVALID_PARAMETER;
   }
 
@@ -546,7 +546,7 @@ LoadConfig (
   Status = ReadFile (Root, LOADER_CONF, (UINT8 **)&Text, &Size);
   if (EFI_ERROR (Status)) {
     if (Status != EFI_NOT_FOUND) {
-      Log ("linuxboot: loader.conf: %r\n", Status);
+      Log ("xrboot: loader.conf: %r\n", Status);
     }
 
     return;
@@ -560,9 +560,9 @@ LoadConfig (
 
     if (AsciiStrCmp (Key, "default") == 0) {
       if (!CopyText (Config->Default, sizeof (Config->Default), Value)) {
-        Log ("linuxboot: loader.conf: bad default\n");
+        Log ("xrboot: loader.conf: bad default\n");
       }
-    } else if (AsciiStrCmp (Key, "linuxboot-log") == 0) {
+    } else if (AsciiStrCmp (Key, "xrboot-log") == 0) {
       Config->FileLog = !IsNo (Value);
     }
   }
@@ -626,7 +626,7 @@ LoadEntries (
   Status = Root->Open (Root, &Directory, ENTRIES_DIR, EFI_FILE_MODE_READ, 0);
   if (EFI_ERROR (Status)) {
     if (Status != EFI_NOT_FOUND) {
-      Log ("linuxboot: loader\\entries: %r\n", Status);
+      Log ("xrboot: loader\\entries: %r\n", Status);
     }
 
     return;
@@ -649,7 +649,7 @@ LoadEntries (
     }
 
     if (*Count == MAX_ENTRIES) {
-      Log ("linuxboot: more than %u entries, the rest is ignored\n", MAX_ENTRIES);
+      Log ("xrboot: more than %u entries, the rest is ignored\n", MAX_ENTRIES);
       break;
     }
 
@@ -658,7 +658,7 @@ LoadEntries (
     AsciiStrCpyS (Entry->Id, sizeof (Entry->Id), Id);
     UnicodeSPrint (Path, sizeof (Path), L"%s\\%s", ENTRIES_DIR, Info->FileName);
     if (EFI_ERROR (ReadFile (Root, Path, (UINT8 **)&Text, &Size))) {
-      Log ("linuxboot: entry %a: unreadable\n", Entry->Id);
+      Log ("xrboot: entry %a: unreadable\n", Entry->Id);
       continue;
     }
 
@@ -700,7 +700,7 @@ ReadOneShot (
   Text[EFI_ERROR (Status) ? 0 : Size] = '\0';
   Deleted                             = File->Delete (File);
   if (Deleted != EFI_SUCCESS) {
-    Log ("linuxboot: one-shot not deleted (%r), ignored\n", Deleted);
+    Log ("xrboot: one-shot not deleted (%r), ignored\n", Deleted);
     return EFI_ACCESS_DENIED;
   }
 
@@ -766,7 +766,7 @@ ReadInitrds (
   for (Index = 0; Index < Entry->InitrdCount; Index++) {
     Status = ReadFile (Root, Entry->Initrd[Index], &Parts[Index], &Sizes[Index]);
     if (EFI_ERROR (Status)) {
-      Log ("linuxboot: entry %a: %s: %r\n", Entry->Id, Entry->Initrd[Index], Status);
+      Log ("xrboot: entry %a: %s: %r\n", Entry->Id, Entry->Initrd[Index], Status);
       break;
     }
 
@@ -833,13 +833,13 @@ StartLinuxEntry (
 
   Status = ReadKernelImage (Root, Entry->Linux, &Kernel, &KernelSize, &PackedSize);
   if (EFI_ERROR (Status)) {
-    Log ("linuxboot: entry %a: %s: %r\n", Entry->Id, Entry->Linux, Status);
+    Log ("xrboot: entry %a: %s: %r\n", Entry->Id, Entry->Linux, Status);
     return Status;
   }
 
   Status = LoadDeviceTree (Root, Entry->Devicetree, &Dtb, &DtbSize);
   if (EFI_ERROR (Status)) {
-    Log ("linuxboot: entry %a: %s: %r\n", Entry->Id, Entry->Devicetree, Status);
+    Log ("xrboot: entry %a: %s: %r\n", Entry->Id, Entry->Devicetree, Status);
     goto FreeKernel;
   }
 
@@ -859,10 +859,10 @@ StartLinuxEntry (
   }
 
   if (EFI_ERROR (Status)) {
-    Log ("linuxboot: entry %a: no room for LinuxBoot's options in %u characters\n", Entry->Id, MAX_COMMAND_LINE - 1);
+    Log ("xrboot: entry %a: no room for XrBoot's options in %u characters\n", Entry->Id, MAX_COMMAND_LINE - 1);
   } else {
     Log (
-      "linuxboot: entry %a: kernel 0x%lx bytes (packed 0x%lx), initrd 0x%lx, dtb 0x%lx, command line %lu characters\n",
+      "xrboot: entry %a: kernel 0x%lx bytes (packed 0x%lx), initrd 0x%lx, dtb 0x%lx, command line %lu characters\n",
       Entry->Id,
       KernelSize,
       PackedSize,
@@ -902,7 +902,7 @@ StartEfiEntry (
 
   Status = ReadFile (Root, Entry->Efi, &Image, &Size);
   if (EFI_ERROR (Status)) {
-    Log ("linuxboot: entry %a: %s: %r\n", Entry->Id, Entry->Efi, Status);
+    Log ("xrboot: entry %a: %s: %r\n", Entry->Id, Entry->Efi, Status);
     return Status;
   }
 
@@ -914,7 +914,7 @@ StartEfiEntry (
       gBS->UnloadImage (Child);
     }
 
-    Log ("linuxboot: entry %a: LoadImage: %r\n", Entry->Id, Status);
+    Log ("xrboot: entry %a: LoadImage: %r\n", Entry->Id, Status);
     return Status;
   }
 
@@ -927,11 +927,11 @@ StartEfiEntry (
 
   if (EFI_ERROR (Status)) {
     gBS->UnloadImage (Child);
-    Log ("linuxboot: entry %a: loaded image: %r\n", Entry->Id, Status);
+    Log ("xrboot: entry %a: loaded image: %r\n", Entry->Id, Status);
     return Status;
   }
 
-  // LoadImage refuses a LINUXBOOT file path (Access Denied); unload frees FilePath
+  // LoadImage refuses an XRBOOT file path (Access Denied); unload frees FilePath
   Loaded->DeviceHandle = mLoaderDevice;
   Loaded->FilePath     = FileDevicePath (NULL, Entry->Efi);
   if (Options != NULL) {
@@ -940,9 +940,9 @@ StartEfiEntry (
     Loaded->LoadOptionsSize = (UINT32)((Length + 1) * sizeof (CHAR16));
   }
 
-  Log ("linuxboot: entry %a: starting %s, %lu bytes\n", Entry->Id, Entry->Efi, Size);
+  Log ("xrboot: entry %a: starting %s, %lu bytes\n", Entry->Id, Entry->Efi, Size);
   Status = gBS->StartImage (Child, NULL, NULL);
-  Log ("linuxboot: entry %a: %s returned %r\n", Entry->Id, Entry->Efi, Status);
+  Log ("xrboot: entry %a: %s returned %r\n", Entry->Id, Entry->Efi, Status);
   if (Options != NULL) {
     gBS->FreePool (Options);
   }
@@ -958,7 +958,7 @@ StartEntry (
   IN BOOT_ENTRY         *Entry
   )
 {
-  Log ("linuxboot: booting %a (%a)\n", Entry->Id, (Entry->Title[0] != '\0') ? Entry->Title : "untitled");
+  Log ("xrboot: booting %a (%a)\n", Entry->Id, (Entry->Title[0] != '\0') ? Entry->Title : "untitled");
   if (Entry->Efi[0] != L'\0') {
     return StartEfiEntry (ImageHandle, Root, Entry);
   }
@@ -1014,12 +1014,12 @@ ChooseEntry (
   Selected     = (*Choice != NULL) ? *Choice : Default;
   Status       = RunMenu (Items, Count + 1, (Selected != NULL) ? (UINTN)(Selected - Entries) : 0, TimesOut, &Chosen);
   if (EFI_ERROR (Status)) {
-    Log ("linuxboot: menu: %r\n", Status);
+    Log ("xrboot: menu: %r\n", Status);
     return Status;
   }
 
   *Choice = (Chosen < Count) ? &Entries[Chosen] : NULL;
-  Log ("linuxboot: menu: %a\n", (*Choice != NULL) ? (*Choice)->Id : "android, back to ABL");
+  Log ("xrboot: menu: %a\n", (*Choice != NULL) ? (*Choice)->Id : "android, back to ABL");
   return EFI_SUCCESS;
 }
 
@@ -1042,7 +1042,7 @@ RunBootManager (
 
   Status = OpenFileSystem (NULL, LOADER_LABEL, &mLoaderDevice, &Root);
   if (EFI_ERROR (Status)) {
-    Log ("linuxboot: LINUXBOOT partition: %r\n", Status);
+    Log ("xrboot: XRBOOT partition: %r\n", Status);
     return Status;
   }
 
@@ -1063,7 +1063,7 @@ RunBootManager (
   MenuWanted    = MenuKeys;
   OneShotStatus = ReadOneShot (Root, OneShot);
   Log (
-    "linuxboot: boot manager: %lu entries, default \"%a\", one-shot \"%a\" (%r), menu keys %u\n",
+    "xrboot: boot manager: %lu entries, default \"%a\", one-shot \"%a\" (%r), menu keys %u\n",
     Count,
     Config.Default,
     OneShot,
@@ -1074,7 +1074,7 @@ RunBootManager (
   OneShotEntry = NULL;
   if (!EFI_ERROR (OneShotStatus)) {
     if (AsciiStrCmp (OneShot, ONESHOT_ANDROID) == 0) {
-      Log ("linuxboot: one-shot android, back to ABL\n");
+      Log ("xrboot: one-shot android, back to ABL\n");
       Status = EFI_SUCCESS;
       goto Done;
     }
@@ -1084,14 +1084,14 @@ RunBootManager (
     } else {
       OneShotEntry = FindEntry (Entries, Count, OneShot);
       if (OneShotEntry == NULL) {
-        Log ("linuxboot: one-shot %a: no such entry\n", OneShot);
+        Log ("xrboot: one-shot %a: no such entry\n", OneShot);
       }
     }
   }
 
   DefaultEntry = FindEntry (Entries, Count, (Config.Default[0] != '\0') ? Config.Default : "*");
   if ((DefaultEntry == NULL) && (Count > 0)) {
-    Log ("linuxboot: default %a: no such entry, using %a\n", Config.Default, Entries[0].Id);
+    Log ("xrboot: default %a: no such entry, using %a\n", Config.Default, Entries[0].Id);
     DefaultEntry = &Entries[0];
   }
 
@@ -1111,9 +1111,9 @@ RunBootManager (
   }
 
   if (RootOfTrustSent ()) {
-    Log ("linuxboot: nothing booted, one-shot android for the next boot: %r\n", WriteOneShot (Root, ONESHOT_ANDROID));
+    Log ("xrboot: nothing booted, one-shot android for the next boot: %r\n", WriteOneShot (Root, ONESHOT_ANDROID));
   } else {
-    Log ("linuxboot: nothing booted, back to ABL\n");
+    Log ("xrboot: nothing booted, back to ABL\n");
   }
 
   Status = EFI_NOT_FOUND;

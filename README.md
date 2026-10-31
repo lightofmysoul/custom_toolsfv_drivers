@@ -22,7 +22,7 @@ Research notes, internals and history: [docs/RESEARCH.md](docs/RESEARCH.md).
 - Build host: the `tools/edk2` submodule, clang and lld of the same
   LLVM version, Python 3, `make`; `uefiextract` for a full image
   check.
-- For `LINUXBOOT` also `llvm-strip` of that LLVM, `lz4`, `zstd`,
+- For `XRBOOT` also `llvm-strip` of that LLVM, `lz4`, `zstd`,
   `fdtget` (dtc) and `tar` with xz and bzip2, and internet access
   once: `initramfs/build_busybox.py` downloads busybox and Bootlin's
   musl toolchain.
@@ -44,7 +44,7 @@ make check
 `build/toolsfv_launcher.img` (the FV of `ToolsFvPkg/ToolsFvPkg.fdf`,
 padded to the 2 MiB partition) and the applications in
 `build/edk2/RELEASE_CLANGDWARF/AARCH64/`, such as `HelloPayload.efi`
-and `LinuxBootPayload.efi`. `make check` runs the checker on the image
+and `XrBootPayload.efi`. `make check` runs the checker on the image
 and prints its sha256. `build/` holds only what the build makes and
 can be deleted. Set `CLANGDWARF_BIN` if LLVM is not in
 `/usr/lib/llvm/23/bin/`. Only flash an image the checker passes, by
@@ -113,7 +113,7 @@ ABL boots as it would without toolsfv.
 
 ## Boot Linux
 
-`ToolsFvPkg/Payloads/LinuxBoot` is a boot manager for the `LINUXBOOT`
+`ToolsFvPkg/Payloads/XrBoot` is a boot manager for the `XRBOOT`
 partition (FAT on `sde45`): it boots kernels through their EFI stub
 and starts other applications.
 
@@ -122,12 +122,12 @@ and starts other applications.
   `options` and `efi`. `linux` boots through the EFI stub (`.lzma` is
   unpacked) and needs `devicetree`: a DTB, used as it is, or a
   directory of base trees (`.dtb`) and board overlays (`.dtbo`), from
-  which LinuxBoot builds the tree ABL would: the base for this SoC, the
+  which XrBoot builds the tree ABL would: the base for this SoC, the
   overlay for this board revision and the hypervisor's overlays. Its
   `options` lines, joined, are the command line (up to 2047
   characters, quotes closed), plus the panel and board options that
   ABL would add and the KeyMint levels for `/data`, unless the entry
-  sets them ([docs/LINUXBOOT_HACKS.md](docs/LINUXBOOT_HACKS.md)); if
+  sets them ([docs/XRBOOT_HACKS.md](docs/XRBOOT_HACKS.md)); if
   they don't fit, the entry fails. `efi` starts
   another application, with `DeviceHandle` and `FilePath` pointing to
   its file and `options` as its load options. Entries
@@ -135,7 +135,7 @@ and starts other applications.
   like systemd-boot does (`6.12~rc1` is older than `6.12`).
 - `\loader\loader.conf`: `default`, a pattern on the entry name (the
   first match, otherwise the first entry; `ubuntu-*` is the newest
-  Ubuntu), and `linuxboot-log yes` for `logfs:\linuxboot.log`.
+  Ubuntu), and `xrboot-log yes` for `logfs:\xrboot.log`.
 - `\loader\oneshot`: an entry name, `android` (straight to ABL) or
   `menu`. It is deleted before it is used, so a kernel that hangs or
   resets leaves the next boot to the default.
@@ -158,17 +158,17 @@ entries boot with it, and when nothing boots the payload writes the
 one-shot `android` and resets instead of returning.
 
 ```
-sudo ./tefi.py --install LinuxBootPayload.efi
+sudo ./tefi.py --install XrBootPayload.efi
 ```
 
-`initramfs/build_linuxboot.py` makes a tree to copy onto `LINUXBOOT`
+`initramfs/build_xrboot.py` makes a tree to copy onto `XRBOOT`
 from a `galaxyxr_defconfig` build of the Samsung kernel tree in
 `out/galaxyxr`: `RELEASE/Image.lzma`, `initrd` and `dtbs` (the
 build's base trees and board overlays; `RELEASE` is the kernel
 release) and an entry for them in `loader/entries`. Its command line
 is the base trees' `bootargs` and the static options that Android's
 `vendor_boot` and ABL add, at most 1535 characters so that
-LinuxBoot's own fit. The initrd's `/init`
+XrBoot's own fit. The initrd's `/init`
 loads the first-stage modules, writes the kernel log to
 `logfs:\kernel.log` and reboots, which boots it again: hold VolUp
 for a normal boot and `--uninstall` there. With busybox it gives a
@@ -193,7 +193,7 @@ and list new modules in `ToolsFvPkg/ToolsFvPkg.dsc`.
 `ToolsFvPkg/Payloads/GopProbe` is the reference for the display and
 the keys: it logs the GOP, draws an alignment target in both eyes
 (VolUp/VolDown move it, Power ends) and then chainloads
-`LINUXBOOT:\linuxboot.efi` (put a copy of the LinuxBoot payload
+`XRBOOT:\xrboot.efi` (put a copy of the XrBoot payload
 there), so the boot still ends in Linux.
 
 - It runs in DXE before ABL, with all boot services: QcomBds.efi

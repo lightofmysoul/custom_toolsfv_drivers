@@ -1,4 +1,4 @@
-#include "LinuxBoot.h"
+#include "XrBoot.h"
 #include <Guid/DxeServices.h>
 #include <Pi/PiDxeCis.h>
 
@@ -308,7 +308,7 @@ GetBoardInfo (
 
     mBoardStatus = Status;
     Log (
-      "linuxboot: chip 0x%x version 0x%x, platform %u, board revision %u: %r\n",
+      "xrboot: chip 0x%x version 0x%x, platform %u, board revision %u: %r\n",
       mBoard.ChipId,
       mBoard.ChipVersion,
       mBoard.PlatformType,
@@ -378,7 +378,7 @@ GetHypervisorOverlays (
 
   if (!EFI_ERROR (Status)) {
     for (Index = 0; (Index < Info->DtboCount) && (Index < MAX_HYP_OVERLAYS); Index++) {
-      Log ("linuxboot: hypervisor overlay %u at 0x%lx, 0x%lx bytes\n", Index, Info->Dtbos[Index].Base, Info->Dtbos[Index].Size);
+      Log ("xrboot: hypervisor overlay %u at 0x%lx, 0x%lx bytes\n", Index, Info->Dtbos[Index].Base, Info->Dtbos[Index].Size);
       if (Info->Dtbos[Index].Base != 0) {
         Overlays[*Count].Data = (CONST VOID *)(UINTN)Info->Dtbos[Index].Base;
         Overlays[*Count].Size = (UINTN)Info->Dtbos[Index].Size;
@@ -388,7 +388,7 @@ GetHypervisorOverlays (
   }
 
   Log (
-    "linuxboot: hypervisor boot info 0x%lx version %u, %lu of %u overlays: %r\n",
+    "xrboot: hypervisor boot info 0x%lx version %u, %lu of %u overlays: %r\n",
     Results[1],
     (Info != NULL) ? Info->Version : 0,
     *Count,
@@ -453,7 +453,7 @@ SetKeymasterRoot (
   }
 
   if (EFI_ERROR (Status) || !Enabled || (Version.Status != 0) || (Version.Major <= 1)) {
-    Log ("linuxboot: keymaster enabled %u: %r, version status 0x%x major %u\n", Enabled, Status, Version.Status, Version.Major);
+    Log ("xrboot: keymaster enabled %u: %r, version status 0x%x major %u\n", Enabled, Status, Version.Status, Version.Major);
     if (EFI_ERROR (Status)) {
       return Status;
     }
@@ -489,7 +489,7 @@ SetKeymasterRoot (
   VbhStatus = BootStateStatus == 0 ? KeymasterCommand (Qseecom, AppId, &Vbh, sizeof (Vbh)) : MAX_UINT32;
 
   Log (
-    "linuxboot: keymaster %u.%u app %u.%u, date %u, version 0x%x patch 0x%x, rot 0x%x boot state 0x%x vbh 0x%x\n",
+    "xrboot: keymaster %u.%u app %u.%u, date %u, version 0x%x patch 0x%x, rot 0x%x boot state 0x%x vbh 0x%x\n",
     Version.Major,
     Version.Minor,
     Version.AppMajor,
@@ -506,7 +506,7 @@ SetKeymasterRoot (
   }
 
   Status = VerifiedBoot->SendMilestone (VerifiedBoot);
-  Log ("linuxboot: keymaster milestone: %r\n", Status);
+  Log ("xrboot: keymaster milestone: %r\n", Status);
   return Status;
 }
 

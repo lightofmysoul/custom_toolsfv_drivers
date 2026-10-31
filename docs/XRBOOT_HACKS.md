@@ -1,6 +1,6 @@
-# LinuxBoot hacks
+# XrBoot hacks
 
-What LinuxBoot does only to stand in for ABL: for the Samsung kernel
+What XrBoot does only to stand in for ABL: for the Samsung kernel
 (5.10 with Qualcomm's downstream drivers), which expects what ABL
 leaves it on Android, and for TrustZone. A kernel that takes everything
 from its device tree and the UEFI memory map would need none of the
@@ -13,14 +13,14 @@ and `GetDisplayCmdline`). Not listed: our own options, such as
 `toolsfv.rootimg=` for the initramfs and `toolsfv.keymint=`
 ([Root of trust](#root-of-trust)), and the static defaults the
 entries take from the base trees' `bootargs` and from `vendor_boot`'s
-command line (`initramfs/build_linuxboot.py` `VENDOR_OPTIONS`). Keep
-the tables in sync with `Hacks.c`, `initramfs/build_linuxboot.py` and
+command line (`initramfs/build_xrboot.py` `VENDOR_OPTIONS`). Keep
+the tables in sync with `Hacks.c`, `initramfs/build_xrboot.py` and
 the kernel config.
 "Reader" is the part of our kernel that parses the option: built-in
 code, or one of the modules it loads. Values that differ per unit
 aren't listed.
 
-Implemented, set by LinuxBoot at boot unless the entry has the key,
+Implemented, set by XrBoot at boot unless the entry has the key,
 compared as the kernel does (`Hacks.c`; for the panel ones see
 [Panel options](#panel-options)). An entry without room for them in
 2047 characters fails:
@@ -37,7 +37,7 @@ compared as the kernel does (`Hacks.c`; for the panel ones see
 
 Static: set by ABL and parsed by our kernel, but the same in every one
 of our boots (normal ones, no UART jig, never `recovery` or a charger
-boot). `initramfs/build_linuxboot.py` writes them into the entries
+boot). `initramfs/build_xrboot.py` writes them into the entries
 (`ABL_OPTIONS`); they could go into the kernel's `CONFIG_CMDLINE`:
 
 | Option | Reader | ABL's source |
@@ -63,7 +63,7 @@ Not needed: set by ABL, but nothing in our boots needs them.
 | `msm_rtb.enable` | `msm_rtb` not configured |
 | `sec_sysup.edtbo_ver` | `sec_sysup` not configured, and its parameter is `edtbo` |
 | `frpc-adsprpc.signoff` | the module has no parameters |
-| `cpufreq_limit.lpcharge`, `sec-battery.lpcharge`, `max77705_charger.lpcharge`, `max77705-fuelgauge.lpcharge`, `p9320_charger.lpcharge`, `s2miw04_charger.lpcharge`, `cps4038_charger.lpcharge`, `msm_drm.secdp_param_lpcharge`, `sec_qc_debug.boot_mode`, `sec_qc_user_reset.boot_mode` | only in a charger boot, which LinuxBoot doesn't do |
+| `cpufreq_limit.lpcharge`, `sec-battery.lpcharge`, `max77705_charger.lpcharge`, `max77705-fuelgauge.lpcharge`, `p9320_charger.lpcharge`, `s2miw04_charger.lpcharge`, `cps4038_charger.lpcharge`, `msm_drm.secdp_param_lpcharge`, `sec_qc_debug.boot_mode`, `sec_qc_user_reset.boot_mode` | only in a charger boot, which XrBoot doesn't do |
 | `androidboot.*`, `kernel.sec_debug.ap_serial` (the chip's unique ID) | bootconfig, for Android's userspace; our kernel gets no bootconfig |
 
 ## Panel options
@@ -82,7 +82,7 @@ and `lcd_id1` (the ID it read from each panel) and, when set,
   then Samsung's `update_cmdline` 0x28F94 adds the IDs
   (`update_cmdline_ddi_id` 0x291F0, three bytes as six hex digits).
 - ABL: `GetDisplayCmdline` 0x2F400 reads it and `UpdateCmdLine` appends
-  it as one parameter. LinuxBoot (`Hacks.c`) adds its options after
+  it as one parameter. XrBoot (`Hacks.c`) adds its options after
   the entry's (before `--`), except those whose key the entry already
   has, and logs only how many. It ignores a variable that isn't
   printable or leaves a quote open.
@@ -108,7 +108,7 @@ for:
 |---|---|---|---|
 | The overlay's root properties replace the base's (`model`, `compatible`, `qcom,board-id`) | libufdt (`ufdt_overlay_apply`) | `/proc/device-tree`, `of_machine_is_compatible` | the board overlays set them in a fragment for `/` |
 | A fragment whose target is missing is skipped | the same | | Gunyah stops disabling `/soc/qcom,wdt@17410000`, which this tree doesn't have |
-| `/reserved-memory/uh_heap_region` (0xB0200000, 0x40000) and `uh_guest_region` (0xB1000000, 0x1E00000) | `UhSetupAndReserveRegions`: a constant and uH command 4, which LinuxBoot doesn't send | the reserved-memory core | the kernel's tree reserves uH's memory |
+| `/reserved-memory/uh_heap_region` (0xB0200000, 0x40000) and `uh_guest_region` (0xB1000000, 0x1E00000) | `UhSetupAndReserveRegions`: a constant and uH command 4, which XrBoot doesn't send | the reserved-memory core | the kernel's tree reserves uH's memory |
 | `/reserved-memory/splash_region` `reg` (0xBFC00000, 0x7E90000 here) | UEFI's `DisplaySplashBufferInfo` | `msm_drm` (`sde_kms.c`) | the overlay has UEFI's frame buffers, or `msm_drm` takes them from the memory map |
 
 Left out: `kaslr_region` (ABL's KASLR record, nothing reads it),
@@ -136,7 +136,7 @@ While the EFI stub runs, `MemoryMap.c` wraps `GetMemoryMap` and
 
 ## Root of trust
 
-Before the first kernel starts, LinuxBoot sends KeyMint the root of
+Before the first kernel starts, XrBoot sends KeyMint the root of
 trust as ABL does (`Vbmeta.c`, `Platform.c`): the key digest from
 `vbmeta`, the boot state, the patch levels, the VBH, then the
 milestone. KeyMint binds `/data`'s keys to them, so without it `/data`
@@ -144,7 +144,7 @@ stays locked. This one is TrustZone's protocol, not the kernel's: any
 OS on this headset needs it.
 
 Android's KeyMint HAL also configures the TA with the OS version and
-the system and vendor patch levels, from system properties. LinuxBoot
+the system and vendor patch levels, from system properties. XrBoot
 reads the same values from `vbmeta` (`com.android.build.system.os_version`,
 `.system.security_patch`, `.vendor.security_patch`) and adds
 `toolsfv.keymint=140000,202602,20260205` to `linux` entries; `rc` gives

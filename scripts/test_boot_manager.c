@@ -64,7 +64,7 @@ EFI_RUNTIME_SERVICES         *gRT = &mFakeRuntimeServices;
 EFI_SYSTEM_TABLE             *gST;
 
 STATIC char         mRoot[512];
-STATIC const char   *mLabel = "LINUXBOOT";
+STATIC const char   *mLabel = "XRBOOT";
 STATIC BOOLEAN      mDeleteFails;
 STATIC long         mPools;
 STATIC long         mPages;
@@ -1280,7 +1280,7 @@ NewRoot (
 
   snprintf (mRoot, sizeof (mRoot), "/tmp/test_boot_manager.XXXXXX");
   CHECK (mkdtemp (mRoot) != NULL, "mkdtemp");
-  mLabel         = "LINUXBOOT";
+  mLabel         = "XRBOOT";
   mDeleteFails   = FALSE;
   mBootCount     = 0;
   mBootResult    = EFI_SUCCESS;
@@ -1690,7 +1690,7 @@ TestPanelOptions (
   Run ("panel options no room", &Started);
   CHECK (
     !Started && (mBootCount == 0) && (strstr (mLog, "DisplayPanelConfiguration: no room for its options") != NULL) &&
-    (strstr (mLog, "entry x: no room for LinuxBoot's options in 2047 characters") != NULL),
+    (strstr (mLog, "entry x: no room for XrBoot's options in 2047 characters") != NULL),
     "panel options no room: log %s",
     mLog
     );
@@ -2630,7 +2630,7 @@ TestBoardOptions (
   Run ("board options no room", &Started);
   CHECK (
     !Started && (mBootCount == 0) && (strstr (mLog, "0 added, 0 already in the entry, no room for the rest") != NULL) &&
-    (strstr (mLog, "entry x: no room for LinuxBoot's options") != NULL),
+    (strstr (mLog, "entry x: no room for XrBoot's options") != NULL),
     "board options no room: log %s",
     mLog
     );

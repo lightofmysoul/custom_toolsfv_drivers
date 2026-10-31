@@ -271,6 +271,8 @@ All on 2026-10-25, each stage flashed and verified on the headset.
 The null and marker drivers were removed after stage 3 (git history).
 The Python packer (`build_stage1.py`, `build_launcher.py`) gave way to
 `ToolsFvPkg/ToolsFvPkg.fdf`, which makes the same image (`c2f20e61…`).
+LinuxBoot became XrBoot (`Payloads/XrBoot`, `XrBootPayload.efi`,
+`xrboot:` log lines) and its partition `LINUXBOOT` became `XRBOOT`.
 
 ## Execution path (QcomBds.efi)
 
@@ -369,7 +371,7 @@ buffer 0xBFC00000, 0x3408000 bytes. It is the left panel only.
   `DisplayPanelConfiguration` (`gQcomTokenSpaceGuid`): Qualcomm's
   ` msm_drm.dsi_display0=`/`1=` with the panel nodes, then Samsung's
   `update_cmdline` adds the panel IDs. ABL appends it to the kernel
-  command line, LinuxBoot too ([LINUXBOOT_HACKS.md](LINUXBOOT_HACKS.md)).
+  command line, XrBoot too ([XRBOOT_HACKS.md](XRBOOT_HACKS.md)).
 - The GOP interface has two more entries: +0x20
   `QuerySecondaryMode (This, Mode, &SizeOfInfo, &Info, UINT8 Flags[4])`
   for the right panel's mode (3552x3840, the same format) and +0x28
@@ -397,7 +399,7 @@ GopProbe's target placed the same way.
 
 ## ABL's boot steps
 
-What ABL's `BootLinux` 0x14d30 does before the jump. LinuxBoot's
+What ABL's `BootLinux` 0x14d30 does before the jump. XrBoot's
 stock-kernel mode (history 7, removed with the bundles) replayed it;
 through the EFI stub only the KeyMint part is left (Boot manager).
 
@@ -422,7 +424,7 @@ through the EFI stub only the KeyMint part is left (Boot manager).
   `qcom-scm.ko`, answers -3 on every boot, ABL's included
   (`scm_mem_protection_init_do: SCM call failed 0, resp -3`).
 - `GetVmData` 0x3cb90: SCM 0x02000609, `Results[1]` is the hypervisor
-  boot info ("Hyp version: 1"). LinuxBoot asks for its DTBOs the same
+  boot info ("Hyp version: 1"). XrBoot asks for its DTBOs the same
   way ([ABL's device tree](#abls-device-tree)).
 - uH (`maybe_ReserveUhRegions` 0x22450, `uh_call` 0x21cc0, SMC
   0xC300C000): command 0, command 2 per RAM partition (base, length),
@@ -531,17 +533,17 @@ node: `qcom,resource-manager-rpc@` and its `reg` hold message-queue
 capability IDs that change on every boot. Until history 15 our boots
 had the captured tree's stale ones.
 
-LinuxBoot builds the tree the same way (`DeviceTree.c`, `Overlay.c`)
+XrBoot builds the tree the same way (`DeviceTree.c`, `Overlay.c`)
 from a directory with the kernel build's base trees and overlays:
 
 - Choice: ABL scores every tree (`ReadDtbFindMatch`). A base must
   carry the chip's ID in `qcom,msm-id` (low 16 bits, bit 55); the
   exact SoC version beats a lower one, and of the lower ones the
-  highest wins (LinuxBoot breaks a full tie by the file name). An
+  highest wins (XrBoot breaks a full tie by the file name). An
   overlay's `qcom,board-id` must have the platform type (PlatformInfo,
   38 here) in its low byte (bit 54), and its revision byte must not be
   above SMEM 135's; on a tie the higher revision wins
-  (`GetBoardMatchDtb`). LinuxBoot scores the same fields: ChipInfo
+  (`GetBoardMatchDtb`). XrBoot scores the same fields: ChipInfo
   `GetChipId` +0x18 and `GetChipVersion` +0x08, PlatformInfo
   `GetPlatformInfo` +0x08, SMEM `SmemGetAddr` +0x10 (no `This`).
   Foundry, PMIC, DDR size, OEM ID and the variant version also count
@@ -549,7 +551,7 @@ from a directory with the kernel build's base trees and overlays:
 - Merge: ABL's libufdt (`ufdt_overlay_apply` 0x51F30) first lets the
   overlay's root properties replace the base's where the base has
   them (r22's `model`, `compatible`, `qcom,board-id`), adds the base's
-  highest phandle to the overlay's (LinuxBoot refuses an overlay
+  highest phandle to the overlay's (XrBoot refuses an overlay
   that this would take past 0xFFFFFFFE), resolves `__local_fixups__` and
   `__fixups__` against the base's `__symbols__`, then merges each
   fragment: properties replaced in place, new ones and new nodes
@@ -571,10 +573,10 @@ from a directory with the kernel build's base trees and overlays:
   `/firmware/qcom_scm` properties. The boot info page was 0x804F2000,
   the overlay right behind it at 0x804F2080 with 0xF80 bytes (the
   rest of the page) as its `linux_aarch64[0].dtbo_size`. ABL ignores
-  the size; LinuxBoot skips an overlay whose header claims more.
+  the size; XrBoot skips an overlay whose header claims more.
 - With the headset's own `anorakp` and r22 the merge gives ABL's tree
   node for node and property for property, in the same order, but
-  for this boot's resource manager IDs, `/memory` and what LinuxBoot
+  for this boot's resource manager IDs, `/memory` and what XrBoot
   leaves out (`kaslr_region`, `/ddr-regions`, `ddr_device_type`).
   With the kernel tree's pair the differences above remain (two
   `qcom,iommu-group`, three phandles) plus the order of `qcom,vidc`
@@ -593,14 +595,14 @@ the board revision (SMEM 135 byte 16).
   It equals the order of a normal boot's first stage.
 - Passes each module its `module.option` words from
   `/proc/cmdline` the way the kernel reads them for built-in code
-  (and `Hacks.c` for LinuxBoot's options): split as `next_arg` splits
+  (and `Hacks.c` for XrBoot's options): split as `next_arg` splits
   them, up to `--`, with or without a value, a leading quote kept
   (`"m.a=b c"` gives `"a=b c"`), a key with a quote in it skipped, and
   no bare `m.--` (the module would stop at it).
 - `/init --option NAME` prints NAME's last value before `--`, read
   the same way (quotes dropped as the kernel drops them), and fails
   without one. `rc` takes `toolsfv.rootimg=` and `toolsfv.keymint=`
-  from it, so it reads them as LinuxBoot does: an entry's quoted
+  from it, so it reads them as XrBoot does: an entry's quoted
   `"toolsfv.keymint=…"` counts, one after `--` doesn't.
   libmodprobe and kmod pass them too, each a little differently
   (neither stops at `--`). ABL's command line has options for
@@ -608,7 +610,7 @@ the board revision (SMEM 135 byte 16).
   drivers and a few more.
 - Waits up to 30 s, busy, for `PARTNAME=logfs` in sysfs (no
   devtmpfs), mknods and mounts it (vfat is built in) and writes the
-  kernel log to `kernel.log` (`linuxboot.log` is LinuxBoot's), at
+  kernel log to `kernel.log` (`xrboot.log` is XrBoot's), at
   most free space - 128 KiB (the
   tail if it must cut), then reboots. With these modules a reboot is
   warm, so the log is also in the next boot's `/proc/last_kmsg`.
@@ -711,7 +713,7 @@ kept), loaded from `/vendor/firmware_mnt/image` (`apnhlos`, vfat):
   0x30000325/0x300002C1 os version 140000, 0x30000326/0x300002C2
   patch 202602, 0x30000332/0x300002CE vendor patch 20260205, from
   vbmeta's `com.android.build.system.os_version`,
-  `.system.security_patch` and `.vendor.security_patch`). LinuxBoot
+  `.system.security_patch` and `.vendor.security_patch`). XrBoot
   reads them at boot and passes `toolsfv.keymint=140000,202602,20260205`,
   `rc` hands them to `unlock_data` (`-v`, `-p`, `-V`, required). They
   used to be the build's: in AOSP's KeyMint a key blob from a newer
@@ -813,24 +815,25 @@ then cnss defers the driver for cold boot calibration (Android's
 
 ## Our kernel through the EFI stub
 
-The payload boots a kernel through its EFI stub from the `LINUXBOOT`
+The payload boots a kernel through its EFI stub from the `XRBOOT`
 partition, first in the bundle's `--efi-stub` mode, now as the boot
 manager. Both the stock GKI kernel and a `galaxyxr_defconfig` build of
 the Samsung kernel tree have one; the stock kernel hangs without
 ABL's uH setup.
 
-- `LINUXBOOT`: `pad` on LUN 4 (`sde45`, 223 MiB), FAT16 with 4 KiB
-  sectors and clusters like logfs, labelled `LINUXBOOT`. In the PIT
+- `XRBOOT`: `pad` on LUN 4 (`sde45`, 223 MiB), FAT16 with 4 KiB
+  sectors and clusters like logfs, labelled `XRBOOT` (`LINUXBOOT`
+  until 2026-10-31). In the PIT
   each of LUNs 1-5 ends with a `PAD` remainder record without an
   image: `sdb4` 15.4 MiB, `sdc3` 15.7 MiB, `sdd4` 30.5 MiB, `sde45`
   223 MiB, `sdf2` 24.7 MiB. The PIT lays the LUNs out smaller than
   this headset's (LUN 4: 384 of 512 MiB), the pads take the rest. They
   were zeros and no LUN is write-protected (`lun_write_protect` 0 on
-  all six). `LINUXBOOT` was on `sdd4` first, which neither a normal
+  all six). `XRBOOT` was on `sdd4` first, which neither a normal
   boot nor Android wrote to; it is zeros again. UEFI's FAT driver binds
   to a pad after `ConnectController`; the boot manager connects the
   partitions in turn and takes the first FAT volume labelled
-  `LINUXBOOT`, whatever its GPT name.
+  `XRBOOT`, whatever its GPT name.
 - Handover: the DTB as the FDT configuration table (the stock UEFI
   installs none), the initrd through `LoadFile2` on the
   `LINUX_EFI_INITRD_MEDIA_GUID` device path, the command line as
@@ -943,7 +946,7 @@ ABL's uH setup.
   `Lzma.c`), the initrds concatenated with each padded to 4 bytes, the
   entry's `devicetree` and its `options` as the command line, plus the
   panel, board and KeyMint options that the entry doesn't set
-  ([LINUXBOOT_HACKS.md](LINUXBOOT_HACKS.md)), then `BootLinux`
+  ([XRBOOT_HACKS.md](XRBOOT_HACKS.md)), then `BootLinux`
   (`EfiStub.c`). A `devicetree` file is used as it is (FDT magic and
   size checked); a directory is assembled like ABL's tree from its
   `.dtb` and `.dtbo` files ([ABL's device tree](#abls-device-tree)).
@@ -951,7 +954,7 @@ ABL's uH setup.
   tree too (header, size and the structure block, walked as
   `Overlay.c` parses it): a damaged overlay must not leave the board's
   tree to a lower revision. An option counts as set when the kernel
-  would read its key from the command line: LinuxBoot splits and
+  would read its key from the command line: XrBoot splits and
   reads it as `next_arg` does (a quoted value is one word, a leading
   quote is dropped, `-` and `_` alike in the key, nothing after `--`
   or `"--"`) and puts its options before `--`. If they don't fit in
@@ -964,10 +967,10 @@ ABL's uH setup.
   `\dtb` and `\cmdline`, and `\Image.lzma` with `\initrd` booted
   without an entry.
 - An `efi` entry: `LoadImage` from the read buffer without a device
-  path. With `FileDevicePath (LINUXBOOT handle, path)` DxeCore's
+  path. With `FileDevicePath (XRBOOT handle, path)` DxeCore's
   `CoreLoadImageCommon` 0x65dc gets Access Denied from the Security2
   `FileAuthentication` handler (tried on the headset), so the boot
-  manager sets the child's `DeviceHandle` (LINUXBOOT) and `FilePath`
+  manager sets the child's `DeviceHandle` (XRBOOT) and `FilePath`
   (a file path node, freed by `CoreUnloadAndCloseImage` 0x63a8)
   itself; `options` become its UTF-16 `LoadOptions` (no `\cmdline`).
 - Root of trust, once per boot: `vbmeta`'s public key gives the
@@ -998,7 +1001,7 @@ ABL's uH setup.
   writes `boot_auth_state` = 1 into the `btd` partition (last block
   but one, `SaveDDIData` 0x5dd80; nothing in ABL sets it back). So
   once `SET_ROT` was sent the payload never returns: the boot manager
-  writes the one-shot `android` and `LinuxBootEntryPoint` resets
+  writes the one-shot `android` and `XrBootEntryPoint` resets
   (`ResetSystem` without data keeps the reason), and the next boot
   goes to ABL with a fresh TA.
 

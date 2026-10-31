@@ -1,5 +1,5 @@
-#ifndef LINUX_BOOT_H_
-#define LINUX_BOOT_H_
+#ifndef XR_BOOT_H_
+#define XR_BOOT_H_
 
 #include <Uefi.h>
 #include <Uefi/UefiGpt.h>

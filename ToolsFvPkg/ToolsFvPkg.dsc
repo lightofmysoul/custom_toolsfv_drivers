@@ -32,7 +32,7 @@
   ToolsFvPkg/Payloads/Crash/Crash.inf
   ToolsFvPkg/Payloads/Hang/Hang.inf
   ToolsFvPkg/Payloads/GopProbe/GopProbe.inf
-  ToolsFvPkg/Payloads/LinuxBoot/LinuxBoot.inf {
+  ToolsFvPkg/Payloads/XrBoot/XrBoot.inf {
     <LibraryClasses>
       NULL|MdeModulePkg/Library/LzmaCustomDecompressLib/LzmaCustomDecompressLib.inf
   }

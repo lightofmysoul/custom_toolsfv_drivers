@@ -1,4 +1,4 @@
-#include "LinuxBoot.h"
+#include "XrBoot.h"
 
 #define MAX_FILE_SIZE  SIZE_256MB
 #define PACKED_SUFFIX  L".lzma"

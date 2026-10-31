@@ -1,7 +1,7 @@
-#include "LinuxBoot.h"
+#include "XrBoot.h"
 
 #define LOG_PARTITION  L"logfs"
-#define LOG_FILE       L"linuxboot.log"
+#define LOG_FILE       L"xrboot.log"
 
 STATIC EFI_FILE_PROTOCOL       *mLogFile;
 STATIC EFI_TEXT_STRING         mConsoleOutput;
@@ -134,7 +134,7 @@ LogMemoryMap (
   if (!EFI_ERROR (gBS->GetMemoryMap (&MapSize, Map, &MapKey, &DescriptorSize, &DescriptorVersion))) {
     for (Entry = Map; (UINT8 *)Entry < (UINT8 *)Map + MapSize; Entry = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Entry + DescriptorSize)) {
       Log (
-        "linuxboot: map %2u 0x%09lx-0x%09lx 0x%lx\n",
+        "xrboot: map %2u 0x%09lx-0x%09lx 0x%lx\n",
         Entry->Type,
         Entry->PhysicalStart,
         Entry->PhysicalStart + EFI_PAGES_TO_SIZE (Entry->NumberOfPages),

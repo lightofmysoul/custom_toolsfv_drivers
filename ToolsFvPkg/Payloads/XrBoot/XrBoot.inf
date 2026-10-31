@@ -1,14 +1,14 @@
 [Defines]
   INF_VERSION    = 0x00010005
-  BASE_NAME      = LinuxBootPayload
+  BASE_NAME      = XrBootPayload
   FILE_GUID      = DC9AE536-1CB8-46BC-B3B2-C4B037A27C16
   MODULE_TYPE    = UEFI_APPLICATION
   VERSION_STRING = 0.1
-  ENTRY_POINT    = LinuxBootEntryPoint
+  ENTRY_POINT    = XrBootEntryPoint
 
 [Sources]
-  LinuxBoot.h
-  LinuxBoot.c
+  XrBoot.h
+  XrBoot.c
   BootManager.c
   DeviceTree.c
   EfiStub.c
