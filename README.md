@@ -166,9 +166,9 @@ from a `galaxyxr_defconfig` build of the Samsung kernel tree in
 `out/galaxyxr`: `RELEASE/Image.lzma`, `initrd` and `dtbs` (the
 build's base trees and board overlays; `RELEASE` is the kernel
 release) and an entry for them in `loader/entries`. Its command line
-is the base trees' `bootargs` and the static options that Android's
-`vendor_boot` and ABL add, at most 1535 characters so that
-XrBoot's own fit. The initrd's `/init`
+is the kernel's own options (the kernel tree's `debian/cmdline`),
+short enough that XrBoot's own and `CONFIG_CMDLINE` fit in the
+kernel's 2047 characters. The initrd's `/init`
 loads the first-stage modules, writes the kernel log to
 `logfs:\kernel.log` and reboots, which boots it again: hold VolUp
 for a normal boot and `--uninstall` there. With busybox it gives a

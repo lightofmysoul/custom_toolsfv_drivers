@@ -45,6 +45,7 @@
 #define O_WRONLY           1
 #define O_CREAT            0100
 #define O_TRUNC            01000
+#define O_APPEND           02000
 #define O_CLOEXEC          02000000
 #define S_IFBLK            0060000
 #define EEXIST             17
@@ -98,7 +99,6 @@ struct dirent64 {
 
 static char *const  init_argv[] = { "init", 0 };
 static char *const  init_envp[] = { "PATH=/bin", 0 };
-static long         kmsg = -1;
 static char         module_list[16384];
 static char         command_line[4096];
 static char         module_options[2048];
@@ -191,6 +191,7 @@ report (const char *label, const char *name, long value)
 {
   char           line[LINE_SIZE];
   unsigned long  used;
+  long           kmsg;
 
   used         = append (line, 0, "<2>toolsfv init: ");
   used         = append (line, used, label);
@@ -198,7 +199,12 @@ report (const char *label, const char *name, long value)
   line[used++] = ' ';
   used         = append_number (line, used, value);
   line[used++] = '\n';
-  sys (SYS_WRITE, kmsg, (long)line, (long)used, 0, 0);
+  /* /dev/kmsg rate-limits each open file to 10 lines in 5 s */
+  kmsg = open_file ("/dev/kmsg", O_WRONLY | O_APPEND, 0);
+  if (kmsg >= 0) {
+    sys (SYS_WRITE, kmsg, (long)line, (long)used, 0, 0);
+    close_file (kmsg);
+  }
 }
 
 static long
@@ -704,7 +710,6 @@ start (long *stack)
   long           matches;
   long           busybox;
 
-  kmsg = open_file ("/dev/kmsg", O_WRONLY, 0);
   if ((stack[0] > 1) && (sys (SYS_GETPID, 0, 0, 0, 0, 0) != 1)) {
     read_command_line ();
     if ((stack[0] == 3) && same_text (argv[1], "--option")) {

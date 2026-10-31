@@ -11,11 +11,9 @@ kernel ones. Details and history in [RESEARCH.md](RESEARCH.md).
 Every option ABL sets on Android (`SecUpdateKernelCmdline` 0x431F0
 and `GetDisplayCmdline`). Not listed: our own options, such as
 `toolsfv.rootimg=` for the initramfs and `toolsfv.keymint=`
-([Root of trust](#root-of-trust)), and the static defaults the
-entries take from the base trees' `bootargs` and from `vendor_boot`'s
-command line (`initramfs/build_xrboot.py` `VENDOR_OPTIONS`). Keep
-the tables in sync with `Hacks.c`, `initramfs/build_xrboot.py` and
-the kernel config.
+([Root of trust](#root-of-trust)), and the kernel's own options that
+don't come from ABL (the kernel tree's `debian/cmdline`). Keep the
+tables in sync with `Hacks.c` and `debian/cmdline`.
 "Reader" is the part of our kernel that parses the option: built-in
 code, or one of the modules it loads. Values that differ per unit
 aren't listed.
@@ -37,23 +35,26 @@ compared as the kernel does (`Hacks.c`; for the panel ones see
 
 Static: set by ABL and parsed by our kernel, but the same in every one
 of our boots (normal ones, no UART jig, never `recovery` or a charger
-boot). `initramfs/build_xrboot.py` writes them into the entries
-(`ABL_OPTIONS`); they could go into the kernel's `CONFIG_CMDLINE`:
+boot). The kernel tree's `debian/cmdline` keeps those that change
+something; the kernel package installs it as
+`/usr/lib/linux-image-RELEASE/cmdline` and
+`initramfs/build_xrboot.py` writes it into its entries:
 
-| Option | Reader | ABL's source |
-|---|---|---|
-| `console=null` | printk | `ttyMSM0,115200,n8` with the UART jig |
-| `common_muic.muic_param_pmic_info=3` | `common_muic.ko` | always |
-| `pdic_notifier_module.pdic_param_lpcharge=0` | `pdic_notifier_module.ko` | 1 in a charger boot |
-| `softdog.soft_margin=100`, `softdog.soft_panic=1` | `softdog.ko` | always |
-| `usb_notify_layer.usb_restrict=0` | `usb_notify_layer.ko` | 1 when it boots `recovery` outside the factory binary mode (`IsUsbRestricted`) |
-| `sec_qc_user_reset.boot_recovery=0` | `sec_qc_user_reset.ko` | 1 when it boots `recovery` |
-| `sec_debug.debug_level`, `enable`, `enable_user` | `sec_debug.ko` | the debug level in `param`: LOW `0x4f4c`, 0, 0; MID `0x494d`, 1, 0; HIGH `0x4948`, 1, 1 |
-| `sec_debug.force_upload` | `sec_debug.ko` | `0x5` if `param` forces it on, `0x0` if off, otherwise `0x5` but at LOW |
-| `sec_debug.dump_sink`, `sec_debug.reboot_multicmd` | `sec_debug.ko` | `param` |
+| Option | Reader | ABL's source | Ours |
+|---|---|---|---|
+| `console=null` | printk | `ttyMSM0,115200,n8` with the UART jig | kept |
+| `common_muic.muic_param_pmic_info=3` | `common_muic.ko` | always | kept: unset, the driver takes `pmic_info` |
+| `pdic_notifier_module.pdic_param_lpcharge=0` | `pdic_notifier_module.ko` | 1 in a charger boot | unset, the driver takes `lpcharge`, 0 |
+| `softdog.soft_margin=100`, `softdog.soft_panic=1` | `softdog.ko` | always | systemd sets the timeout (`RuntimeWatchdogSec=10s`); an expiry reboots either way (`panic=-1`) |
+| `usb_notify_layer.usb_restrict=0` | `usb_notify_layer.ko` | 1 when it boots `recovery` outside the factory binary mode (`IsUsbRestricted`) | the default |
+| `sec_qc_user_reset.boot_recovery=0` | `sec_qc_user_reset.ko` | 1 when it boots `recovery` | the default |
+| `sec_debug.debug_level`, `enable`, `enable_user` | `sec_debug.ko` | the debug level in `param`: LOW `0x4f4c`, 0, 0; MID `0x494d`, 1, 0; HIGH `0x4948`, 1, 1 | LOW kept; at LOW only `force_upload` turns the debug features on |
+| `sec_debug.force_upload` | `sec_debug.ko` | `0x5` if `param` forces it on, `0x0` if off, otherwise `0x5` but at LOW | the default, 0 |
+| `sec_debug.dump_sink`, `sec_debug.reboot_multicmd` | `sec_debug.ko` | `param` | the defaults, 0 and 1 |
 
 The `sec_debug` ones are Samsung's debug settings: fixing them means
-picking a level instead of following `param`.
+picking a level instead of following `param`. Without LOW, `enable`
+(unset 1) decides, and a panic goes into Samsung's upload mode.
 
 Not needed: set by ABL, but nothing in our boots needs them.
 

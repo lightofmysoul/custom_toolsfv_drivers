@@ -3,7 +3,6 @@ import argparse
 import lzma
 import os
 import pathlib
-import shutil
 import struct
 import subprocess
 import tempfile
@@ -17,20 +16,11 @@ INIT_SOURCE = INIT_DIR / "init.c"
 LLVM = pathlib.Path(os.environ.get("CLANGDWARF_BIN", "/usr/lib/llvm/23/bin/"))
 LZMA_COMPRESS = ROOT / "tools/edk2/BaseTools/Source/C/bin/LzmaCompress"
 KERNEL_TREE = ROOT.parent / "opensource_drops/samsung_kernel"
-EFI_ARGUMENTS = "efi=noruntime,novamap"
+KERNEL_OPTIONS = "debian/cmdline"
 FAT_CAPACITY = 57035 * 4096
 QSEE_MODULE = "user_qsee"
-QSEE_SOURCE = INIT_DIR / QSEE_MODULE
-QSEE_BUILD = LINUX / QSEE_MODULE
-LOG_BUF_LEN = "log_buf_len=4M"
 DT_DIRS = ("vendor/qcom", "samsung/xrvst2")
 DT_DIR = "dtbs"
-VENDOR_OPTIONS = ["cgroup.memory=nokmem,nosocket", "printk.devkmsg=on", "firmware_class.path=/run/firmware"]
-ABL_OPTIONS = ["console=null", "common_muic.muic_param_pmic_info=3", "pdic_notifier_module.pdic_param_lpcharge=0",
-               "softdog.soft_margin=100", "softdog.soft_panic=1", "usb_notify_layer.usb_restrict=0",
-               "sec_qc_user_reset.boot_recovery=0", "sec_debug.debug_level=0x4f4c", "sec_debug.enable=0",
-               "sec_debug.enable_user=0", "sec_debug.force_upload=0x0", "sec_debug.dump_sink=0x0",
-               "sec_debug.reboot_multicmd=0x1"]
 MAX_COMMAND_LINE = 2048
 XRBOOT_OPTIONS = 512
 MAX_ID = 64
@@ -40,7 +30,7 @@ LATE_MODULE_LIST = "toolsfv/modules.late"
 MODULE_LISTS = "Documentation/galaxyxr/samsung-build"
 FIRST_STAGE = "modules.list.anorak"
 BLOCKLIST = "modules.vendor_blocklist.anorak"
-RC_MODULES = {"wlan"}
+RC_MODULES = {"wlan", QSEE_MODULE}
 UBUNTU_IMAGE = "/data/local/tmp/new-world/default.ext4"
 
 
@@ -138,12 +128,6 @@ def build_tool(work, cc, name, *sources):
     return out.read_bytes()
 
 
-def stripped_module(work, module):
-    out = work / module.name
-    run(LLVM / "llvm-strip", "--strip-debug", "-o", out, module)
-    return out.read_bytes()
-
-
 def fdtget(path, node, name, kind="s"):
     result = subprocess.run(["fdtget", "-t", kind, path, node, name], capture_output=True, text=True)
     return result.stdout.strip() if result.returncode == 0 else None
@@ -162,10 +146,7 @@ def device_trees(out):
         name = "qcom,msm-id" if path.suffix == ".dtb" else "qcom,board-id"
         if fdtget(path, "/", name, "x") is None:
             raise SystemExit(f"{path}: no {name}, XrBoot could not choose it")
-    bootargs = {fdtget(path, "/chosen", "bootargs") or "" for path in bases}
-    if len(bootargs) != 1:
-        raise SystemExit(f"{root}: the device trees' bootargs differ")
-    return {f"{DT_DIR}/{path.name}": path.read_bytes() for path in paths}, bootargs.pop().split()
+    return {f"{DT_DIR}/{path.name}": path.read_bytes() for path in paths}
 
 
 def shell_entries(work, busybox, musl_cc):
@@ -176,9 +157,12 @@ def shell_entries(work, busybox, musl_cc):
             ("bin/panels_off", 0o100755, build_tool(work, musl_cc, "panels_off"), (0, 0))]
 
 
-def data_entries(work, musl_cc, qsee_module):
+def data_entries(work, musl_cc, files):
+    module = files.get(f"{MODULE_DIR}{QSEE_MODULE}.ko")
+    if module is None:
+        raise SystemExit(f"--data: the kernel has no {QSEE_MODULE}.ko (CONFIG_QCOM_USER_QSEE)")
     return [("bin/unlock_data", 0o100755, build_tool(work, musl_cc, "unlock_data", "dm.c"), (0, 0)),
-            ("toolsfv/user_qsee.ko", 0o100644, stripped_module(work, qsee_module), (0, 0))]
+            (f"toolsfv/{QSEE_MODULE}.ko", 0o100644, module, (0, 0))]
 
 
 def initrd_entries(init, modules, late):
@@ -214,25 +198,33 @@ def kernel_modules(tree, out, release, work):
     return files, builtin, [canonical(name) for name in (root / "modules.order").read_text().split()]
 
 
-def qsee_module(tree, out):
-    QSEE_BUILD.mkdir(parents=True, exist_ok=True)
-    for name in (f"{QSEE_MODULE}.c", "Kbuild"):
-        shutil.copy2(QSEE_SOURCE / name, QSEE_BUILD)
-    kernel_make(tree, out, f"M={QSEE_BUILD}", "modules")
-    return QSEE_BUILD / f"{QSEE_MODULE}.ko"
+def kernel_options(tree):
+    try:
+        return (tree / KERNEL_OPTIONS).read_text().split()
+    except OSError as error:
+        raise SystemExit(f"{error.filename}: {error.strerror}, the kernel's command line options")
 
 
-def boot_entry(name, release, title, options):
+def built_in_cmdline(out):
+    for line in (out / ".config").read_text().splitlines():
+        if line.startswith('CONFIG_CMDLINE="'):
+            return line.removeprefix('CONFIG_CMDLINE="').removesuffix('"')
+    return ""
+
+
+def boot_entry(name, release, title, options, built_in):
     if len(f"{name}-{release}") >= MAX_ID:
         raise SystemExit(f"{name}-{release}: entry names and versions must stay under {MAX_ID} characters")
     lines = [("title", title), ("version", release), ("linux", f"/{release}/Image.lzma"),
              ("initrd", f"/{release}/initrd"), ("devicetree", f"/{release}/{DT_DIR}"),
              *(("options", " ".join(group)) for group in options if group)]
     command_line = " ".join(word for group in options for word in group)
-    limit = MAX_COMMAND_LINE - 1 - XRBOOT_OPTIONS
+    built_in_length = len(built_in) + 1 if built_in else 0
+    limit = MAX_COMMAND_LINE - 1 - XRBOOT_OPTIONS - built_in_length
     if len(command_line) > limit:
         raise SystemExit(f"{title}: the command line has {len(command_line)} characters, the limit is {limit}: "
-                         f"XrBoot adds up to {XRBOOT_OPTIONS} within its {MAX_COMMAND_LINE - 1}")
+                         f"XrBoot adds up to {XRBOOT_OPTIONS} and CONFIG_CMDLINE {built_in_length} within the "
+                         f"kernel's {MAX_COMMAND_LINE - 1}")
     if command_line.count('"') % 2 != 0:
         raise SystemExit(f"{title}: the command line leaves a quote open, XrBoot would refuse it")
     return "".join(f"{key:<11}{value}\n" for key, value in lines).encode()
@@ -248,8 +240,8 @@ def main():
                         help="static aarch64 busybox: /init then starts busybox init with the USB network shell "
                              "and mounts vendor; the entry is shell-RELEASE, without it log-RELEASE")
     parser.add_argument("--data", action="store_true",
-                        help=f"add {QSEE_MODULE}.ko (built against this kernel in {QSEE_BUILD.relative_to(ROOT)}) "
-                             "and unlock_data: the shell then unlocks and mounts /data read-only")
+                        help=f"add {QSEE_MODULE}.ko (CONFIG_QCOM_USER_QSEE) and unlock_data: the shell then "
+                             "unlocks and mounts /data read-only")
     parser.add_argument("--rootimg", nargs="?", const=UBUNTU_IMAGE, metavar="IMAGE",
                         help=f"also write the entry ubuntu-RELEASE, which boots this ext4 image on /data with "
                              f"systemd (toolsfv.rootimg=, default {UBUNTU_IMAGE}); the initrd then has all of "
@@ -271,9 +263,9 @@ def main():
         raise SystemExit("--rootimg: the kernel command line can't carry spaces or quotes")
 
     release = (out / "include/config/kernel.release").read_text().strip()
-    dtbs, bootargs = device_trees(out)
-    options = [[arg for arg in bootargs if not arg.startswith("log_buf_len=")], VENDOR_OPTIONS, ABL_OPTIONS,
-               [LOG_BUF_LEN, EFI_ARGUMENTS, *args.append]]
+    dtbs = device_trees(out)
+    built_in = built_in_cmdline(out)
+    options = [kernel_options(args.kernel_tree), args.append]
     first_stage, blocked = tree_lists(args.kernel_tree)
     musl_cc = (args.musl_cc or build_busybox.musl_cc()) if args.busybox else None
     with tempfile.TemporaryDirectory() as tmp:
@@ -289,7 +281,7 @@ def main():
                     if name not in modules]
         shell = shell_entries(work, args.busybox, musl_cc) if args.busybox else []
         if args.data:
-            shell += data_entries(work, musl_cc, qsee_module(args.kernel_tree, out))
+            shell += data_entries(work, musl_cc, files)
         shipped = modules + late
         if args.rootimg:
             shipped = sorted(name.removeprefix(MODULE_DIR) for name in files if name.endswith(".ko") and
@@ -306,7 +298,7 @@ def main():
         entries["ubuntu"] = ("Ubuntu", [*options, [f"toolsfv.rootimg={args.rootimg}"]])
     tree = {f"{release}/Image.lzma": kernel, f"{release}/initrd": packed_initrd,
             **{f"{release}/{name}": data for name, data in dtbs.items()},
-            **{f"loader/entries/{name}-{release}.conf": boot_entry(name, release, *entry)
+            **{f"loader/entries/{name}-{release}.conf": boot_entry(name, release, *entry, built_in)
                for name, entry in entries.items()}}
     used = sum(align(len(data), 4096) for data in tree.values())
     if used > FAT_CAPACITY:

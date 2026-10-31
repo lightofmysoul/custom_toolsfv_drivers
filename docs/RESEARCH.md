@@ -290,6 +290,20 @@ All on 2026-10-25, each stage flashed and verified on the headset.
     failed unit. It drops the uncommitted `sec_qc_qcom_reboot_reason.c`
     change #37 carried; the reboot through it went through the
     launcher and XrBoot as before.
+22. The kernel's own options (2026-10-31, kernel #40, initrd
+    `2cf0f849…`): the kernel tree's `CONFIG_CMDLINE` is Samsung's
+    again, `CONFIG_LOG_BUF_SHIFT=22` replaces `log_buf_len=4M` and
+    `user_qsee` is built there (`CONFIG_QCOM_USER_QSEE`). The entries
+    take only the tree's `debian/cmdline`, not the base trees'
+    `bootargs` or the `vendor_boot` and ABL defaults (`/proc/cmdline`
+    571 characters with XrBoot's). `rc` sets `firmware_class.path`
+    when it links `/run/firmware`, and `/init` opens `/dev/kmsg` for
+    each line: without `printk.devkmsg=on` the boot starts at
+    `ratelimit`, 10 lines in 5 s per open file. Ubuntu and the shell
+    as one-shots, then the promoted entries: no failed unit, schedutil
+    instead of `performance`, 283 links, no firmware load failure or
+    suppressed line, Wi-Fi; the shell with 404 modules, `/data`
+    read-only and both DRM cards.
 
 The null and marker drivers were removed after stage 3 (git history).
 The Python packer (`build_stage1.py`, `build_launcher.py`) gave way to
@@ -710,16 +724,15 @@ kept), loaded from `/vendor/firmware_mnt/image` (`apnhlos`, vfat):
   `qseecom_start_app` (`smcinvoke_kernel.c`) passes a 64-byte buffer
   to `IQSEEComCompatAppLoader.loadFromBuffer` and fails with
   `SMCI_OBJECT_ERROR_SIZE_OUT`, and this kernel has no
-  `/dev/qseecom`. `initramfs/user_qsee/` (`/dev/qsee`, from
-  `../dev/qsee_cli`, which still serves the stock kernel) does the same
-  with 256 bytes: client env (`get_client_env_object`), loader UID 122,
-  `lookupTA` or `loadFromBuffer` with the image from
+  `/dev/qseecom`. The kernel tree's `user_qsee`
+  (`drivers/soc/qcom/user_qsee.c`, `CONFIG_QCOM_USER_QSEE`,
+  `/dev/qsee`, from `../dev/qsee_cli`, which still serves the stock
+  kernel) does the same with 256 bytes: client env
+  (`get_client_env_object`), loader UID 122, `lookupTA` or
+  `loadFromBuffer` with the image from
   `firmware_request_from_smcinvoke`, then `sendRequest`. Objects made
   in kernel context must be invoked from it (a userspace ioctl on
-  them oopses) and released before the process's files go away. The
-  build compiles it against our kernel in `build/linux/user_qsee`:
-  its build ID follows the directory, so a fixed one keeps the
-  initrd the same from build to build.
+  them oopses) and released before the process's files go away.
 - Requests: `[u64 length][DER]` in 102528-byte in and out buffers.
   `KM_INDATA ::= SEQUENCE { ver 3, km_ver 100, cmd, pid INTEGER,
   int0 [0], long0 [1], long1 [2] INTEGER OPTIONAL, bin0 [3], bin1 [4],
@@ -772,7 +785,7 @@ are in the next section.
 - Kernel threads share PID 1's root (`CLONE_FS`), so after the switch
   firmware loads resolve in the image: `firmware_class.path` is
   `/run/firmware`, links into `/vendor`, which is why both go along.
-- `/dev/watchdog` is the built-in softdog; the image's systemd pets
+- `/dev/watchdog` is softdog (a module); the image's systemd pets
   it (`RuntimeWatchdogSec=10s`).
 - f2fs mounts read-write with `noatime,inlinecrypt` and the defaults
   otherwise (not Android's `fsync_mode=nobarrier`, `reserve_root`).

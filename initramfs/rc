@@ -80,6 +80,7 @@ serve_firmware() {
 
 link_firmware() {
 	mkdir -p /run/firmware
+	printf %s /run/firmware > /sys/module/firmware_class/parameters/path
 	for entry in /vendor/firmware_mnt/image/* /vendor/firmware/*; do
 		[ -e "$entry" ] || [ -L "$entry" ] || continue
 		[ -L "/run/firmware/${entry##*/}" ] || ln -s "$entry" /run/firmware/
