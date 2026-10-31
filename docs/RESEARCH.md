@@ -262,6 +262,13 @@ All on 2026-10-25, each stage flashed and verified on the headset.
 18. `user_qsee.ko` from `initramfs/` (2026-10-31, initrd `bfc90adc…`):
     built against our kernel in a fixed directory, so the initrd comes
     out the same from build to build; `/data` unlocked as before.
+19. Module lists from the kernel tree (2026-10-31, initrd
+    `f1cdabb4…`): no `vendor_boot` dump. The same 113 in the first
+    stage, 290 in the second (67 more than recovery's list: audio,
+    camera, video, EVA, HDMI, `autofs4`, nftables), none failing.
+    Ubuntu as before, with the sound card; the shell with both DRM
+    cards and the panels off, no sound card (nothing boots the ADSP
+    there), no new warning.
 
 The null and marker drivers were removed after stage 3 (git history).
 
@@ -610,14 +617,26 @@ the board revision (SMEM 135 byte 16).
   hence `/dev/null` in the cpio); `rc` and `inittab` set up the USB
   shell ([SHELL.md](SHELL.md)).
 
-`--recovery-modules` loads `modules.load.recovery` like recovery does,
-which adds USB (`dwc3-msm`, the PHYs, the Type-C/PD stack), the display
-and much more. The blocklist (`llcc_perfmon`) is left out.
+The lists are the kernel tree's (`Documentation/galaxyxr/samsung-build`),
+taken as Qualcomm's `build.config.msm.common` takes them:
+`modules.list.anorak` becomes `vendor_boot`'s `modules.load`, the first
+stage (113 here; 5 of its names aren't built), and every other module
+goes to `vendor_dlkm`, the second stage (290, in `modules.order`), both
+without `modules.vendor_blocklist.anorak` (of it only `llcc_perfmon` is
+built) and the second without `wlan`, which `rc` loads after giving
+cnss the MAC. Until history 19 they came from the headset's
+`vendor_boot` ramdisk: its `modules.load` is the same first stage, and
+`modules.load.recovery` gave 223 for the second, without audio, camera,
+video, EVA, HDMI, `autofs4` and nftables, which Ubuntu's udev loaded
+anyway. Only 167 of today's 336 had a modalias, 248 with their
+dependencies: `rpmh_regulator`, the watchdogs, `s2dos05`/`s2dos07` and
+the charger have device-tree matches but no `MODULE_DEVICE_TABLE`, so
+hotplug loading alone would leave them out.
 
-With busybox, `/init` loads only what is also in `modules.load`, a
-normal boot's first stage; `rc` mounts `/vendor` and then runs
-`/init /toolsfv/modules.late` for the rest, as Android loads
-`vendor_dlkm` in its second stage. Started like that (not as PID 1),
+With busybox, `/init` loads the first stage; `rc` mounts `/vendor` and
+then runs `/init /toolsfv/modules.late` for the second, as Android
+loads `vendor_dlkm`. Without busybox only the first stage loads.
+Started like that (not as PID 1),
 `/init` loads just the list it is given, with the same options. Some
 drivers compare a firmware file with their chip at probe: before
 `/vendor` the touchkey (`abov_tk_t396`) gave up and never bound (no

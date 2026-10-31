@@ -18,13 +18,6 @@ one-shot on `LINUXBOOT`. The same boot can also start
   in its `out/galaxyxr` (`--kernel-tree`, `--kernel-out`).
 - `lz4`, `zstd`, `fdtget` (dtc) and `tar` with xz and bzip2 on this
   machine, besides the [README](../README.md#requirements)'s tools.
-- This headset's `vendor_boot` partition in `build/linux/` (not in
-  git), saved on its normal system:
-
-  ```
-  sudo dd if=/dev/disk/by-partlabel/vendor_boot of=vendor_boot.img
-  ```
-
 - Internet access the first time: `build_busybox.py` downloads
   Bootlin's aarch64 musl toolchain and the busybox 1.38.0 release into
   `build/` and checks them against their SHA-256. The same toolchain
@@ -35,9 +28,7 @@ one-shot on `LINUXBOOT`. The same boot can also start
 
 ```
 scripts/build_busybox.py
-scripts/build_efi_stub.py --recovery-modules --busybox build/busybox/busybox \
-    --vendor-ramdisk build/linux/vendor_boot.img \
-    --data --rootimg
+scripts/build_efi_stub.py --busybox build/busybox/busybox --data --rootimg
 ```
 
 Leave out `--data` (and `--rootimg`) for a boot that doesn't touch
@@ -66,10 +57,11 @@ itself (so a boot without USB doesn't leave it stuck).
 - `/sys`, `/proc`, `/tmp` and devtmpfs on `/dev` (no udev, no
   `/dev/disk/by-*`). UFS is `/dev/sda`…`sdf`; to find a partition:
   `grep -l PARTNAME=logfs /sys/class/block/*/uevent` → `sde16`.
-- This kernel's builds of the 336 modules recovery loads (`lsmod`),
-  with the options from the kernel command line, as on Android:
-  `/init` the 113 of a normal boot's first stage, the startup script
-  the rest once `/vendor` is mounted. The display driver brings up
+- This kernel's modules (`lsmod`), with the options from the kernel
+  command line, as on Android: `/init` the 113 of the first stage, the
+  startup script the other 290 once `/vendor` is mounted (all but the
+  blocklisted `llcc_perfmon` and `wlan`, which the Ubuntu boot starts
+  itself). The display driver brings up
   `/dev/dri/card0` and `card1` with both panels off (UEFI switches
   them off when the EFI stub leaves boot services), and the startup
   script keeps them off (`panels_off`): the OLEDs must not burn in a

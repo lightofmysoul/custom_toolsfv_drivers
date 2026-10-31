@@ -37,7 +37,10 @@ MAX_ID = 64
 MODULE_DIR = "lib/modules/"
 MODULE_LIST = "toolsfv/modules"
 LATE_MODULE_LIST = "toolsfv/modules.late"
-FIRST_STAGE = "modules.load"
+MODULE_LISTS = "Documentation/galaxyxr/samsung-build"
+FIRST_STAGE = "modules.list.anorak"
+BLOCKLIST = "modules.vendor_blocklist.anorak"
+RC_MODULES = {"wlan"}
 UBUNTU_IMAGE = "/data/local/tmp/new-world/default.ext4"
 
 
@@ -65,35 +68,22 @@ def cpio(entries):
     return bytes(out)
 
 
-def cpio_files(data):
-    files, offset = {}, 0
-    while offset < len(data):
-        if data[offset] == 0:
-            offset += 1
-            continue
-        if data[offset:offset + 6] != b"070701":
-            raise SystemExit(f"vendor ramdisk: bad cpio header at {offset:#x}")
-        fields = [int(data[offset + 6 + 8 * index:offset + 14 + 8 * index], 16) for index in range(13)]
-        size, name_size = fields[6], fields[11]
-        name = data[offset + 110:offset + 109 + name_size].decode()
-        start = align(offset + 110 + name_size, 4)
-        if name != "TRAILER!!!":
-            files[name] = data[start:start + size]
-        offset = align(start + size, 4)
-    return files
-
-
 def canonical(name):
     name = name.rsplit("/", 1)[-1]
     return (name[:-3] if name.endswith(".ko") else name).replace("-", "_")
 
 
-def blocked_modules(files):
-    lines = files.get(MODULE_DIR + "modules.blocklist", b"").decode().splitlines()
-    return {canonical(words[1]) for words in map(str.split, lines) if words[:1] == ["blocklist"] and len(words) > 1}
+def tree_lists(tree):
+    try:
+        first = (tree / MODULE_LISTS / FIRST_STAGE).read_text().split()
+        blocklist = (tree / MODULE_LISTS / BLOCKLIST).read_text().splitlines()
+    except OSError as error:
+        raise SystemExit(f"{error.filename}: {error.strerror}, the kernel tree's module lists")
+    return [canonical(name) for name in first], {
+        canonical(words[1]) for words in map(str.split, blocklist) if words[:1] == ["blocklist"] and len(words) > 1}
 
 
-def module_order(files, load_list, blocked):
+def module_order(files, names, blocked):
     paths, deps, softdeps = {}, {}, {}
     for line in files[MODULE_DIR + "modules.dep"].decode().splitlines():
         module, _, rest = line.partition(":")
@@ -115,7 +105,7 @@ def module_order(files, load_list, blocked):
             return False
         if name not in paths:
             if strict:
-                raise SystemExit(f"vendor ramdisk: {name} is not in modules.dep")
+                raise SystemExit(f"{name} is not in modules.dep")
             return False
         if paths[name] in order:
             return True
@@ -128,32 +118,12 @@ def module_order(files, load_list, blocked):
             load(dep, False)
         return True
 
-    for name in files[MODULE_DIR + load_list].decode().split():
-        load(canonical(name), True)
+    for name in names:
+        load(name, True)
     missing = [name for name in order if MODULE_DIR + name not in files]
     if missing:
-        raise SystemExit(f"vendor ramdisk: missing {', '.join(missing)}")
+        raise SystemExit(f"modules_install left out {', '.join(missing)}")
     return order
-
-
-def module_stages(files, load_list, blocked):
-    order = module_order(files, load_list, blocked)
-    first = set(module_order(files, FIRST_STAGE, blocked))
-    return [name for name in order if name in first], [name for name in order if name not in first]
-
-
-def ramdisk_files(path):
-    try:
-        data = path.read_bytes()
-    except OSError as error:
-        raise SystemExit(f"{path}: {error.strerror} (--vendor-ramdisk: the vendor_boot partition or its ramdisk)")
-    if data[:8] == b"VNDRBOOT":
-        page_size, size = struct.unpack_from("<I", data, 12)[0], struct.unpack_from("<I", data, 24)[0]
-        start = align(struct.unpack_from("<I", data, 2096)[0], page_size)
-        if start + size > len(data):
-            raise SystemExit(f"{path}: the vendor ramdisk ends past the end of the file")
-        data = data[start:start + size]
-    return data, cpio_files(subprocess.run(["lz4", "-dc"], input=data, capture_output=True, check=True).stdout)
 
 
 def build_tool(work, cc, name, *sources):
@@ -237,7 +207,7 @@ def kernel_modules(tree, out, release, work):
     files = {MODULE_DIR + name: (root / name).read_bytes() for name in ("modules.dep", "modules.softdep")}
     files.update((MODULE_DIR + module.name, module.read_bytes()) for module in root.rglob("*.ko"))
     builtin = {canonical(name) for name in (root / "modules.builtin").read_text().split()}
-    return files, builtin
+    return files, builtin, [canonical(name) for name in (root / "modules.order").read_text().split()]
 
 
 def qsee_module(tree, out):
@@ -270,10 +240,6 @@ def main():
                                                  "kernel and Boot Loader Spec entries for them in loader/entries")
     parser.add_argument("--kernel-tree", type=pathlib.Path, default=KERNEL_TREE)
     parser.add_argument("--kernel-out", type=pathlib.Path, help="kernel build directory (default: TREE/out/galaxyxr)")
-    parser.add_argument("--vendor-ramdisk", type=pathlib.Path, default=LINUX / "vendor_ramdisk.bin",
-                        help="the device's vendor_boot ramdisk: the kernel's builds of its modules are loaded")
-    parser.add_argument("--recovery-modules", action="store_true",
-                        help="load modules.load.recovery as recovery does (USB among them), not modules.load")
     parser.add_argument("--busybox", type=pathlib.Path,
                         help="static aarch64 busybox: /init then starts busybox init with the USB network shell "
                              "and mounts vendor; the entry is shell-RELEASE, without it log-RELEASE")
@@ -304,25 +270,19 @@ def main():
     dtbs, bootargs = device_trees(out)
     options = [[arg for arg in bootargs if not arg.startswith("log_buf_len=")], VENDOR_OPTIONS, ABL_OPTIONS,
                [LOG_BUF_LEN, EFI_ARGUMENTS, *args.append]]
-    _, stock = ramdisk_files(args.vendor_ramdisk)
-    blocked = blocked_modules(stock)
-    load_list = "modules.load.recovery" if args.recovery_modules else "modules.load"
-    wanted = stock[MODULE_DIR + load_list].decode().split()
+    first_stage, blocked = tree_lists(args.kernel_tree)
     musl_cc = (args.musl_cc or build_busybox.musl_cc()) if args.busybox else None
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
-        files, builtin = kernel_modules(args.kernel_tree, out, release, work)
+        files, builtin, built = kernel_modules(args.kernel_tree, out, release, work)
         known = {canonical(line.partition(":")[0])
                  for line in files[MODULE_DIR + "modules.dep"].decode().splitlines()}
-        missing = [name for name in wanted if canonical(name) not in known | builtin]
-        for name in {FIRST_STAGE, load_list}:
-            files[MODULE_DIR + name] = "\n".join(
-                module for module in stock[MODULE_DIR + name].decode().split()
-                if canonical(module) in known).encode()
+        missing = [name for name in first_stage if name not in known | builtin]
+        modules = module_order(files, [name for name in first_stage if name in known], blocked)
+        late = []
         if args.busybox:
-            modules, late = module_stages(files, load_list, blocked)
-        else:
-            modules, late = module_order(files, load_list, blocked), []
+            late = [name for name in module_order(files, [name for name in built if name not in RC_MODULES], blocked)
+                    if name not in modules]
         shell = shell_entries(work, args.busybox, musl_cc) if args.busybox else []
         if args.data:
             shell += data_entries(work, musl_cc, qsee_module(args.kernel_tree, out))
@@ -356,7 +316,7 @@ def main():
     for name, data in tree.items():
         (args.output / name).parent.mkdir(parents=True, exist_ok=True)
         (args.output / name).write_bytes(data)
-    print(f"{len(modules) + len(late)} modules from {load_list} ({len(late)} once /vendor is mounted, "
+    print(f"{len(modules) + len(late)} modules ({len(late)} once /vendor is mounted, "
           f"{len(shipped)} in the initrd), initrd {len(initrd)} -> {len(packed_initrd)}, kernel -> {len(kernel)}, "
           f"{used} of {FAT_CAPACITY} bytes; {', '.join(f'{name}-{release}' for name in entries)} in {args.output}")
     if missing:

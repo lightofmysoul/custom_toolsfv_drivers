@@ -172,10 +172,10 @@ loads the first-stage modules, writes the kernel log to
 for a normal boot and `--uninstall` there. With busybox it gives a
 shell over USB instead, and
 `--rootimg` adds an entry that boots Ubuntu from `/data`, see
-[docs/SHELL.md](docs/SHELL.md). The build needs this headset's
-`vendor_boot` partition (or just its ramdisk), by default as
-`build/linux/vendor_ramdisk.bin` (not in git; `--vendor-ramdisk` for
-another file).
+[docs/SHELL.md](docs/SHELL.md). Which modules load when comes from
+the kernel tree (`Documentation/galaxyxr/samsung-build`), as in
+Qualcomm's build: `modules.list.anorak` in the first stage, all others
+in the second, none of `modules.vendor_blocklist.anorak`.
 
 ## Uninstall
 
