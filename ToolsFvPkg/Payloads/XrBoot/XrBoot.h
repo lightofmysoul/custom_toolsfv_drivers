@@ -3,6 +3,7 @@
 
 #include <Uefi.h>
 #include <Uefi/UefiGpt.h>
+#include <Guid/EventGroup.h>
 #include <Guid/FileInfo.h>
 #include <Guid/FileSystemInfo.h>
 #include <Protocol/BlockIo.h>

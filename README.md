@@ -129,8 +129,10 @@ and starts other applications.
   ABL would add and the KeyMint levels for `/data`, unless the entry
   sets them ([docs/XRBOOT_HACKS.md](docs/XRBOOT_HACKS.md)); if
   they don't fit, the entry fails. `efi` starts
-  another application, with `DeviceHandle` and `FilePath` pointing to
-  its file and `options` as its load options. Entries
+  another application by its file path, with `options` as its load
+  options. XrBoot signals EndOfDxe before it boots the first entry,
+  so that application can load images by their path too, as GRUB's
+  `chainloader` does. Entries
   with a `sort-key` come first, then the newest `version`, compared
   like systemd-boot does (`6.12~rc1` is older than `6.12`).
 - `\loader\loader.conf`: `default`, a pattern on the entry name (the

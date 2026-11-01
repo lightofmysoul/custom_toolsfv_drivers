@@ -39,6 +39,7 @@ typedef struct {
 STATIC KM_ROOT     mKmRoot;
 STATIC EFI_STATUS  mKmRootStatus = EFI_NOT_STARTED;
 STATIC EFI_HANDLE  mLoaderDevice;
+STATIC BOOLEAN     mEndOfDxe;
 
 STATIC
 BOOLEAN
@@ -885,36 +886,68 @@ FreeKernel:
 }
 
 STATIC
-EFI_STATUS
-StartEfiEntry (
-  IN EFI_HANDLE         ImageHandle,
-  IN EFI_FILE_PROTOCOL  *Root,
-  IN BOOT_ENTRY         *Entry
+VOID
+EFIAPI
+EmptyNotify (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
   )
 {
-  UINT8                      *Image;
-  UINTN                      Size;
+}
+
+// QcomBds never signals it before ABL; until then LoadImage refuses file paths
+STATIC
+VOID
+SignalEndOfDxe (
+  VOID
+  )
+{
+  EFI_EVENT   Event;
+  EFI_STATUS  Status;
+
+  if (mEndOfDxe) {
+    return;
+  }
+
+  Status = gBS->CreateEventEx (EVT_NOTIFY_SIGNAL, TPL_CALLBACK, EmptyNotify, NULL, &gEfiEndOfDxeEventGroupGuid, &Event);
+  if (!EFI_ERROR (Status)) {
+    gBS->SignalEvent (Event);
+    gBS->CloseEvent (Event);
+    mEndOfDxe = TRUE;
+  }
+
+  Log ("xrboot: end of DXE: %r\n", Status);
+}
+
+STATIC
+EFI_STATUS
+StartEfiEntry (
+  IN EFI_HANDLE  ImageHandle,
+  IN BOOT_ENTRY  *Entry
+  )
+{
+  EFI_DEVICE_PATH_PROTOCOL   *FilePath;
   EFI_HANDLE                 Child;
   EFI_LOADED_IMAGE_PROTOCOL  *Loaded;
   CHAR16                     *Options;
   UINTN                      Length;
   EFI_STATUS                 Status;
 
-  Status = ReadFile (Root, Entry->Efi, &Image, &Size);
-  if (EFI_ERROR (Status)) {
-    Log ("xrboot: entry %a: %s: %r\n", Entry->Id, Entry->Efi, Status);
-    return Status;
+  FilePath = FileDevicePath (mLoaderDevice, Entry->Efi);
+  if (FilePath == NULL) {
+    Log ("xrboot: entry %a: %s: %r\n", Entry->Id, Entry->Efi, EFI_OUT_OF_RESOURCES);
+    return EFI_OUT_OF_RESOURCES;
   }
 
   Child  = NULL;
-  Status = gBS->LoadImage (FALSE, ImageHandle, NULL, Image, Size, &Child);
-  gBS->FreePool (Image);
+  Status = gBS->LoadImage (FALSE, ImageHandle, FilePath, NULL, 0, &Child);
+  gBS->FreePool (FilePath);
   if (EFI_ERROR (Status)) {
     if ((Status == EFI_SECURITY_VIOLATION) && (Child != NULL)) {
       gBS->UnloadImage (Child);
     }
 
-    Log ("xrboot: entry %a: LoadImage: %r\n", Entry->Id, Status);
+    Log ("xrboot: entry %a: %s: %r\n", Entry->Id, Entry->Efi, Status);
     return Status;
   }
 
@@ -931,16 +964,13 @@ StartEfiEntry (
     return Status;
   }
 
-  // LoadImage refuses an XRBOOT file path (Access Denied); unload frees FilePath
-  Loaded->DeviceHandle = mLoaderDevice;
-  Loaded->FilePath     = FileDevicePath (NULL, Entry->Efi);
   if (Options != NULL) {
     AsciiStrToUnicodeStrS (Entry->Options, Options, Length + 1);
     Loaded->LoadOptions     = Options;
     Loaded->LoadOptionsSize = (UINT32)((Length + 1) * sizeof (CHAR16));
   }
 
-  Log ("xrboot: entry %a: starting %s, %lu bytes\n", Entry->Id, Entry->Efi, Size);
+  Log ("xrboot: entry %a: starting %s at 0x%lx, %lu bytes\n", Entry->Id, Entry->Efi, (UINT64)(UINTN)Loaded->ImageBase, Loaded->ImageSize);
   Status = gBS->StartImage (Child, NULL, NULL);
   Log ("xrboot: entry %a: %s returned %r\n", Entry->Id, Entry->Efi, Status);
   if (Options != NULL) {
@@ -959,8 +989,9 @@ StartEntry (
   )
 {
   Log ("xrboot: booting %a (%a)\n", Entry->Id, (Entry->Title[0] != '\0') ? Entry->Title : "untitled");
+  SignalEndOfDxe ();
   if (Entry->Efi[0] != L'\0') {
-    return StartEfiEntry (ImageHandle, Root, Entry);
+    return StartEfiEntry (ImageHandle, Entry);
   }
 
   return StartLinuxEntry (ImageHandle, Root, Entry);

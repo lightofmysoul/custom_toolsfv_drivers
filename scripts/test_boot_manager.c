@@ -28,6 +28,7 @@ EFI_GUID  gEfiSimpleFileSystemProtocolGuid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUI
 EFI_GUID  gEfiFileInfoGuid                 = EFI_FILE_INFO_ID;
 EFI_GUID  gEfiFileSystemInfoGuid           = EFI_FILE_SYSTEM_INFO_ID;
 EFI_GUID  gEfiLoadedImageProtocolGuid      = EFI_LOADED_IMAGE_PROTOCOL_GUID;
+EFI_GUID  gEfiEndOfDxeEventGroupGuid       = EFI_END_OF_DXE_EVENT_GROUP_GUID;
 
 typedef struct {
   EFI_FILE_PROTOCOL    Protocol;
@@ -45,6 +46,7 @@ typedef struct {
 
 typedef struct {
   EFI_DEVICE_PATH_PROTOCOL    Header;
+  EFI_HANDLE                  Device;
   CHAR16                      Name[MAX_PATH];
 } FAKE_DEVICE_PATH;
 
@@ -80,6 +82,7 @@ STATIC EFI_HANDLE   mEfiDevice;
 STATIC char         mEfiPath[MAX_PATH];
 STATIC char         mEfiOptions[MAX_COMMAND_LINE];
 STATIC EFI_LOADED_IMAGE_PROTOCOL  mEfiImage;
+STATIC int          mEndOfDxeSignals;
 STATIC BOOLEAN      mBootSendsRoot;
 STATIC BOOLEAN      mRootSent;
 STATIC BOOLEAN      mMenuKeys;
@@ -503,6 +506,7 @@ FileDevicePath (
   }
 
   memset (Path, 0, sizeof (*Path));
+  Path->Device = Device;
   StrCpyS (Path->Name, MAX_PATH, FileName);
   return &Path->Header;
 }
@@ -1070,10 +1074,44 @@ FakeLoadImage (
   EFI_HANDLE                *Image
   )
 {
-  CHECK (Path == NULL, "LoadImage: device path given");
+  FAKE_DEVICE_PATH  *File;
+  char              Name[MAX_PATH];
+  char              Host[1024];
+  char              Magic[2];
+  char              *Slash;
+  FILE              *Stream;
+  size_t            Read;
+
   memset (&mEfiImage, 0, sizeof (mEfiImage));
   *Image = (EFI_HANDLE)0x1234;
-  return ((Size >= 2) && (memcmp (Source, "MZ", 2) == 0)) ? EFI_SUCCESS : EFI_LOAD_ERROR;
+  if (Path == NULL) {
+    return ((Size >= 2) && (memcmp (Source, "MZ", 2) == 0)) ? EFI_SUCCESS : EFI_LOAD_ERROR;
+  }
+
+  CHECK ((Source == NULL) && (Size == 0), "LoadImage: device path and a buffer");
+  CHECK (mEndOfDxeSignals == 1, "LoadImage: device path after %d EndOfDxe signals", mEndOfDxeSignals);
+  File = (FAKE_DEVICE_PATH *)Path;
+  CHECK (File->Device == (EFI_HANDLE)&mPadEntry, "LoadImage: device %p", File->Device);
+  Narrow (File->Name, Name, sizeof (Name));
+  for (Slash = strchr (Name, '\\'); Slash != NULL; Slash = strchr (Slash, '\\')) {
+    *Slash = '/';
+  }
+
+  snprintf (Host, sizeof (Host), "%s%s", mRoot, Name);
+  Stream = fopen (Host, "rb");
+  if (Stream == NULL) {
+    return EFI_NOT_FOUND;
+  }
+
+  Read = fread (Magic, 1, sizeof (Magic), Stream);
+  fclose (Stream);
+  if ((Read != sizeof (Magic)) || (memcmp (Magic, "MZ", 2) != 0)) {
+    return EFI_LOAD_ERROR;
+  }
+
+  mEfiImage.DeviceHandle = File->Device;
+  mEfiImage.FilePath     = FileDevicePath (NULL, File->Name);
+  return EFI_SUCCESS;
 }
 
 STATIC
@@ -1093,6 +1131,7 @@ FakeStartImage (
   Narrow ((File != NULL) ? File->Name : L"", mEfiPath, sizeof (mEfiPath));
   if (File != NULL) {
     gBS->FreePool (File);
+    mEfiImage.FilePath = NULL;
   }
 
   Narrow ((mEfiImage.LoadOptions != NULL) ? mEfiImage.LoadOptions : L"", mEfiOptions, sizeof (mEfiOptions));
@@ -1107,6 +1146,52 @@ FakeUnloadImage (
   EFI_HANDLE  Image
   )
 {
+  if (mEfiImage.FilePath != NULL) {
+    gBS->FreePool (mEfiImage.FilePath);
+    mEfiImage.FilePath = NULL;
+  }
+
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeCreateEventEx (
+  UINT32            Type,
+  EFI_TPL           NotifyTpl,
+  EFI_EVENT_NOTIFY  NotifyFunction,
+  CONST VOID        *NotifyContext,
+  CONST EFI_GUID    *EventGroup,
+  EFI_EVENT         *Event
+  )
+{
+  CHECK ((Type == EVT_NOTIFY_SIGNAL) && (NotifyFunction != NULL), "CreateEventEx: type 0x%x", Type);
+  CHECK ((EventGroup != NULL) && (memcmp (EventGroup, &gEfiEndOfDxeEventGroupGuid, sizeof (EFI_GUID)) == 0), "CreateEventEx: not EndOfDxe");
+  *Event = (EFI_EVENT)&mEndOfDxeSignals;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeSignalEvent (
+  EFI_EVENT  Event
+  )
+{
+  CHECK (Event == (EFI_EVENT)&mEndOfDxeSignals, "SignalEvent: unknown event");
+  mEndOfDxeSignals++;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeCloseEvent (
+  EFI_EVENT  Event
+  )
+{
+  CHECK (Event == (EFI_EVENT)&mEndOfDxeSignals, "CloseEvent: unknown event");
   return EFI_SUCCESS;
 }
 
@@ -1318,10 +1403,12 @@ Run (
   long        Pages;
   long        Files;
 
-  Pools    = mPools;
-  Pages    = mPages;
-  Files    = mFiles;
-  *Started = FALSE;
+  Pools            = mPools;
+  Pages            = mPages;
+  Files            = mFiles;
+  mEndOfDxe        = FALSE;
+  mEndOfDxeSignals = 0;
+  *Started         = FALSE;
   Status   = EFI_ABORTED;
   if (setjmp (mStarted) == 0) {
     Status = RunBootManager ((EFI_HANDLE)0x42);
@@ -1473,6 +1560,7 @@ TestOneShot (
   mBootCount = 0;
   Status     = Run ("android", &Started);
   CHECK (!Started && (mBootCount == 0) && (Status == EFI_SUCCESS), "android: status %s, %d boots", StatusName (Status), mBootCount);
+  CHECK (mEndOfDxeSignals == 0, "android: %d EndOfDxe signals", mEndOfDxeSignals);
   CHECK (!Exists ("loader/oneshot"), "android: file not deleted");
 
   WriteText ("loader/oneshot", "nosuch");
@@ -1587,6 +1675,7 @@ TestEntryContents (
   WriteEntry ("longest", Long);
   Run ("longest options", &Started);
   CHECK (Started && (strlen (mBoots[0].CommandLine) == MAX_COMMAND_LINE - 1), "longest options: %zu characters", strlen (mBoots[0].CommandLine));
+  CHECK (mEndOfDxeSignals == 1, "longest options: %d EndOfDxe signals", mEndOfDxeSignals);
 
   NewRoot ();
   WriteText ("k", "K");
@@ -1615,6 +1704,12 @@ TestEntryContents (
   CHECK (!Started && (mEfiStarts == 1) && (Status == EFI_NOT_FOUND) && (strstr (mLog, "\\missing: Not Found") != NULL), "efi default: %d efi starts, %s", mEfiStarts, StatusName (Status));
   CHECK ((mEfiDevice == (EFI_HANDLE)&mPadEntry) && (strcmp (mEfiPath, "\\tool.efi") == 0), "efi default: path %s", mEfiPath);
   CHECK (strcmp (mEfiOptions, "-v x") == 0, "efi default: options '%s'", mEfiOptions);
+  CHECK (mEndOfDxeSignals == 1, "efi default: %d EndOfDxe signals", mEndOfDxeSignals);
+
+  NewRoot ();
+  WriteEntry ("tool", "efi /missing.efi\n");
+  Status = Run ("efi missing", &Started);
+  CHECK ((mEfiStarts == 0) && (Status == EFI_NOT_FOUND) && (strstr (mLog, "\\missing.efi: Not Found") != NULL), "efi missing: %d efi starts, %s", mEfiStarts, StatusName (Status));
 
   NewRoot ();
   WriteEntry ("tool", "efi /tool.efi\n");
@@ -2781,6 +2876,9 @@ main (
   mFakeBootServices.LoadImage          = FakeLoadImage;
   mFakeBootServices.StartImage         = FakeStartImage;
   mFakeBootServices.UnloadImage        = FakeUnloadImage;
+  mFakeBootServices.CreateEventEx      = FakeCreateEventEx;
+  mFakeBootServices.SignalEvent        = FakeSignalEvent;
+  mFakeBootServices.CloseEvent         = FakeCloseEvent;
   mFakeBootServices.LocateProtocol     = FakeLocateProtocol;
   mFakeRuntimeServices.GetVariable     = FakeGetVariable;
 

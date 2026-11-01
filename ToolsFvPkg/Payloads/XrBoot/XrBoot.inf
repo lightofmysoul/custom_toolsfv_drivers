@@ -48,5 +48,6 @@
 
 [Guids]
   gEfiDxeServicesTableGuid
+  gEfiEndOfDxeEventGroupGuid
   gEfiFileInfoGuid
   gEfiFileSystemInfoGuid

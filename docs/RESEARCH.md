@@ -304,6 +304,20 @@ All on 2026-10-25, each stage flashed and verified on the headset.
     instead of `performance`, 283 links, no firmware load failure or
     suppressed line, Wi-Fi; the shell with 404 modules, `/data`
     read-only and both DRM cards.
+23. EndOfDxe (2026-11-01, `XrBootPayload.efi` `ed9c791c…`): the boot
+    manager signals EndOfDxe before its first entry and loads `efi`
+    entries by their path. A copy of it as a one-shot `efi` entry:
+    under the previous payload (`4fe4ca26…`, from a buffer) it
+    signalled EndOfDxe and booted Ubuntu; installed, the same one-shot
+    was loaded by its path and booted Ubuntu, signalling EndOfDxe
+    again. Ubuntu's GRUB 2.14 (`grub-mkimage` from
+    `grub-efi-arm64-bin`, embedded config `chainloader
+    /xrboot-test.efi`, `boot`, `exit`) as a one-shot: its
+    `chainloader` (`LoadImage` with the file's device path) loaded the
+    copy, which booted Ubuntu; under the previous payload the same
+    image got `error: cannot load image` and returned. GRUB's `reboot`
+    is a cold reset, which loses that boot's log as a power cut does;
+    GRUB's `$cmdpath` stays empty, `$root` is `hd4,gpt45`.
 
 The null and marker drivers were removed after stage 3 (git history).
 The Python packer (`build_stage1.py`, `build_launcher.py`) gave way to
@@ -341,6 +355,12 @@ Normal boot: FV mounted, no Dispatch → the launcher stays idle.
 Other Dispatch callers: `BootFromRemovableMedia`,
 `BuildMediaBootOptionList`, `PlatBdsStartPxeBoot`,
 `BdsLibConnectAllDriversToAllControllers`, `BdsLibConnectDevicePathEx`.
+
+EndOfDxe: `PlatformBdsInitSequence` signals it (the QcomBdsPlatform
+protocol's `SignalEndOfDxe`, `PlatformBdsSignalEndOfDxe` 0x15138)
+only after `PlatBdsLaunchDefaultApps`, which ends in
+`WaitForKeyAndShutdown` when ABL returns. So no boot of the headset
+signals it, and nothing installs DxeSmmReadyToLock.
 
 ## ABL (LinuxLoader)
 
@@ -1017,13 +1037,14 @@ ABL's uH setup.
   are no defaults on the partition: until history 13, entries got
   `\dtb` and `\cmdline`, and `\Image.lzma` with `\initrd` booted
   without an entry.
-- An `efi` entry: `LoadImage` from the read buffer without a device
-  path. With `FileDevicePath (XRBOOT handle, path)` DxeCore's
-  `CoreLoadImageCommon` 0x65dc gets Access Denied from the Security2
-  `FileAuthentication` handler (tried on the headset), so the boot
-  manager sets the child's `DeviceHandle` (XRBOOT) and `FilePath`
-  (a file path node, freed by `CoreUnloadAndCloseImage` 0x63a8)
-  itself; `options` become its UTF-16 `LoadOptions` (no `\cmdline`).
+- An `efi` entry: `LoadImage` with `FileDevicePath (XRBOOT handle,
+  path)`, so DxeCore reads the file and sets the child's
+  `DeviceHandle` and `FilePath`; `options` become its UTF-16
+  `LoadOptions` (no `\cmdline`). That needs EndOfDxe, which the boot
+  manager signals before its first entry (see Risks): before it,
+  `CoreLoadImageCommon` 0x65dc gets Access Denied for any file path
+  (history 11), and until history 23 the entries were loaded from a
+  buffer with `DeviceHandle` and `FilePath` set by hand.
 - Root of trust, once per boot: `vbmeta`'s public key gives the
   key digest (SHA-256 of the key) and the RoT digest (SHA-256 of the
   key and a zero byte), `com.android.build.boot.security_patch` the
@@ -1498,9 +1519,30 @@ backups in the same second, launcher lines of this boot only.
   known for that window except full power loss (unverified).
 - Image auth: SecurityStubDxe registers no handlers (both handler
   counts are never written). `Security2StubAuthenticate` only calls
-  `Defer3rdPartyImageLoad`, which allows any file on an FV2 handle.
-  Only DxeCore and SecurityStubDxe reference the Security arch
-  GUIDs. `CoreDispatcher` and `CoreStartImage` are stock EDK2.
+  `Defer3rdPartyImageLoad`, which allows a NULL path and any file on
+  an FV2 handle, other paths only after EndOfDxe (`mEndOfDxe`, set
+  by its `EndOfDxe` 0x18b4). Only DxeCore and SecurityStubDxe
+  reference the Security arch GUIDs. `CoreDispatcher` and
+  `CoreStartImage` are stock EDK2.
+- EndOfDxe listeners, in all modules of the uefi and abl FVs: that
+  callback, and DxeCore's `InstallMemoryAttributesTableOnEndOfDxe`
+  0x83a0 (rebuilds the memory attributes table, as ReadyToBoot did;
+  runtime drivers loaded later get no image record). DxeCore's
+  `DisableNullDetectionAtTheEndOfDxe` isn't registered
+  (`PcdNullPointerDetectionPropertyMask` 0); ABL references none of
+  these GUIDs. Both callbacks can run again (a nested XrBoot signals
+  it once more). Only SecurityStubDxe listens for
+  DxeSmmReadyToLock, and dead-loops if an image loaded between
+  EndOfDxe and it: never install it. XrBoot signals the event group
+  itself, not QcomBds's `SignalEndOfDxe`, which also sets
+  `mPlatformBdsStage` 7 (compared by `PlatformBdsMountSystemPartition`
+  and `PlatformBdsSecuritySetup`); its two measure-boot event groups
+  have no listeners.
+- QcomBds's `XnWrapperLib`, armed at ReadyToBoot (the quest path
+  signals it before Dispatch), wraps `AllocatePages`: EfiLoaderCode,
+  BootServicesCode and RuntimeServicesCode pages get XN cleared.
+  DxeCore's `PcdDxeNxMemoryProtectionPolicy` and
+  `PcdImageProtectionPolicy` are 0.
 - FP/SIMD is on in DXE (QcomBds `DebugPrint` saves q0-q7 too), so
   PrintLib varargs are fine.
 - Recovery from Android: `adb reboot erase_param_quest` (0x54) →
