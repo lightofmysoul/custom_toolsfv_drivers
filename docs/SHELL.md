@@ -34,7 +34,7 @@ initramfs/build_xrboot.py --busybox build/busybox/busybox --data --rootimg
 Leave out `--data` (and `--rootimg`) for a boot that doesn't touch
 `/data`. Copy `build/linux/XRBOOT` onto `XRBOOT`
 (`/dev/sde45`, for example mounted at `/efi`): a directory named
-after the kernel release with `Image.lzma`, `initrd` and `dtbs`, and
+after the kernel release with `linux`, `initrd` and `dtbs`, and
 the entries `loader/entries/shell-RELEASE.conf` and, with
 `--rootimg`, `ubuntu-RELEASE.conf`. Boot the shell once: its entry
 name in `\loader\oneshot`, or the menu (VolDown+Power).

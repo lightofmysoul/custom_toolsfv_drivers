@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 import argparse
-import lzma
 import os
 import pathlib
-import struct
 import subprocess
 import tempfile
 
@@ -14,7 +12,6 @@ ROOT = INIT_DIR.parent
 LINUX = ROOT / "build/linux"
 INIT_SOURCE = INIT_DIR / "init.c"
 LLVM = pathlib.Path(os.environ.get("CLANGDWARF_BIN", "/usr/lib/llvm/23/bin/"))
-LZMA_COMPRESS = ROOT / "tools/edk2/BaseTools/Source/C/bin/LzmaCompress"
 KERNEL_TREE = ROOT.parent / "opensource_drops/samsung_kernel"
 KERNEL_OPTIONS = "debian/cmdline"
 FAT_CAPACITY = 57035 * 4096
@@ -175,15 +172,6 @@ def initrd_entries(init, modules, late):
             ("init", 0o100755, init, (0, 0))]
 
 
-def compress(work, image):
-    packed = work / "Image.lzma"
-    run(LZMA_COMPRESS, "-e", "-o", packed, image)
-    data, original = packed.read_bytes(), image.read_bytes()
-    if struct.unpack_from("<Q", data, 5)[0] != len(original) or lzma.decompress(data, lzma.FORMAT_ALONE) != original:
-        raise SystemExit("LzmaCompress output does not round-trip")
-    return data
-
-
 def kernel_make(tree, out, *targets):
     run("make", "-s", "-C", tree, f"O={out}", "ARCH=arm64", "LLVM=1", "LLVM_IAS=1",
                "CROSS_COMPILE=aarch64-linux-gnu-", *targets)
@@ -215,7 +203,7 @@ def built_in_cmdline(out):
 def boot_entry(name, release, title, options, built_in):
     if len(f"{name}-{release}") >= MAX_ID:
         raise SystemExit(f"{name}-{release}: entry names and versions must stay under {MAX_ID} characters")
-    lines = [("title", title), ("version", release), ("linux", f"/{release}/Image.lzma"),
+    lines = [("title", title), ("version", release), ("linux", f"/{release}/linux"),
              ("initrd", f"/{release}/initrd"), ("devicetree", f"/{release}/{DT_DIR}"),
              *(("options", " ".join(group)) for group in options if group)]
     command_line = " ".join(word for group in options for word in group)
@@ -232,7 +220,7 @@ def boot_entry(name, release, title, options, built_in):
 
 def main():
     parser = argparse.ArgumentParser(description="Build a tree for the XRBOOT partition (the FAT filesystem on "
-                                                 "sde45): RELEASE/Image.lzma, initrd and dtbs of a galaxyxr_defconfig "
+                                                 "sde45): RELEASE/linux (vmlinuz.efi), initrd and dtbs of a galaxyxr_defconfig "
                                                  "kernel and Boot Loader Spec entries for them in loader/entries")
     parser.add_argument("--kernel-tree", type=pathlib.Path, default=KERNEL_TREE)
     parser.add_argument("--kernel-out", type=pathlib.Path, help="kernel build directory (default: TREE/out/galaxyxr)")
@@ -263,6 +251,9 @@ def main():
         raise SystemExit("--rootimg: the kernel command line can't carry spaces or quotes")
 
     release = (out / "include/config/kernel.release").read_text().strip()
+    if "CONFIG_EFI_ZBOOT=y" not in (out / ".config").read_text().splitlines():
+        raise SystemExit(f"{out}: XrBoot needs a CONFIG_EFI_ZBOOT kernel")
+    kernel = (out / "arch/arm64/boot/vmlinuz.efi").read_bytes()
     dtbs = device_trees(out)
     built_in = built_in_cmdline(out)
     options = [kernel_options(args.kernel_tree), args.append]
@@ -291,12 +282,11 @@ def main():
                        *((MODULE_DIR + name, 0o100644, files[MODULE_DIR + name], (0, 0)) for name in shipped)])
         packed_initrd = subprocess.run(["zstd", "-19", "-q", "-c"], input=initrd, capture_output=True,
                                        check=True).stdout
-        kernel = compress(work, out / "arch/arm64/boot/Image")
 
     entries = {"shell": ("USB shell", options)} if args.busybox else {"log": ("Kernel log", options)}
     if args.rootimg:
         entries["ubuntu"] = ("Ubuntu", [*options, [f"rd.galaxyxr.rootimg={args.rootimg}"]])
-    tree = {f"{release}/Image.lzma": kernel, f"{release}/initrd": packed_initrd,
+    tree = {f"{release}/linux": kernel, f"{release}/initrd": packed_initrd,
             **{f"{release}/{name}": data for name, data in dtbs.items()},
             **{f"loader/entries/{name}-{release}.conf": boot_entry(name, release, *entry, built_in)
                for name, entry in entries.items()}}
@@ -306,6 +296,7 @@ def main():
     for name in ("log", "shell", "ubuntu"):
         if name not in entries:
             (args.output / f"loader/entries/{name}-{release}.conf").unlink(missing_ok=True)
+    (args.output / release / "Image.lzma").unlink(missing_ok=True)
     for path in (args.output / release / DT_DIR).glob("*"):
         if f"{release}/{DT_DIR}/{path.name}" not in tree:
             path.unlink()
