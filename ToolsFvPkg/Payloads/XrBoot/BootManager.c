@@ -7,10 +7,10 @@
 #define ENTRY_SUFFIX      L".conf"
 #define MAX_ENTRIES       32
 #define MAX_INITRDS       4
-#define MAX_ID            64
+#define MAX_ID            256
 #define MAX_PATH          128
 #define MAX_TEXT          96
-#define MAX_ONESHOT       64
+#define MAX_ONESHOT       MAX_ID
 #define MAX_COMMAND_LINE  2048
 #define INFO_SIZE         (SIZE_OF_EFI_FILE_INFO + 512)
 #define ONESHOT_ANDROID   "android"
@@ -621,7 +621,6 @@ LoadEntries (
   EFI_FILE_INFO      *Info;
   BOOT_ENTRY         *Entry;
   CHAR8              Id[MAX_ID];
-  CHAR16             Path[MAX_PATH];
   UINTN              Size;
   CHAR8              *Text;
   EFI_STATUS         Status;
@@ -660,8 +659,7 @@ LoadEntries (
     Entry = &Entries[*Count];
     ZeroMem (Entry, sizeof (*Entry));
     AsciiStrCpyS (Entry->Id, sizeof (Entry->Id), Id);
-    UnicodeSPrint (Path, sizeof (Path), L"%s\\%s", ENTRIES_DIR, Info->FileName);
-    if (EFI_ERROR (ReadFile (Root, Path, (UINT8 **)&Text, &Size))) {
+    if (EFI_ERROR (ReadFile (Directory, Info->FileName, (UINT8 **)&Text, &Size))) {
       Log ("xrboot: entry %a: unreadable\n", Entry->Id);
       continue;
     }

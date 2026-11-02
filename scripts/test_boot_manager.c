@@ -22,6 +22,7 @@
 #define MAX_PARTS   4
 #define LOG_SIZE    65536
 #define BLOCK_SIZE  4096
+#define FAT_PATH    260
 
 EFI_GUID  gEfiBlockIoProtocolGuid          = EFI_BLOCK_IO_PROTOCOL_GUID;
 EFI_GUID  gEfiSimpleFileSystemProtocolGuid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
@@ -692,6 +693,11 @@ FileOpen (
   }
 
   if (snprintf (Path, sizeof (Path), "%s/%s", (Name[0] == '/') ? mRoot : Parent->Path, Name + (Name[0] == '/')) >= (int)sizeof (Path)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  // EnhancedFatDxe counts X: and the NUL in its 260-character path limit
+  if (strlen ("X:") + strlen (Path) - strlen (mRoot) + 1 > FAT_PATH) {
     return EFI_INVALID_PARAMETER;
   }
 
@@ -1432,7 +1438,7 @@ WriteEntry (
   const char  *Body
   )
 {
-  char  Name[256];
+  char  Name[512];
   char  Text[MAX_COMMAND_LINE * 2];
 
   snprintf (Name, sizeof (Name), "loader/entries/%s.conf", Id);
@@ -1823,6 +1829,9 @@ TestLimits (
   BOOLEAN     Started;
   EFI_STATUS  Status;
   char        Id[32];
+  char        Long[FAT_PATH];
+  char        Text[FAT_PATH + 16];
+  size_t      Longest;
   int         Index;
 
   NewRoot ();
@@ -1868,6 +1877,33 @@ TestLimits (
   WriteText ("loader/loader.conf", "default removed-kernel\n");
   Run ("stale default", &Started);
   CHECK (Started && (mBootCount == 1) && (strstr (mLog, "default removed-kernel: no such entry, using good") != NULL), "stale default: log %s", mLog);
+
+  Longest = FAT_PATH - sizeof ("X:\\loader\\entries\\.conf");
+  NewRoot ();
+  WriteText ("k", "K");
+  WriteText ("long", "KLONG");
+  memset (Long, 'a', Longest);
+  Long[Longest] = '\0';
+  WriteEntry (Long, "linux /long\n");
+  WriteEntry ("short", "linux /k\n");
+  snprintf (Text, sizeof (Text), "%s\n", Long);
+  WriteText ("loader/oneshot", Text);
+  Run ("longest name one-shot", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Kernel, "KLONG") == 0), "longest name one-shot: booted %s", mBoots[0].Kernel);
+
+  mBootCount = 0;
+  snprintf (Text, sizeof (Text), "default %s\n", Long);
+  WriteText ("loader/loader.conf", Text);
+  Run ("longest name default", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Kernel, "KLONG") == 0), "longest name default: booted %s", mBoots[0].Kernel);
+
+  NewRoot ();
+  WriteText ("k", "K");
+  memset (Long, 'a', Longest + 1);
+  Long[Longest + 1] = '\0';
+  WriteEntry (Long, "linux /k\n");
+  Run ("name over the path limit", &Started);
+  CHECK (!Started && (strstr (mLog, ": unreadable") != NULL), "name over the path limit: log %s", mLog);
 }
 
 STATIC

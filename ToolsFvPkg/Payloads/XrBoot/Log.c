@@ -15,7 +15,7 @@ Log (
   )
 {
   VA_LIST  Marker;
-  CHAR16   Line[160];
+  CHAR16   Line[512];
 
   if (gST->ConOut == NULL) {
     return;
