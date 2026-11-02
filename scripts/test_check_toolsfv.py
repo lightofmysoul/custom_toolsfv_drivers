@@ -175,6 +175,46 @@ def pe_imports(work):
     return patched_driver(work, 120, "<II", 0x1000, 0x28)
 
 
+def pe_cases():
+    stock = STOCK_DRIVER.read_bytes()
+    pe = struct.unpack_from("<I", stock, 0x3C)[0]
+    optional = pe + 24
+    table = optional + struct.unpack_from("<H", stock, pe + 20)[0]
+    data_section = next(table + 40 * index for index in range(struct.unpack_from("<H", stock, pe + 6)[0])
+                        if struct.unpack_from("<I", stock, table + 40 * index + 36)[0] & 0x80000000)
+    reloc_offset = struct.unpack_from("<I", stock, data_section + 20)[0] + 0x100
+    reloc_rva = struct.unpack_from("<I", stock, data_section + 12)[0] + 0x100
+    debug = struct.unpack_from("<I", stock, optional + 112 + 48)[0]
+    image_size = struct.unpack_from("<I", stock, optional + 56)[0]
+
+    def patched(*edits):
+        data = bytearray(stock)
+        for offset, fmt, value in edits:
+            struct.pack_into(fmt, data, offset, value)
+        return bytes(data)
+
+    def relocation(second):
+        return patched((optional + 152, "<I", reloc_rva), (optional + 156, "<I", 12),
+                       (reloc_offset, "<I", 0x1000), (reloc_offset + 4, "<I", 12),
+                       (reloc_offset + 8, "<H", 0xA008), (reloc_offset + 10, "<H", second))
+
+    return [
+        ("not PE", b"\x7fELF" + bytes(200), "MZ"),
+        ("x64", patched((pe + 4, "<H", 0x8664)), "AArch64"),
+        ("runtime driver", patched((optional + 68, "<H", 12)), "subsystem"),
+        ("truncated optional header", stock[:optional + 0x50], "optional header truncated"),
+        ("truncated section data", stock[:len(stock) // 2], "outside the file"),
+        ("entry in a data section", patched((optional + 16, "<I", reloc_rva)), "entry point"),
+        ("17 data directories", patched((optional + 108, "<I", 17)), "data directory count"),
+        ("overlapping sections", patched((data_section + 12, "<I", struct.unpack_from("<I", stock, table + 12)[0])),
+         "overlap"),
+        ("relocation type 3", relocation(0x3010), "relocation type 3"),
+        ("unterminated CodeView name", patched((debug + 16, "<I", 16)), "CodeView"),
+        ("unaligned SizeOfImage", patched((optional + 56, "<I", image_size - 0x100)), "SizeOfImage"),
+        ("valid DIR64 relocation", relocation(0), None),
+    ]
+
+
 def depex_after(work):
     depex = section(check.SEC_DEPEX, b"\x06\x01" + bytes(16) + b"\x08")
     pe32 = section(check.SEC_PE32, STOCK_DRIVER.read_bytes())
@@ -308,6 +348,11 @@ def main():
             ok = any(lvl == level and text in msg for lvl, msg in bad)
         failed += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {builder.__name__}: {bad[:3] if not ok or level else 'clean'}")
+    for name, data, text in pe_cases():
+        problem = check.check_pe32(data)
+        ok = bool(problem) and text in problem if text else problem is None
+        failed += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} PE32 {name}: {problem or 'clean'}")
     sys.exit(1 if failed else 0)
 
 
