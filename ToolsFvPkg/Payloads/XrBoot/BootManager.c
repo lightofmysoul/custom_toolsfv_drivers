@@ -445,13 +445,16 @@ CompareEntries (
     }
 
     Order = AsciiStrCmp (Left->SortKey, Right->SortKey);
+    if (Order == 0) {
+      Order = CompareVersions (Right->Version, Left->Version);
+    }
+
     if (Order != 0) {
       return Order;
     }
   }
 
-  Order = CompareVersions (Right->Version, Left->Version);
-  return (Order != 0) ? Order : CompareVersions (Right->Id, Left->Id);
+  return CompareVersions (Right->Id, Left->Id);
 }
 
 STATIC

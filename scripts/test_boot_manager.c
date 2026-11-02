@@ -1499,6 +1499,22 @@ TestDefaultNewest (
   CHECK (Started && (strcmp (mBoots[0].Kernel, "KB") == 0), "sort-key: booted %s", mBoots[0].Kernel);
 
   NewRoot ();
+  WriteText ("ka", "KA");
+  WriteText ("kb", "KB");
+  WriteEntry ("a", "version 6.1\nlinux ka\n");
+  WriteEntry ("b", "version 5.10\nlinux kb\n");
+  Run ("no sort-key", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Kernel, "KB") == 0), "no sort-key: booted %s", mBoots[0].Kernel);
+
+  NewRoot ();
+  WriteText ("ka", "KA");
+  WriteText ("kb", "KB");
+  WriteEntry ("a", "sort-key ubuntu\nversion 6.1\nlinux ka\n");
+  WriteEntry ("b", "sort-key ubuntu\nversion 5.10\nlinux kb\n");
+  Run ("same sort-key", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Kernel, "KA") == 0), "same sort-key: booted %s", mBoots[0].Kernel);
+
+  NewRoot ();
   WriteText ("rc", "KRC");
   WriteText ("final", "KFINAL");
   WriteEntry ("linux-6.12~rc1", "version 6.12~rc1\nlinux /rc\n");
@@ -1641,7 +1657,7 @@ TestMenu (
   WriteEntry ("shell-2", "title Shell\nversion 2\nlinux /k\n");
   WriteText ("loader/oneshot", "menu");
   Run ("menu titles", &Started);
-  CHECK ((mMenuCount == 4) && (strcmp (mMenuItems[0], "Ubuntu (2)") == 0) && (strcmp (mMenuItems[1], "Shell") == 0) && (strcmp (mMenuItems[2], "Ubuntu (1)") == 0), "menu titles: %s, %s, %s", mMenuItems[0], mMenuItems[1], mMenuItems[2]);
+  CHECK ((mMenuCount == 4) && (strcmp (mMenuItems[0], "Ubuntu (2)") == 0) && (strcmp (mMenuItems[1], "Ubuntu (1)") == 0) && (strcmp (mMenuItems[2], "Shell") == 0), "menu titles: %s, %s, %s", mMenuItems[0], mMenuItems[1], mMenuItems[2]);
 }
 
 STATIC
