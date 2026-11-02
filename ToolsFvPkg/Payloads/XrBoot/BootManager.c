@@ -5,6 +5,7 @@
 #define ENTRIES_DIR       L"\\loader\\entries"
 #define ONESHOT_FILE      L"\\loader\\oneshot"
 #define ENTRY_SUFFIX      L".conf"
+#define ARCHITECTURE      "aa64"
 #define MAX_ENTRIES       32
 #define MAX_INITRDS       4
 #define MAX_ID            256
@@ -282,6 +283,9 @@ ParseEntry (
       Valid = CopyPath (Entry->Efi, Value);
     } else if (AsciiStrCmp (Key, "options") == 0) {
       Valid = AppendOptions (Entry->Options, Value);
+    } else if ((AsciiStrCmp (Key, "architecture") == 0) && (AsciiStriCmp (Value, ARCHITECTURE) != 0)) {
+      Log ("xrboot: entry %a: architecture %a, not " ARCHITECTURE "\n", Entry->Id, Value);
+      return EFI_UNSUPPORTED;
     }
 
     if (!Valid) {

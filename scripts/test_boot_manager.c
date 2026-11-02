@@ -1717,6 +1717,19 @@ TestEntryContents (
   CHECK (strstr (mLog, "1 entries") != NULL, "bad entries: count");
 
   NewRoot ();
+  WriteText ("kx", "KX");
+  WriteText ("ka", "KA");
+  WriteEntry ("fedora-x64", "title Fedora\nsort-key fedora\nversion 6.12\narchitecture x64\nlinux /kx\n");
+  WriteEntry ("fedora-aa64", "title Fedora\nsort-key fedora\nversion 6.11\narchitecture AA64\nlinux /ka\n");
+  Run ("architecture", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Kernel, "KA") == 0), "architecture: booted %s", mBoots[0].Kernel);
+  CHECK (strstr (mLog, "entry fedora-x64: architecture x64, not aa64") != NULL, "architecture: log %s", mLog);
+
+  WriteText ("loader/oneshot", "menu");
+  Run ("architecture menu", &Started);
+  CHECK ((mMenuCount == 2) && (strcmp (mMenuItems[0], "Fedora") == 0), "architecture menu: %zu items, first %s", (size_t)mMenuCount, mMenuItems[0]);
+
+  NewRoot ();
   WriteEntry ("broken", "linux /missing\n");
   WriteEntry ("tool", "efi /tool.efi\noptions -v x\n");
   WriteText ("tool.efi", "MZtool");
