@@ -2,3 +2,7 @@
 	path = tools/edk2
 	url = https://github.com/tianocore/edk2.git
 	shallow = true
+[submodule "tools/dosfstools"]
+	path = tools/dosfstools
+	url = https://github.com/dosfstools/dosfstools.git
+	shallow = true
