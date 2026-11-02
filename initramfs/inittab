@@ -1,6 +1,0 @@
-::sysinit:/bin/busybox sh /toolsfv/rc
-::respawn:/bin/telnetd -F -l /bin/sh
-::respawn:/bin/tcpsvd 0.0.0.0 2323 /bin/sh -c "exec /bin/sh 2>&1"
-::respawn:/bin/tcpsvd 0.0.0.0 2324 /bin/script -q -c "/bin/sh -i" /dev/null
-::restart:/bin/switch_root /newroot /usr/lib/systemd/systemd
-::shutdown:/bin/busybox sh /toolsfv/rc stop

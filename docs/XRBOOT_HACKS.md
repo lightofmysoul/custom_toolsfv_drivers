@@ -38,7 +38,7 @@ of our boots (normal ones, no UART jig, never `recovery` or a charger
 boot). The kernel tree's `debian/cmdline` keeps those that change
 something; the kernel package installs it as
 `/usr/lib/linux-image-RELEASE/cmdline` and
-`initramfs/build_xrboot.py` writes it into its entries:
+crappy_mini_initramfs's `build_initramfs.py` writes it into its entries:
 
 | Option | Reader | ABL's source | Ours |
 |---|---|---|---|

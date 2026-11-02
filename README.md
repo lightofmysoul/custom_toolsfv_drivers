@@ -22,10 +22,6 @@ Research notes, internals and history: [docs/RESEARCH.md](docs/RESEARCH.md).
 - Build host: the `tools/edk2` submodule, clang and lld of the same
   LLVM version, Python 3, `make`; `uefiextract` for a full image
   check.
-- For `XRBOOT` also `llvm-strip` of that LLVM, `lz4`, `zstd`,
-  `fdtget` (dtc) and `tar` with xz and bzip2, and internet access
-  once: `initramfs/build_busybox.py` downloads busybox and Bootlin's
-  musl toolchain.
 
 ## Build
 
@@ -163,23 +159,9 @@ one-shot `android` and resets instead of returning.
 sudo ./tefi.py --install XrBootPayload.efi
 ```
 
-`initramfs/build_xrboot.py` makes a tree to copy onto `XRBOOT`
-from a `galaxyxr_defconfig` build of the Samsung kernel tree in
-`out/galaxyxr`: `RELEASE/Image.lzma`, `initrd` and `dtbs` (the
-build's base trees and board overlays; `RELEASE` is the kernel
-release) and an entry for them in `loader/entries`. Its command line
-is the kernel's own options (the kernel tree's `debian/cmdline`),
-short enough that XrBoot's own and `CONFIG_CMDLINE` fit in the
-kernel's 2047 characters. The initrd's `/init`
-loads the first-stage modules, writes the kernel log to
-`logfs:\kernel.log` and reboots, which boots it again: hold VolUp
-for a normal boot and `--uninstall` there. With busybox it gives a
-shell over USB instead, and
-`--rootimg` adds an entry that boots Ubuntu from `/data`, see
-[docs/SHELL.md](docs/SHELL.md). Which modules load when comes from
-the kernel tree (`Documentation/galaxyxr/samsung-build`), as in
-Qualcomm's build: `modules.list.anorak` in the first stage, all others
-in the second, none of `modules.vendor_blocklist.anorak`.
+[crappy_mini_initramfs](../dev/crappy_mini_initramfs) builds a
+kernel, initrd and entries for `XRBOOT` that give a shell over USB or
+boot Ubuntu from `/data`.
 
 ## Uninstall
 
@@ -225,8 +207,7 @@ there), so the boot still ends in Linux.
 fakes (needs `dtc`; the vbmeta part reads the `vbmeta` and `dtbo`
 partitions and `androidboot.vbmeta.digest` from `/proc/bootconfig`,
 this firmware's in `testdata/azci/`) and the checker against its test
-images. `initramfs/test_init.py` tests `/init` (needs user namespaces
-and `strace`).
+images.
 
 On the headset (copies and loop devices only):
 
