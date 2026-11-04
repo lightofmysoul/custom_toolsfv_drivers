@@ -30,6 +30,7 @@ stops calling the driver once it has been skipped via button presses
 |---|---|
 | `Hello` | prints a line and returns |
 | `GopProbe` | draws some squares in stereo mode and has interactive bars |
+| `UsbProbe` | starts the USB host controller and logs USB devices and volumes |
 | `Crash` | writes to address 0 |
 | `Hang` | loops forever |
 | `XrBoot` | boots Linux, see [XrBoot](docs/XrBoot.md) |

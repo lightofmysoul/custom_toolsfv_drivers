@@ -1591,3 +1591,38 @@ with it. It has no effect on boot. Retail: `qet_loaded = "0"`.
 schedule anything: QcomBds ignores them, and ABL's reason switch has
 no case for them (normal boot, reason cleared). Editing logfs stays
 the trigger.
+
+## USB host (UsbProbe)
+
+Tested with `ToolsFvPkg/Payloads/UsbProbe` on 2026-11-04. The USB-C
+port doesn't charge the headset (it has an external battery).
+
+- PD controller: S2MM006 on I2C instance 11, address 0x33, 16-bit
+  register offsets (as `Ccic.efi`). UEFI never sets its role
+  (`Ccic.efi` only reads FW_ID). Linux resets it at shutdown, so it
+  usually comes up sink-only (CC_CTRL1 0x80), which can't see a USB
+  device: both sides pull CC down. A PC shows as attached at once.
+  Once it kept Linux's 0x8E (dual role, try sink) and the attach.
+- After switching to 0x8E, an attached device makes it request VBUS
+  (CC_STATUS2 bit 2) in ~400 ms. CC_STATUS1 reads 0x02 (attach, no
+  role yet) from ~70 ms.
+- VBUS: UsbPwrCtrl is Unsupported here. Like Linux: TLMM GPIO 174
+  (discharge) and 108 (OTG buck) high, 1 ms, 107 (OTG switch) high.
+  Off in reverse, then 174 low for 120 ms.
+- Host: UsbConfigDxe locks core 0 to device mode. Clear `ModeLocked`
+  (core record RVA 0x14378 + 0xE0), then `StartController(0, host)`:
+  xHCI at `Pci(0x80,0x0)`, and the firmware connects mass storage,
+  partitions and FAT by itself.
+- Times from the probe start: two sticks' volumes at 352 and 672 ms
+  (290 and 610 ms after host start), ~20 and ~37 MB/s; nothing
+  1.04 s; PC 23 ms. RayNeo glasses (full-speed HID) enumerated 580 ms
+  after host start, a MediaTek Wi-Fi adapter (SuperSpeed, xHCI
+  port 1) connected after 116 ms. Only FAT mounts: of a stick with an
+  Ubuntu ISO, just its ESP.
+- The firmware's USB bus driver drops audio devices: the Rokid Max
+  (audio + HID + CDC) fails on its 9-byte isochronous endpoint
+  descriptor (`UsbCreateDesc: met mal-format descriptor`, then
+  `UsbEnumNewDevRootHub: dropping audio device on port 0`). Same for
+  the DualSense (high-speed audio + HID), which connected only
+  0.92 s after host start. Firmware USB messages show up in
+  `/proc/last_kmsg`.
