@@ -30,6 +30,29 @@ HasLabel (
 }
 
 EFI_STATUS
+OpenHandleFileSystem (
+  IN  EFI_HANDLE         Handle,
+  IN  CONST CHAR16       *Label OPTIONAL,
+  OUT EFI_FILE_PROTOCOL  **Root
+  )
+{
+  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL  *FileSystem;
+  EFI_STATUS                       Status;
+
+  Status = gBS->HandleProtocol (Handle, &gEfiSimpleFileSystemProtocolGuid, (VOID **)&FileSystem);
+  if (!EFI_ERROR (Status)) {
+    Status = FileSystem->OpenVolume (FileSystem, Root);
+  }
+
+  if (!EFI_ERROR (Status) && (Label != NULL) && !HasLabel (*Root, Label)) {
+    (*Root)->Close (*Root);
+    Status = EFI_NOT_FOUND;
+  }
+
+  return Status;
+}
+
+EFI_STATUS
 OpenFileSystem (
   IN  CONST CHAR16       *Partition OPTIONAL,
   IN  CONST CHAR16       *Label OPTIONAL,
@@ -37,12 +60,11 @@ OpenFileSystem (
   OUT EFI_FILE_PROTOCOL  **Root
   )
 {
-  EFI_HANDLE                       *Handles;
-  UINTN                            Count;
-  UINTN                            Index;
-  EFI_PARTITION_ENTRY              *Entry;
-  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL  *FileSystem;
-  EFI_STATUS                       Status;
+  EFI_HANDLE           *Handles;
+  UINTN                Count;
+  UINTN                Index;
+  EFI_PARTITION_ENTRY  *Entry;
+  EFI_STATUS           Status;
 
   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &Count, &Handles);
   if (EFI_ERROR (Status)) {
@@ -58,12 +80,7 @@ OpenFileSystem (
     }
 
     gBS->ConnectController (Handles[Index], NULL, NULL, TRUE);
-    if (EFI_ERROR (gBS->HandleProtocol (Handles[Index], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&FileSystem)) ||
-        EFI_ERROR (FileSystem->OpenVolume (FileSystem, Root)))
-    {
-      *Root = NULL;
-    } else if ((Label != NULL) && !HasLabel (*Root, Label)) {
-      (*Root)->Close (*Root);
+    if (EFI_ERROR (OpenHandleFileSystem (Handles[Index], Label, Root))) {
       *Root = NULL;
     } else if (Device != NULL) {
       *Device = Handles[Index];

@@ -27,6 +27,7 @@ DOSFS_CFLAGS   := -std=c23 -O2 -Wall -Wextra -Wno-sign-compare -Wno-missing-fiel
                   -I build/dosfstools -I $(DOSFSTOOLS)/blkdev
 
 export CLANGDWARF_BIN ?= /usr/lib/llvm/23/bin/
+XRBOOT_USB ?= TRUE
 export PYTHONDONTWRITEBYTECODE := 1
 
 .PHONY: all edk2 check test
@@ -38,7 +39,7 @@ $(EDK2_BIN)/GenFv:
 
 edk2: | $(EDK2_BIN)/GenFv
 	WORKSPACE=$(CURDIR) PACKAGES_PATH=$(CURDIR):$(EDK2) EDK_TOOLS_PATH=$(EDK2)/BaseTools CONF_PATH=$(EDK2)/Conf \
-		bash -c '. $(EDK2)/edksetup.sh >/dev/null && build -q -a AARCH64 -t CLANGDWARF -b RELEASE -p ToolsFvPkg/ToolsFvPkg.dsc'
+		bash -c '. $(EDK2)/edksetup.sh >/dev/null && build -q -a AARCH64 -t CLANGDWARF -b RELEASE -p ToolsFvPkg/ToolsFvPkg.dsc -D XRBOOT_USB=$(XRBOOT_USB)'
 
 $(IMAGE): edk2
 	@test $$(stat -c %s $(FV)) -le $(PARTITION_SIZE) || { echo "$(FV) does not fit the partition"; exit 1; }

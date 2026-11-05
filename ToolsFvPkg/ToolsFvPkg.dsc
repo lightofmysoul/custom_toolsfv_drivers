@@ -8,6 +8,7 @@
   BUILD_TARGETS           = RELEASE
   SKUID_IDENTIFIER        = DEFAULT
   FLASH_DEFINITION        = ToolsFvPkg/ToolsFvPkg.fdf
+  DEFINE XRBOOT_USB       = TRUE
 
 !include MdePkg/MdeLibs.dsc.inc
 
@@ -36,4 +37,8 @@
   ToolsFvPkg/Payloads/XrBoot/XrBoot.inf {
     <LibraryClasses>
       NULL|MdeModulePkg/Library/LzmaCustomDecompressLib/LzmaCustomDecompressLib.inf
+!if $(XRBOOT_USB) == TRUE
+    <BuildOptions>
+      *_*_*_CC_FLAGS = -DXRBOOT_USB
+!endif
   }

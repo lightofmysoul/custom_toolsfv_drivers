@@ -179,12 +179,56 @@ LogMemoryMap (
   );
 
 EFI_STATUS
+OpenHandleFileSystem (
+  IN  EFI_HANDLE         Handle,
+  IN  CONST CHAR16       *Label OPTIONAL,
+  OUT EFI_FILE_PROTOCOL  **Root
+  );
+
+EFI_STATUS
 OpenFileSystem (
   IN  CONST CHAR16       *Partition OPTIONAL,
   IN  CONST CHAR16       *Label OPTIONAL,
   OUT EFI_HANDLE         *Device OPTIONAL,
   OUT EFI_FILE_PROTOCOL  **Root
   );
+
+#ifdef XRBOOT_USB
+
+EFI_STATUS
+OpenUsbFileSystem (
+  IN  CONST CHAR16       *Label,
+  OUT EFI_HANDLE         *Device,
+  OUT EFI_FILE_PROTOCOL  **Root
+  );
+
+VOID
+StopUsb (
+  VOID
+  );
+
+#else
+
+STATIC inline
+EFI_STATUS
+OpenUsbFileSystem (
+  IN  CONST CHAR16       *Label,
+  OUT EFI_HANDLE         *Device,
+  OUT EFI_FILE_PROTOCOL  **Root
+  )
+{
+  return EFI_UNSUPPORTED;
+}
+
+STATIC inline
+VOID
+StopUsb (
+  VOID
+  )
+{
+}
+
+#endif
 
 EFI_STATUS
 ReadFile (

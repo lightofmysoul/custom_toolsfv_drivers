@@ -3,7 +3,7 @@
 XrBoot is a UEFI application that acts as a
 [BLS](https://uapi-group.org/specifications/specs/boot_loader_specification/)-compatible
 bootloader, which can boot Linux kernels from a FAT partition with
-the `XRBOOT` label.
+the `XRBOOT` label on internal storage or on a USB drive.
 
 It supports a graphical menu, one-shot boots and a fallback to Android
 when there is nothing to load.

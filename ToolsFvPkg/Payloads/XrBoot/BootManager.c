@@ -936,9 +936,13 @@ StartEfiEntry (
   EFI_LOADED_IMAGE_PROTOCOL  *Loaded;
   CHAR16                     *Options;
   UINTN                      Length;
+  EFI_TPL                    OldTpl;
   EFI_STATUS                 Status;
 
+  // on a USB drive, unplug frees the device path at TPL_CALLBACK
+  OldTpl   = gBS->RaiseTPL (TPL_CALLBACK);
   FilePath = FileDevicePath (mLoaderDevice, Entry->Efi);
+  gBS->RestoreTPL (OldTpl);
   if (FilePath == NULL) {
     Log ("xrboot: entry %a: %s: %r\n", Entry->Id, Entry->Efi, EFI_OUT_OF_RESOURCES);
     return EFI_OUT_OF_RESOURCES;
@@ -1076,7 +1080,12 @@ RunBootManager (
   BOOLEAN            MenuWanted;
   EFI_STATUS         Status;
 
-  Status = OpenFileSystem (NULL, LOADER_LABEL, &mLoaderDevice, &Root);
+  MenuKeys = MenuKeysHeld ();
+  Status   = OpenUsbFileSystem (LOADER_LABEL, &mLoaderDevice, &Root);
+  if (EFI_ERROR (Status)) {
+    Status = OpenFileSystem (NULL, LOADER_LABEL, &mLoaderDevice, &Root);
+  }
+
   if (EFI_ERROR (Status)) {
     Log ("xrboot: XRBOOT partition: %r\n", Status);
     return Status;
@@ -1095,7 +1104,6 @@ RunBootManager (
     LoadEntries (Root, Entries, &Count);
   }
 
-  MenuKeys      = MenuKeysHeld ();
   MenuWanted    = MenuKeys;
   OneShotStatus = ReadOneShot (Root, OneShot);
   Log (
@@ -1159,5 +1167,6 @@ Done:
   }
 
   Root->Close (Root);
+  StopUsb ();
   return Status;
 }

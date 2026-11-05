@@ -22,6 +22,7 @@
   Overlay.c
   Platform.c
   Sha256.c
+  Usb.c
   Vbmeta.c
 
 [Packages]
@@ -45,6 +46,7 @@
   gEfiLoadFile2ProtocolGuid
   gEfiSimpleFileSystemProtocolGuid
   gEfiSimpleTextInputExProtocolGuid
+  gEfiUsbIoProtocolGuid
 
 [Guids]
   gEfiDxeServicesTableGuid

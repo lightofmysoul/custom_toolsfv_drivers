@@ -103,6 +103,7 @@ STATIC HYP_OVERLAY  mFakeHyp[MAX_HYP_OVERLAYS];
 STATIC UINTN        mFakeHypCount;
 STATIC EFI_STATUS   mFakeHypStatus;
 STATIC INT32        mFakeCcicActive;
+STATIC EFI_TPL      mFakeTpl = TPL_APPLICATION;
 STATIC BOOLEAN      mSplashSet;
 STATIC SPLASH_BUFFER_INFO  mSplash;
 STATIC int          mFailures;
@@ -1096,6 +1097,7 @@ FakeLoadImage (
 
   CHECK ((Source == NULL) && (Size == 0), "LoadImage: device path and a buffer");
   CHECK (mEndOfDxeSignals == 1, "LoadImage: device path after %d EndOfDxe signals", mEndOfDxeSignals);
+  CHECK (mFakeTpl == TPL_APPLICATION, "LoadImage: at TPL %d", (int)mFakeTpl);
   File = (FAKE_DEVICE_PATH *)Path;
   CHECK (File->Device == (EFI_HANDLE)&mPadEntry, "LoadImage: device %p", File->Device);
   Narrow (File->Name, Name, sizeof (Name));
@@ -1158,6 +1160,31 @@ FakeUnloadImage (
   }
 
   return EFI_SUCCESS;
+}
+
+STATIC
+EFI_TPL
+EFIAPI
+FakeRaiseTpl (
+  EFI_TPL  NewTpl
+  )
+{
+  EFI_TPL  OldTpl;
+
+  CHECK (NewTpl >= mFakeTpl, "RaiseTPL: %d below %d", (int)NewTpl, (int)mFakeTpl);
+  OldTpl   = mFakeTpl;
+  mFakeTpl = NewTpl;
+  return OldTpl;
+}
+
+STATIC
+VOID
+EFIAPI
+FakeRestoreTpl (
+  EFI_TPL  OldTpl
+  )
+{
+  mFakeTpl = OldTpl;
 }
 
 STATIC
@@ -2945,6 +2972,8 @@ main (
   mFakeBootServices.SignalEvent        = FakeSignalEvent;
   mFakeBootServices.CloseEvent         = FakeCloseEvent;
   mFakeBootServices.LocateProtocol     = FakeLocateProtocol;
+  mFakeBootServices.RaiseTPL           = FakeRaiseTpl;
+  mFakeBootServices.RestoreTPL         = FakeRestoreTpl;
   mFakeRuntimeServices.GetVariable     = FakeGetVariable;
 
   TestHelpers ();
