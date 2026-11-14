@@ -13,6 +13,8 @@
 #define SALES_CODE_OFFSET  0x1D0
 #define SALES_CODE_SIZE    4
 #define MAX_BOARD_OPTION   64
+#define DDR_DETAILS_SIZE   0xD8
+#define DDR_INFO_MIN_MAJOR 5
 
 typedef struct {
   UINT32    Version;
@@ -32,6 +34,28 @@ typedef struct {
   SEC_CCIC_CHECK_ACTIVE    CheckActive;
 } SEC_CCIC_PROTOCOL;
 
+typedef union {
+  struct {
+    UINT8    ManufacturerId;
+    UINT8    DeviceType;
+  }         Header;
+  UINT64    Raw[DDR_DETAILS_SIZE / sizeof (UINT64)];
+} DDR_DETAILS;
+
+typedef struct _DDR_INFO_PROTOCOL DDR_INFO_PROTOCOL;
+
+typedef
+EFI_STATUS
+(EFIAPI *DDR_INFO_GET_DETAILS)(
+  IN  DDR_INFO_PROTOCOL  *This,
+  OUT DDR_DETAILS        *Details
+  );
+
+struct _DDR_INFO_PROTOCOL {
+  UINT64                  Revision;
+  DDR_INFO_GET_DETAILS    GetDetails;
+};
+
 typedef struct {
   CONST CHAR8    *Text;
   UINTN          Length;
@@ -42,6 +66,7 @@ typedef struct {
 
 STATIC EFI_GUID  mQcomTokenSpaceGuid = QCOM_TOKEN_SPACE_GUID;
 STATIC EFI_GUID  mSecCcicGuid        = SEC_CCIC_PROTOCOL_GUID;
+STATIC EFI_GUID  mDdrInfoGuid        = DDR_INFO_PROTOCOL_GUID;
 
 STATIC
 BOOLEAN
@@ -465,4 +490,37 @@ UpdateSplashRegion (
     Info.FrameSize,
     (Error == 0) ? "set" : FdtStrerror (Error)
     );
+}
+
+VOID
+AddDdrDeviceType (
+  IN OUT VOID  *Fdt
+  )
+{
+  DDR_INFO_PROTOCOL  *DdrInfo;
+  DDR_DETAILS        Details;
+  UINT32             DeviceType;
+  INT32              Node;
+  INT32              Error;
+  EFI_STATUS         Status;
+
+  Status = gBS->LocateProtocol (&mDdrInfoGuid, NULL, (VOID **)&DdrInfo);
+  if (!EFI_ERROR (Status) && ((DdrInfo->Revision >> 16) < DDR_INFO_MIN_MAJOR)) {
+    Status = EFI_UNSUPPORTED;
+  }
+
+  if (!EFI_ERROR (Status)) {
+    ZeroMem (&Details, sizeof (Details));
+    Status = DdrInfo->GetDetails (DdrInfo, &Details);
+  }
+
+  if (EFI_ERROR (Status)) {
+    Log ("xrboot: DDR details: %r, no ddr_device_type\n", Status);
+    return;
+  }
+
+  DeviceType = CpuToFdt32 (Details.Header.DeviceType);
+  Node       = FdtPathOffset (Fdt, "/memory");
+  Error      = (Node >= 0) ? FdtSetProp (Fdt, Node, "ddr_device_type", &DeviceType, sizeof (DeviceType)) : Node;
+  Log ("xrboot: DDR type %u: %a\n", Details.Header.DeviceType, (Error == 0) ? "set" : FdtStrerror (Error));
 }

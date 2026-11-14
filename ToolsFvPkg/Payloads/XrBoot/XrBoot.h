@@ -57,6 +57,9 @@
 #define SEC_CCIC_PROTOCOL_GUID \
   { 0xBFAB1BE9, 0x653F, 0x4624, { 0xAE, 0x2D, 0x7B, 0x7F, 0x00, 0xCC, 0x91, 0xF3 } }
 
+#define DDR_INFO_PROTOCOL_GUID \
+  { 0x1A7C0EB8, 0x5646, 0x45F7, { 0xAB, 0x20, 0xEA, 0xE5, 0xDA, 0x46, 0x40, 0xA2 } }
+
 #define FDT_MAGIC           0xD00DFEED
 #define KM_DIGEST_SIZE      32
 #define SHA256_DIGEST_SIZE  32
@@ -411,6 +414,11 @@ AddUhRegions (
 
 VOID
 UpdateSplashRegion (
+  IN OUT VOID  *Fdt
+  );
+
+VOID
+AddDdrDeviceType (
   IN OUT VOID  *Fdt
   );
 

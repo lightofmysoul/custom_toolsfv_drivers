@@ -111,11 +111,13 @@ for:
 | A fragment whose target is missing is skipped | the same | | Gunyah stops disabling `/soc/qcom,wdt@17410000`, which this tree doesn't have |
 | `/reserved-memory/uh_heap_region` (0xB0200000, 0x40000) and `uh_guest_region` (0xB1000000, 0x1E00000) | `UhSetupAndReserveRegions`: a constant and uH command 4, which XrBoot doesn't send | the reserved-memory core | the kernel's tree reserves uH's memory |
 | `/reserved-memory/splash_region` `reg` (0xBFC00000, 0x7E90000 here) | UEFI's `DisplaySplashBufferInfo` | `msm_drm` (`sde_kms.c`) | the overlay has UEFI's frame buffers, or `msm_drm` takes them from the memory map |
+| `/memory` `ddr_device_type` (8, LPDDR5, here) | `GetDDRInfo`: the DDR info protocol's `GetDDRDetails`, when its major revision is above 4 | `of_fdt_get_ddrtype()`: `msm_video` (without it the probe fails), `msm_drm` (UBWC bank bit, bandwidth limits), the camera (UBWC settings), `msm_eva` | the drivers take the DDR type from SMEM |
 
 Left out: `kaslr_region` (ABL's KASLR record, nothing reads it),
-`/ddr-regions` and `/memory` `ddr_device_type` (no reader), `/memory`
-`reg` (the stub kernel takes RAM from the UEFI memory map) and
-`/chosen` (the stub writes it). ABL's partial goods, Demura and PLL
+`/ddr-regions` (only `mem-offline` reads them, not configured),
+`/memory` `reg` (the stub kernel takes RAM from the UEFI memory map)
+and `/chosen` (the stub writes it; ABL's `rng-seed` and `kaslr-seed`
+are zeros). ABL's partial goods, Demura and PLL
 code updates change nothing in this tree.
 
 ## Memory map and GOP

@@ -106,6 +106,9 @@ STATIC INT32        mFakeCcicActive;
 STATIC EFI_TPL      mFakeTpl = TPL_APPLICATION;
 STATIC BOOLEAN      mSplashSet;
 STATIC SPLASH_BUFFER_INFO  mSplash;
+STATIC BOOLEAN      mFakeDdrPresent;
+STATIC UINT8        mFakeDdrType;
+STATIC EFI_STATUS   mFakeDdrStatus;
 STATIC int          mFailures;
 
 #define CHECK(Condition, ...)  do { if (!(Condition)) { mFailures++; printf ("FAIL %s:%d: ", __FILE__, __LINE__); printf (__VA_ARGS__); printf ("\n"); } } while (0)
@@ -329,6 +332,7 @@ StatusName (
   switch (Status) {
     case EFI_SUCCESS: return "Success";
     case EFI_NOT_FOUND: return "Not Found";
+    case EFI_DEVICE_ERROR: return "Device Error";
     case EFI_INVALID_PARAMETER: return "Invalid Parameter";
     case EFI_UNSUPPORTED: return "Unsupported";
     case EFI_ACCESS_DENIED: return "Access Denied";
@@ -569,6 +573,21 @@ STATIC SEC_CCIC_PROTOCOL  mFakeCcic = { NULL, NULL, FakeCcicCheckActive };
 STATIC
 EFI_STATUS
 EFIAPI
+FakeDdrGetDetails (
+  IN  DDR_INFO_PROTOCOL  *This,
+  OUT DDR_DETAILS        *Details
+  )
+{
+  memset (Details, 0xA5, DDR_DETAILS_SIZE);
+  Details->Header.DeviceType = mFakeDdrType;
+  return mFakeDdrStatus;
+}
+
+STATIC DDR_INFO_PROTOCOL  mFakeDdrInfo = { 0x50000, FakeDdrGetDetails };
+
+STATIC
+EFI_STATUS
+EFIAPI
 FakeLocateProtocol (
   IN  EFI_GUID  *Protocol,
   IN  VOID      *Registration OPTIONAL,
@@ -577,6 +596,11 @@ FakeLocateProtocol (
 {
   if ((memcmp (Protocol, &mSecCcicGuid, sizeof (*Protocol)) == 0) && (mFakeCcicActive >= 0)) {
     *Interface = &mFakeCcic;
+    return EFI_SUCCESS;
+  }
+
+  if ((memcmp (Protocol, &mDdrInfoGuid, sizeof (*Protocol)) == 0) && mFakeDdrPresent) {
+    *Interface = &mFakeDdrInfo;
     return EFI_SUCCESS;
   }
 
@@ -1421,6 +1445,10 @@ NewRoot (
   mFakeHypStatus   = EFI_SUCCESS;
   mFakeCcicActive  = -1;
   mSplashSet       = FALSE;
+  mFakeDdrPresent  = FALSE;
+  mFakeDdrType     = 8;
+  mFakeDdrStatus   = EFI_SUCCESS;
+  mFakeDdrInfo.Revision = 0x50000;
   WriteDtb ("dtb", "basedtb");
 }
 
@@ -2144,6 +2172,7 @@ WriteBase (
     sizeof (Source),
     "/dts-v1/;\n/ {\n\tmodel = \"%s\";\n\tcompatible = \"qcom,base\";\n\tqcom,msm-id = <%s>;\n\tqcom,board-id = <0 0>;\n"
     "\t#address-cells = <2>;\n\t#size-cells = <2>;\n\tchosen { };\n"
+    "\tmemory { device_type = \"memory\"; reg = <0 0 0 0>; };\n"
     "\treserved-memory { #address-cells = <2>; #size-cells = <2>; ranges; };\n"
     "\tsoc: soc { timer: timer { }; };\n};\n",
     Model,
@@ -2285,11 +2314,23 @@ TestDeviceTree (
   static const UINT8  UhHeap[16] = { 0, 0, 0, 0, 0xB0, 0x20, 0, 0, 0, 0, 0, 0, 0, 0x04, 0, 0 };
   static const UINT8  Splash[16] = { 0, 0, 0, 0, 0x9F, 0xC0, 0, 0, 0, 0, 0, 0, 0x07, 0xE9, 0, 0 };
   static const UINT8  Base[4]    = { 0, 0, 0x02, 0x25 };
+  static const UINT8  DdrType[4] = { 0, 0, 0, 8 };
   static const struct {
     UINT32        Revision;
     const char    *Model;
   } Revisions[] = {
     { 22, "Board 0x20026 22" }, { 21, "Board 0x20026 21" }, { 25, "Board 0x20026 25" }, { 40, "Board 0x20026 25" }
+  };
+  static const struct {
+    const char    *Name;
+    BOOLEAN       Present;
+    UINT64        Revision;
+    EFI_STATUS    Status;
+    const char    *Log;
+  } DdrCases[] = {
+    { "DDR info revision 4", TRUE,  0x4FFFF, EFI_SUCCESS,      "DDR details: Unsupported, no ddr_device_type" },
+    { "no DDR info",         FALSE, 0x50000, EFI_SUCCESS,      "DDR details: Not Found, no ddr_device_type"   },
+    { "DDR details fail",    TRUE,  0x50000, EFI_DEVICE_ERROR, "DDR details: Device Error, no ddr_device_type" }
   };
   UINT8        *Dtb;
   HYP_OVERLAY  Hyp;
@@ -2309,6 +2350,7 @@ TestDeviceTree (
   mFakeHypCount = 1;
   mSplashSet    = TRUE;
   mSplash       = (SPLASH_BUFFER_INFO){ 1, 0x9FC00000, 0x7E90000 };
+  mFakeDdrPresent = TRUE;
   Status        = Assemble ("dtbs", L"\\dtbs", &Dtb);
   CHECK (!EFI_ERROR (Status), "dtbs: %s", StatusName (Status));
   if (!EFI_ERROR (Status)) {
@@ -2321,6 +2363,7 @@ TestDeviceTree (
     CHECK (HasBytes (Dtb, "/reserved-memory/uh_heap_region", "reg", UhHeap, sizeof (UhHeap)), "dtbs: uh_heap_region");
     CHECK (strcmp (Prop (Dtb, "/reserved-memory/uh_guest_region", "reg"), "(none)") != 0, "dtbs: no uh_guest_region");
     CHECK (HasBytes (Dtb, "/reserved-memory/splash_region", "reg", Splash, sizeof (Splash)), "dtbs: splash_region");
+    CHECK (HasBytes (Dtb, "/memory", "ddr_device_type", DdrType, sizeof (DdrType)), "dtbs: ddr_device_type");
     CHECK (strcmp (Prop (Dtb, "/__symbols__", "soc"), "/soc") == 0, "dtbs: base symbol %s", Prop (Dtb, "/__symbols__", "soc"));
     CHECK (strcmp (Prop (Dtb, "/__symbols__", "panel"), "(none)") == 0, "dtbs: overlay symbol merged");
     gBS->FreePool (Dtb);
@@ -2329,6 +2372,7 @@ TestDeviceTree (
   CHECK (strstr (mLog, "\\dtbs: base-p.dtb with r22.dtbo and 1 hypervisor overlays") != NULL, "dtbs: log %s", mLog);
   CHECK (strstr (mLog, "overlay 1 fragment@1: no /soc/qcom,wdt@17410000, skipped") != NULL, "dtbs: missing target not skipped");
   CHECK (strstr (mLog, "splash region 0x9fc00000, 0x7e90000 bytes: set") != NULL, "dtbs: splash log");
+  CHECK (strstr (mLog, "DDR type 8: set") != NULL, "dtbs: DDR type log");
 
   for (Index = 0; Index < ARRAY_SIZE (Revisions); Index++) {
     mFakeBoard.Revision = Revisions[Index].Revision;
@@ -2382,6 +2426,19 @@ TestDeviceTree (
   CHECK (!EFI_ERROR (Status) && (strstr (mLog, "DisplaySplashBufferInfo: Not Found") != NULL), "no splash variable: %s", StatusName (Status));
   if (!EFI_ERROR (Status)) {
     gBS->FreePool (Dtb);
+  }
+
+  for (Index = 0; Index < ARRAY_SIZE (DdrCases); Index++) {
+    mFakeDdrPresent       = DdrCases[Index].Present;
+    mFakeDdrInfo.Revision = DdrCases[Index].Revision;
+    mFakeDdrStatus        = DdrCases[Index].Status;
+    mLogUsed              = 0;
+    Status                = Assemble (DdrCases[Index].Name, L"\\dtbs", &Dtb);
+    CHECK (!EFI_ERROR (Status) && (strstr (mLog, DdrCases[Index].Log) != NULL), "%s: %s", DdrCases[Index].Name, StatusName (Status));
+    if (!EFI_ERROR (Status)) {
+      CHECK (strcmp (Prop (Dtb, "/memory", "ddr_device_type"), "(none)") == 0, "%s: ddr_device_type set", DdrCases[Index].Name);
+      gBS->FreePool (Dtb);
+    }
   }
 
   Status = Assemble ("missing", L"\\none", &Dtb);
@@ -2485,6 +2542,33 @@ TruncatedTree (
   memcpy (Blob + 56, Strings, sizeof (Strings));
   memcpy (Blob + 56 + sizeof (Strings), Struct, sizeof (Struct));
   return 56 + sizeof (Strings) + sizeof (Struct);
+}
+
+STATIC
+void
+TestDdrDeviceType (
+  void
+  )
+{
+  static const UINT8  DdrType[4] = { 0, 0, 0, 8 };
+  UINT64              Fresh[128];
+  UINT64              Existing[128];
+  UINT32              Old;
+  INT32               Node;
+
+  NewRoot ();
+  mFakeDdrPresent = TRUE;
+  CHECK ((FdtCreateEmptyTree (Fresh, sizeof (Fresh)) == 0) && (FdtAddSubnode (Fresh, 0, "memory") >= 0), "ddr: fresh tree");
+  AddDdrDeviceType (Fresh);
+  AddDdrDeviceType (Fresh);
+  CHECK (HasBytes (Fresh, "/memory", "ddr_device_type", DdrType, sizeof (DdrType)), "ddr: two calls");
+
+  Old = CpuToFdt32 (7);
+  CHECK (FdtCreateEmptyTree (Existing, sizeof (Existing)) == 0, "ddr: existing tree");
+  Node = FdtAddSubnode (Existing, 0, "memory");
+  CHECK ((Node >= 0) && (FdtSetProp (Existing, Node, "ddr_device_type", &Old, sizeof (Old)) == 0), "ddr: existing value");
+  AddDdrDeviceType (Existing);
+  CHECK (HasBytes (Existing, "/memory", "ddr_device_type", DdrType, sizeof (DdrType)), "ddr: existing value replaced");
 }
 
 STATIC
@@ -2985,6 +3069,7 @@ main (
   TestEntryContents ();
   TestPanelOptions ();
   TestDeviceTree ();
+  TestDdrDeviceType ();
   TestBrokenTrees ();
   TestPhandles ();
   TestAliases ();

@@ -1,6 +1,7 @@
 #include "libfdt.h"
 
 int FdtCheckHeader (const void *Fdt) { return fdt_check_header (Fdt); }
+int FdtCreateEmptyTree (void *Buffer, unsigned int BufferSize) { return fdt_create_empty_tree (Buffer, (int)BufferSize); }
 int FdtOpenInto (const void *Fdt, void *Buffer, int BufferSize) { return fdt_open_into (Fdt, Buffer, BufferSize); }
 int FdtPack (void *Fdt) { return fdt_pack (Fdt); }
 int FdtPathOffset (const void *Fdt, const char *Path) { return fdt_path_offset (Fdt, Path); }

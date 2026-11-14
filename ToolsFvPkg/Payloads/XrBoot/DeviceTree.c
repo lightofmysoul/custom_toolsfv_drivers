@@ -275,6 +275,7 @@ AssembleDeviceTree (
 
     if (Error == 0) {
       UpdateSplashRegion (*Dtb);
+      AddDdrDeviceType (*Dtb);
       Step  = "pack";
       Error = FdtPack (*Dtb);
     }

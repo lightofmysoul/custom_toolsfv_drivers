@@ -580,9 +580,21 @@ Where the additions come from, and who reads them in our build:
 - `UpdateSplashMemInfo` 0x25290 sets `splash_region`'s `reg` from the
   UEFI variable `DisplaySplashBufferInfo` (`gQcomTokenSpaceGuid`, frame
   address and size); `msm_drm` (`sde_kms.c`) reads the region.
-- `GetDDRInfo` gives `ddr_device_type` and the `/ddr-regions`
-  (`AddDDrRegionNode` 0x28010). No reader: `mem-offline` isn't
-  configured.
+- `GetDDRInfo` 0x24E30 gives `/memory` `ddr_device_type`: the DDR
+  info protocol (`1A7C0EB8-5646-45F7-AB20-EAE5DA4640A2`)
+  `GetDDRDetails` +0x08 fills 0xD8 bytes, byte 1 is the type (8,
+  LPDDR5, here); only when `Revision` (+0x00) >> 16 is above 4.
+  Readers, through `of_fdt_get_ddrtype()`: `msm_video` (without it
+  `msm_vidc_anorak_check_ddr_type` fails the probe), `msm_drm` (UBWC
+  highest bank bit 2 instead of 3, bandwidth limits 7 instead of
+  16 GB/s), the camera (LPDDR4 UBWC settings) and `msm_eva` (sends
+  the CDSP 9 instead of 8). `kgsl` and `dcvs` have no per-type nodes
+  in this tree.
+- `AddDDrRegion` 0x26B80 adds the `/ddr-regions` (`AddDDrRegionNode`
+  0x28010). No reader: `mem-offline` isn't configured.
+- `GetRandomSeed` 0x25DC0 zeroes what EFI_RNG gives it, so `/chosen`
+  `rng-seed` (64 values, which the kernel consumes and turns into
+  NOPs) and `kaslr-seed` are zeros.
 
 An ABL boot on 2026-10-30 (the one-shot `android`) passed the same
 tree as the one captured on 2026-10-26, but for the resource manager
@@ -633,8 +645,8 @@ from a directory with the kernel build's base trees and overlays:
   the size; XrBoot skips an overlay whose header claims more.
 - With the headset's own `anorakp` and r22 the merge gives ABL's tree
   node for node and property for property, in the same order, but
-  for this boot's resource manager IDs, `/memory` and what XrBoot
-  leaves out (`kaslr_region`, `/ddr-regions`, `ddr_device_type`).
+  for this boot's resource manager IDs, `/memory` `reg` and what
+  XrBoot leaves out (`kaslr_region`, `/ddr-regions`).
   With the kernel tree's pair the differences above remain (two
   `qcom,iommu-group`, three phandles) plus the order of `qcom,vidc`
   and `qcom,cvp` in `/soc` and of `__symbols__`, which is the kernel
