@@ -53,3 +53,4 @@
   gEfiEndOfDxeEventGroupGuid
   gEfiFileInfoGuid
   gEfiFileSystemInfoGuid
+  gEfiHobListGuid

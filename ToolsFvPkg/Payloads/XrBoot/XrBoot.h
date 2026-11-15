@@ -160,6 +160,11 @@ struct _VERIFIED_BOOT_PROTOCOL {
 };
 
 VOID
+InitializeLog (
+  VOID
+  );
+
+VOID
 EFIAPI
 Log (
   IN CONST CHAR8  *Format,

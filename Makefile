@@ -104,7 +104,19 @@ build/test_xrboot_units: installer/tests/test_units.c installer/xrboot.h $(addpr
 	gcc -std=c23 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra \
 		-Werror -D_GNU_SOURCE -I installer -o $@ $(filter %.c,$^)
 
-test: build/test_boot_manager build/test_xrboot_units | $(EDK2_BIN)/GenFv
+build/test_xrboot_log: Makefile scripts/test_xrboot_log.c $(XRBOOT)/Log.c $(XRBOOT)/XrBoot.h \
+                     $(EDK2)/MdePkg/Library/BasePrintLib/PrintLib.c $(EDK2)/MdePkg/Library/BasePrintLib/PrintLibInternal.c
+	mkdir -p build
+	gcc -std=c11 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all \
+		-Wall -Wextra -Werror -Wno-unused-parameter -Wno-implicit-fallthrough -fshort-wchar \
+		-DEFIAPI= -DNO_MSABI_VA_FUNCS -DMDEPKG_NDEBUG \
+		-D_PCD_GET_MODE_32_PcdMaximumAsciiStringLength=0 -D_PCD_GET_MODE_32_PcdMaximumUnicodeStringLength=0 \
+		-I $(EDK2)/MdePkg/Include -I $(EDK2)/MdePkg/Include/X64 -I $(XRBOOT) -o $@ \
+		scripts/test_xrboot_log.c $(EDK2)/MdePkg/Library/BasePrintLib/PrintLib.c \
+		$(EDK2)/MdePkg/Library/BasePrintLib/PrintLibInternal.c
+
+test: build/test_boot_manager build/test_xrboot_units build/test_xrboot_log | $(EDK2_BIN)/GenFv
 	build/test_boot_manager $(TESTDATA)/vbmeta.img $(TESTDATA)/dtbo.img $(TESTDATA)/vbmeta.digest
 	build/test_xrboot_units
+	build/test_xrboot_log
 	scripts/test_check_toolsfv.py

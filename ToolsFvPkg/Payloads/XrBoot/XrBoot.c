@@ -21,6 +21,7 @@ XrBootEntryPoint (
 {
   EFI_STATUS  Status;
 
+  InitializeLog ();
   if (CurrentEl () != 1) {
     Log ("xrboot: not at EL1, not booting\n");
     return EFI_UNSUPPORTED;
