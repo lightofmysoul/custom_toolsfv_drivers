@@ -1371,8 +1371,8 @@ The reason goes back through the PMIC PwrOn protocol
 found, 0, values over 0x7F or quest reasons: ABL then reads 0.
 
 On logfs the launcher writes only the 4 bytes of Quefi. Lines
-prefixed `toolsfv: ` go to `gST->ConOut` (skipped if NULL; PrintLib
-turns `\n` into CRLF) and land in the RAM log, i.e. `/proc/last_kmsg`
+prefixed `toolsfv: ` go through `SerialPort Lib` (skipped if unavailable;
+PrintLib turns `\n` into CRLF) and land in the RAM log, i.e. `/proc/last_kmsg`
 of the following Linux boot; the quest boot's `UefiLog_QUEFI.txt` has
 no room (see UEFI logs). The FAT driver (stock EDK2 EnhancedFat)
 flushes its cache and calls `BlockIo->FlushBlocks` after every Flush
@@ -1410,14 +1410,14 @@ LBA 0 of toolsfv (BlockIo handle with `gEfiPartitionTypeGuid`
 `scripts/test_launcher_dxe.c` runs the built launcher natively on the
 headset (AArch64 Linux) with fake Boot Services, ResetReason, PwrOn
 `SetSpareReg`, ConIn (one key per press, re-armed by `Reset`), `misc`
-BlockIo, a HOB list with a RAM log that mirrors ConOut, SimpleFS/File
+BlockIo, a HOB list with the RAM log and shared-library loader, SimpleFS/File
 (only the 4 bytes of Quefi may be written) and LoadImage/StartImage;
-`mrs CurrentEL` and CNTPCT are emulated. 65 scenarios: the key masks,
+`mrs CurrentEL` and CNTPCT are emulated. 72 scenarios: the key masks,
 BCB commands, the reason search (missing, wrapped, cut at the end of
 the buffer), quest_param guards and failed or lost writes, payload and
 image errors, the real `HelloPayload.efi`, StartImage failing before
-the entry point, a resident driver, no ConOut. It compares the console
-output and checks the reason written back, that ConIn is left
+the entry point, a resident driver, no ConOut and unavailable serial
+services. It compares the log and checks the reason written back, that ConIn is left
 re-armed and closed, all handles closed before StartImage and no
 pool, page, image or handle leaks.
 

@@ -47,6 +47,7 @@ static const GUID  LoadedImageGuid     = { 0x5B1B31A1, 0x9562, 0x11D2, { 0x8E, 0
 static const GUID  TextInExGuid        = { 0xDD9E7534, 0x7762, 0x4698, { 0x8C, 0x14, 0xF5, 0x85, 0x17, 0xA6, 0x25, 0xAA } };
 static const GUID  HobListGuid         = { 0x7739F24C, 0x93D7, 0x11D4, { 0x9A, 0x3A, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D } };
 static const GUID  InfoBlkGuid         = { 0x90A49AFD, 0x422F, 0x08AE, { 0x96, 0x11, 0xE7, 0x88, 0xD3, 0x80, 0x48, 0x45 } };
+static const GUID  ShLibGuid           = { 0xBEDAEABC, 0x5E70, 0x4D66, { 0x97, 0x33, 0x21, 0x3D, 0x07, 0x2B, 0x9D, 0x04 } };
 static const GUID  OtherHobGuid        = { 0x11111111, 0x2222, 0x3333, { 0x44, 0x44, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55 } };
 static const GUID  FileInfoGuid        = { 0x09576E92, 0x6D3F, 0x11D2, { 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } };
 
@@ -326,6 +327,27 @@ typedef struct {
   uint64_t  LogBufferSize;
 } INFO_BLK;
 
+typedef struct {
+  uint32_t    Version;
+  void        *InstallLib;
+  EFI_STATUS  (*LoadLib)(const char *Name, uint32_t Version, void **Interface);
+} SHLIB_LOADER;
+
+typedef struct {
+  uint32_t  Version;
+  void      *Initialize;
+  uint64_t  (*Write)(uint8_t *Buffer, uint64_t Size, uint32_t Flags);
+} SERIAL_PORT_LIB;
+
+typedef enum {
+  SERIAL_WORKS,
+  SERIAL_NO_HOB,
+  SERIAL_NULL_LOADER,
+  SERIAL_NO_LOAD,
+  SERIAL_LOAD_FAILS,
+  SERIAL_NO_WRITE,
+} SERIAL_MODE;
+
 typedef enum {
   CLEAR_WORKS,
   CLEAR_FAILS,
@@ -393,6 +415,8 @@ typedef struct {
   const char    *Bcb;
   LOG_MODE      Log;
   const char    *LogReason;
+  SERIAL_MODE   Serial;
+  int           NoConsoleLog;
   QUEST_MODE    Quest;
   int           NoPwrOn;
   INJECT        Inject;
@@ -406,7 +430,7 @@ typedef struct {
   int           ExpectResident;
   int           ExpectRearmed;
   uint32_t      ExpectWriteBack;
-  const char    *ExpectConsole;
+  const char    *ExpectOutput;
 } SCENARIO;
 
 static const SCENARIO  *mScenario;
@@ -444,8 +468,13 @@ static jmp_buf         mExitJump;
 static EFI_STATUS      mExitStatus;
 static uint64_t        mExitDataSize;
 static CHAR16          *mExitData;
-static char            mConOut[4096];
+static char            mOutput[4096];
 static char            mRamLog[16384];
+static int             mConsoleWrites;
+static int             mSerialWrites;
+static int             mLibraryLoads;
+static SHLIB_LOADER    mShLibLoader;
+static SERIAL_PORT_LIB mSerialPort;
 static int             mCurrentElReads;
 static int             mConInOpens;
 static int             mConInCloses;
@@ -1195,7 +1224,7 @@ CheckBeforeStart (void)
 {
   FAKE_FILE   *Efi   = FindFile ("payload.efi");
   const char  *Tail  = "starting\r\n";
-  size_t      Length = strlen (mConOut);
+  size_t      Length = strlen (mOutput);
 
   if ((Efi == NULL) || (Efi->Size != mPayloadSize) || memcmp (Efi->Data, mPayloadData, mPayloadSize)) {
     snprintf (mStartProblem, sizeof (mStartProblem), "payload.efi missing or changed at StartImage");
@@ -1207,8 +1236,10 @@ CheckBeforeStart (void)
     snprintf (mStartProblem, sizeof (mStartProblem), "unflushed close before StartImage");
   } else if ((mConInOpens != mConInCloses) || !mKeyArmed) {
     snprintf (mStartProblem, sizeof (mStartProblem), "console input open or not reset at StartImage");
-  } else if (!IsInject (INJECT_NO_CONOUT) && ((Length < strlen (Tail)) || strcmp (mConOut + Length - strlen (Tail), Tail))) {
-    snprintf (mStartProblem, sizeof (mStartProblem), "console does not end with the starting line");
+  } else if ((mScenario->Serial == SERIAL_WORKS) && (mScenario->Log != LOG_NO_HOB) &&
+             ((Length < strlen (Tail)) || strcmp (mOutput + Length - strlen (Tail), Tail)))
+  {
+    snprintf (mStartProblem, sizeof (mStartProblem), "log does not end with the starting line");
   }
 }
 
@@ -1273,16 +1304,52 @@ StartImage (EFI_HANDLE Handle, uint64_t *ExitDataSize, CHAR16 **ExitData)
 static EFI_STATUS
 OutputString (TEXT_OUTPUT *This, CHAR16 *Text)
 {
-  size_t  Length = strlen (mConOut);
+  size_t  Length = strlen (mOutput);
   size_t  Logged = strlen (mRamLog);
 
   if (This != &mTextOutput) {
     Fail ("OutputString This");
   }
 
-  ToAscii (Text, mConOut + Length, sizeof (mConOut) - Length);
-  ToAscii (Text, mRamLog + Logged, sizeof (mRamLog) / 2 - Logged);
+  mConsoleWrites++;
+  ToAscii (Text, mOutput + Length, sizeof (mOutput) - Length);
+  if (!mScenario->NoConsoleLog) {
+    ToAscii (Text, mRamLog + Logged, sizeof (mRamLog) / 2 - Logged);
+  }
+
   return EFI_SUCCESS;
+}
+
+static uint64_t
+SerialWrite (uint8_t *Buffer, uint64_t Size, uint32_t Flags)
+{
+  size_t  Length = strlen (mOutput);
+  size_t  Logged = strlen (mRamLog);
+
+  if ((Flags != 0) || (memchr (Buffer, 0, Size) != NULL) ||
+      (Size >= sizeof (mOutput) - Length) || (Size >= sizeof (mRamLog) / 2 - Logged))
+  {
+    Fail ("SerialPort Lib Write arguments");
+  }
+
+  mSerialWrites++;
+  memcpy (mOutput + Length, Buffer, Size);
+  mOutput[Length + Size] = 0;
+  memcpy (mRamLog + Logged, Buffer, Size);
+  mRamLog[Logged + Size] = 0;
+  return Size;
+}
+
+static EFI_STATUS
+LoadLibrary (const char *Name, uint32_t Version, void **Interface)
+{
+  if ((strcmp (Name, "SerialPort Lib") != 0) || (Version != 0) || (Interface == NULL)) {
+    Fail ("shared-library lookup arguments");
+  }
+
+  mLibraryLoads++;
+  *Interface = &mSerialPort;
+  return mScenario->Serial == SERIAL_LOAD_FAILS ? EFI_NOT_FOUND : EFI_SUCCESS;
 }
 
 static void
@@ -1317,7 +1384,7 @@ AddVolume (const char *Spec)
 static void
 Expand (const char *Template, char *Out, size_t Size)
 {
-  const char  *Counter = strstr (mConOut, "counter 0x");
+  const char  *Counter = strstr (mOutput, "counter 0x");
   uint32_t    Crc      = 0;
   size_t      Used     = 0;
   size_t      Digits;
@@ -1388,7 +1455,14 @@ Reset (const SCENARIO *Scenario)
   mSpareWrites      = 0;
   mSpareValue       = 0;
   mMiscReads        = 0;
-  mConOut[0]        = 0;
+  mOutput[0]        = 0;
+  mConsoleWrites    = 0;
+  mSerialWrites     = 0;
+  mLibraryLoads     = 0;
+  mShLibLoader.LoadLib = Scenario->Serial == SERIAL_NO_LOAD ? NULL : LoadLibrary;
+  mSerialPort.Write = Scenario->Serial == SERIAL_NO_WRITE ? NULL : SerialWrite;
+  memcpy (&mHobList[9], Scenario->Serial == SERIAL_NO_HOB ? &OtherHobGuid : &ShLibGuid, sizeof (GUID));
+  mHobList[11] = Scenario->Serial == SERIAL_NULL_LOADER ? 0 : (uint64_t)(uintptr_t)&mShLibLoader;
   *(void **)(mSystemTable + 0x40)    = IsInject (INJECT_NO_CONOUT) ? NULL : &mTextOutput;
   *(uint64_t *)(mSystemTable + 0x68) = Scenario->Log == LOG_NO_HOB ? 0 : 1;
   mReason                = Scenario->Reason != 0 ? Scenario->Reason : 0x41;
@@ -1471,10 +1545,16 @@ RunScenario (const SCENARIO *Scenario, uint64_t Entry)
   static char  Expected[32768];
   uint8_t      Wanted[QUEST_SIZE];
   int          Ok;
+  int          DirectLog;
+  int          ExpectLoads;
   char         Why[200];
 
   Reset (Scenario);
   Status = EntryPoint (&mImageHandle, mSystemTable);
+  DirectLog = (Scenario->Serial == SERIAL_WORKS) && (Scenario->Log != LOG_NO_HOB);
+  ExpectLoads = (Scenario->Log != LOG_NO_HOB) &&
+                ((Scenario->Serial == SERIAL_WORKS) || (Scenario->Serial == SERIAL_LOAD_FAILS) ||
+                 (Scenario->Serial == SERIAL_NO_WRITE));
 
   Efi   = FindFile ("payload.efi");
   Ran   = FindFile ("payload.ran");
@@ -1484,7 +1564,7 @@ RunScenario (const SCENARIO *Scenario, uint64_t Entry)
     *(uint32_t *)(Wanted + QUEST_QUEFI) = 3;
   }
 
-  Expand (Scenario->ExpectConsole, Expected, sizeof (Expected));
+  Expand (Scenario->ExpectOutput, Expected, sizeof (Expected));
   Why[0] = 0;
   if (Status != Scenario->ExpectStatus) {
     snprintf (Why, sizeof (Why), "status %#llx, expected %#llx", (unsigned long long)Status,
@@ -1520,8 +1600,14 @@ RunScenario (const SCENARIO *Scenario, uint64_t Entry)
               mKeyArmed ? "re-armed" : "consumed");
   } else if (mOpenVolumes != Scenario->ExpectOpens) {
     snprintf (Why, sizeof (Why), "opened logfs %d times, expected %d", mOpenVolumes, Scenario->ExpectOpens);
-  } else if (strcmp (mConOut, Expected)) {
-    snprintf (Why, sizeof (Why), "console differs");
+  } else if (strcmp (mOutput, Expected)) {
+    snprintf (Why, sizeof (Why), "log differs");
+  } else if (mLibraryLoads != ExpectLoads) {
+    snprintf (Why, sizeof (Why), "library loads %d, expected %d", mLibraryLoads, ExpectLoads);
+  } else if (DirectLog && ((mSerialWrites == 0) || (mConsoleWrites != (Scenario->Payload == HELLO_PAYLOAD)))) {
+    snprintf (Why, sizeof (Why), "serial writes %d, console writes %d", mSerialWrites, mConsoleWrites);
+  } else if (!DirectLog && ((mSerialWrites != 0) || (mConsoleWrites != 0))) {
+    snprintf (Why, sizeof (Why), "unavailable logger produced output");
   } else if ((Scenario->Payload == HELLO_PAYLOAD) && Scenario->ExpectStarted && (mCurrentElReads != 1)) {
     snprintf (Why, sizeof (Why), "CurrentEL reads %d", mCurrentElReads);
   }
@@ -1532,7 +1618,7 @@ RunScenario (const SCENARIO *Scenario, uint64_t Entry)
           Ok ? "ok  " : "FAIL", Scenario->Name, (unsigned long long)Status, mLoads, mStarts, mUnloads, mFrees,
           mAllocations, mOpenVolumes, mConInReads, mMiscReads, mSpareWrites, Ok ? "" : " -- ", Why);
   if (!Ok || (Scenario->Payload == HELLO_PAYLOAD)) {
-    printf ("--- console:\n%.3000s--- expected:\n%.3000s---\n", mConOut, Expected);
+    printf ("--- log:\n%.3000s--- expected:\n%.3000s---\n", mOutput, Expected);
   }
 
   return Ok;
@@ -1561,154 +1647,168 @@ main (int Argc, char **Argv)
 #define CANCEL            .ExpectWriteBack = 0x14
   static const SCENARIO  Scenarios[] = {
     { "fake_payload", .Volumes = { "-fv", "rlogfs", "nlogfs", "bmisc" }, .ExitText = "done\nline two", RUN,
-      .ExpectConsole = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
+      .ExpectOutput = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
     { "hello_payload", .Payload = HELLO_PAYLOAD, RUN,
-      .ExpectConsole = QUEST CHECKS STARTED "hello from payload: EL1, firmware Harness 0x00010000, UEFI 0x0002004E\r\n"
+      .ExpectOutput = QUEST CHECKS STARTED "hello from payload: EL1, firmware Harness 0x00010000, UEFI 0x0002004E\r\n"
                        RETURNED ("Success") GIVEN_BACK },
     { "payload_fails", .StartStatus = EFI_ABORTED, RUN,
-      .ExpectConsole = QUEST CHECKS STARTED RETURNED ("Aborted") GIVEN_BACK },
+      .ExpectOutput = QUEST CHECKS STARTED RETURNED ("Aborted") GIVEN_BACK },
     { "old_payload_ran_ignored", .RanExists = 1, RUN,
-      .ExpectConsole = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
+      .ExpectOutput = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
     { "dram_reason", .Reason = 0x47, RUN,
-      .ExpectConsole = L1 ("0x47 -> 0x0 (Success)") CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
+      .ExpectOutput = L1 ("0x47 -> 0x0 (Success)") CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
     { "no_payload", .Payload = NO_PAYLOAD, REFUSED,
-      .ExpectConsole = QUEST CHECKS "toolsfv: no payload.efi\r\n" GIVEN_BACK },
+      .ExpectOutput = QUEST CHECKS "toolsfv: no payload.efi\r\n" GIVEN_BACK },
 
     { "keys_volup", .Keys = 0x01, CANCEL,
-      .ExpectConsole = QUEST INPUT ("0x01", "Success", "", "Success", "0x14") CANCELLED GIVEN_BACK },
+      .ExpectOutput = QUEST INPUT ("0x01", "Success", "", "Success", "0x14") CANCELLED GIVEN_BACK },
     { "keys_voldown", .Keys = 0x02, CANCEL,
-      .ExpectConsole = QUEST INPUT ("0x02", "Success", "", "Success", "0x14") CANCELLED GIVEN_BACK },
+      .ExpectOutput = QUEST INPUT ("0x02", "Success", "", "Success", "0x14") CANCELLED GIVEN_BACK },
     { "keys_odin", .Keys = 0x03, CANCEL,
-      .ExpectConsole = QUEST INPUT ("0x03", "Success", "", "Success", "0x14") CANCELLED GIVEN_BACK },
+      .ExpectOutput = QUEST INPUT ("0x03", "Success", "", "Success", "0x14") CANCELLED GIVEN_BACK },
     { "keys_recovery", .Keys = 0x81, CANCEL,
-      .ExpectConsole = QUEST INPUT ("0x81", "Success", "", "Success", "0x14") CANCELLED GIVEN_BACK },
+      .ExpectOutput = QUEST INPUT ("0x81", "Success", "", "Success", "0x14") CANCELLED GIVEN_BACK },
     { "keys_all", .Keys = 0x83, CANCEL,
-      .ExpectConsole = QUEST INPUT ("0x83", "Success", "", "Success", "0x14") CANCELLED GIVEN_BACK },
+      .ExpectOutput = QUEST INPUT ("0x83", "Success", "", "Success", "0x14") CANCELLED GIVEN_BACK },
     { "keys_power", .Keys = 0x80, RUN,
-      .ExpectConsole = QUEST INPUT ("0x80", "Success", "", "Success", "0x14") STARTED RETURNED ("Success") GIVEN_BACK },
+      .ExpectOutput = QUEST INPUT ("0x80", "Success", "", "Success", "0x14") STARTED RETURNED ("Success") GIVEN_BACK },
     { "keys_ours", .Keys = 0x82, RUN,
-      .ExpectConsole = QUEST INPUT ("0x82", "Success", "", "Success", "0x14") STARTED RETURNED ("Success") GIVEN_BACK },
+      .ExpectOutput = QUEST INPUT ("0x82", "Success", "", "Success", "0x14") STARTED RETURNED ("Success") GIVEN_BACK },
     { "no_console_input", .ConIn = CONIN_MISSING, CANCEL,
-      .ExpectConsole = QUEST INPUT ("0x00", "Unsupported", "", "Success", "0x14") CANCELLED GIVEN_BACK },
+      .ExpectOutput = QUEST INPUT ("0x00", "Unsupported", "", "Success", "0x14") CANCELLED GIVEN_BACK },
     { "console_input_fails", .ConIn = CONIN_FAILS, CANCEL,
-      .ExpectConsole = QUEST INPUT ("0x00", "Device Error", "", "Success", "0x14") CANCELLED GIVEN_BACK },
+      .ExpectOutput = QUEST INPUT ("0x00", "Device Error", "", "Success", "0x14") CANCELLED GIVEN_BACK },
 
     { "misc_recovery", .Bcb = "boot-recovery", CANCEL,
-      .ExpectConsole = QUEST INPUT ("0x00", "Success", "boot-recovery", "Success", "0x14") CANCELLED GIVEN_BACK },
+      .ExpectOutput = QUEST INPUT ("0x00", "Success", "boot-recovery", "Success", "0x14") CANCELLED GIVEN_BACK },
     { "misc_unprintable", .Bcb = "\x01" "boot", CANCEL,
-      .ExpectConsole = QUEST INPUT ("0x00", "Success", "?boot", "Success", "0x14") CANCELLED GIVEN_BACK },
+      .ExpectOutput = QUEST INPUT ("0x00", "Success", "?boot", "Success", "0x14") CANCELLED GIVEN_BACK },
     { "misc_long_command", .Bcb = "0123456789012345678901234567890123456789", CANCEL,
-      .ExpectConsole = QUEST INPUT ("0x00", "Success", "01234567890123456789012345678901", "Success", "0x14")
+      .ExpectOutput = QUEST INPUT ("0x00", "Success", "01234567890123456789012345678901", "Success", "0x14")
                        CANCELLED GIVEN_BACK },
     { "misc_erased", .Bcb = "\xff\xff\xff\xff", RUN,
-      .ExpectConsole = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
+      .ExpectOutput = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
     { "misc_read_fails", .Inject = INJECT_MISC_READ, .InjectStatus = EFI_DEVICE_ERROR, CANCEL,
-      .ExpectConsole = QUEST INPUT ("0x00", "Success", "", "Device Error", "0x14") CANCELLED GIVEN_BACK },
+      .ExpectOutput = QUEST INPUT ("0x00", "Success", "", "Device Error", "0x14") CANCELLED GIVEN_BACK },
     { "no_misc", .Volumes = { "nlogfs" }, CANCEL,
-      .ExpectConsole = QUEST INPUT ("0x00", "Success", "", "Not Found", "0x14") CANCELLED GIVEN_BACK },
+      .ExpectOutput = QUEST INPUT ("0x00", "Success", "", "Not Found", "0x14") CANCELLED GIVEN_BACK },
     { "two_misc", .Volumes = { "nlogfs", "bmisc", "bmisc" }, CANCEL,
-      .ExpectConsole = QUEST INPUT ("0x00", "Success", "", "Not Found", "0x14") CANCELLED GIVEN_BACK },
+      .ExpectOutput = QUEST INPUT ("0x00", "Success", "", "Not Found", "0x14") CANCELLED GIVEN_BACK },
     { "removable_misc", .Volumes = { "nlogfs", "rmisc" }, CANCEL,
-      .ExpectConsole = QUEST INPUT ("0x00", "Success", "", "Not Found", "0x14") CANCELLED GIVEN_BACK },
+      .ExpectOutput = QUEST INPUT ("0x00", "Success", "", "Not Found", "0x14") CANCELLED GIVEN_BACK },
 
-    { "no_ram_log", .Log = LOG_NO_HOB, .ExpectOpens = 1, .ExpectStarted = 1, .ExpectUnloads = 1, .ExpectRearmed = 1,
-      .ExpectConsole = QUEST INPUT ("0x00", "Success", "", "Success", "0xFFFFFFFF") STARTED RETURNED ("Success") },
+    { "no_hob_list", .Log = LOG_NO_HOB, .ExpectOpens = 1, .ExpectStarted = 1, .ExpectUnloads = 1, .ExpectRearmed = 1,
+      .ExpectOutput = "" },
     { "no_reason_line", .Log = LOG_NO_LINE, .Keys = 0x01,
-      .ExpectConsole = QUEST INPUT ("0x01", "Success", "", "Success", "0xFFFFFFFF") CANCELLED },
+      .ExpectOutput = QUEST INPUT ("0x01", "Success", "", "Success", "0xFFFFFFFF") CANCELLED },
     { "reason_line_wrapped", .Log = LOG_AFTER, .LogReason = "0x1F", .Keys = 0x01, .ExpectWriteBack = 0x1F,
-      .ExpectConsole = QUEST INPUT ("0x01", "Success", "", "Success", "0x1F") CANCELLED WRITTEN ("0x1F", "Success") },
+      .ExpectOutput = QUEST INPUT ("0x01", "Success", "", "Success", "0x1F") CANCELLED WRITTEN ("0x1F", "Success") },
     { "reason_cut_at_log_end", .Log = LOG_AT_END, .LogReason = "0x1", .Keys = 0x01,
-      .ExpectConsole = QUEST INPUT ("0x01", "Success", "", "Success", "0xFFFFFFFF") CANCELLED },
+      .ExpectOutput = QUEST INPUT ("0x01", "Success", "", "Success", "0xFFFFFFFF") CANCELLED },
     { "reason_eight_digits", .LogReason = "0x00000014", .Keys = 0x01, .ExpectWriteBack = 0x14,
-      .ExpectConsole = QUEST INPUT ("0x01", "Success", "", "Success", "0x14") CANCELLED WRITTEN ("0x14", "Success") },
+      .ExpectOutput = QUEST INPUT ("0x01", "Success", "", "Success", "0x14") CANCELLED WRITTEN ("0x14", "Success") },
     { "reason_nine_digits", .LogReason = "0x100000014", .Keys = 0x01,
-      .ExpectConsole = QUEST INPUT ("0x01", "Success", "", "Success", "0xFFFFFFFF") CANCELLED },
+      .ExpectOutput = QUEST INPUT ("0x01", "Success", "", "Success", "0xFFFFFFFF") CANCELLED },
     { "reason_lowercase", .LogReason = "0x1c", .Keys = 0x01, .ExpectWriteBack = 0x1C,
-      .ExpectConsole = QUEST INPUT ("0x01", "Success", "", "Success", "0x1C") CANCELLED WRITTEN ("0x1C", "Success") },
+      .ExpectOutput = QUEST INPUT ("0x01", "Success", "", "Success", "0x1C") CANCELLED WRITTEN ("0x1C", "Success") },
     { "reason_recovery", .LogReason = "0x1", .Bcb = "boot-recovery", .ExpectWriteBack = 0x1,
-      .ExpectConsole = QUEST INPUT ("0x00", "Success", "boot-recovery", "Success", "0x1") CANCELLED
+      .ExpectOutput = QUEST INPUT ("0x00", "Success", "boot-recovery", "Success", "0x1") CANCELLED
                        WRITTEN ("0x1", "Success") },
     { "reason_cold_boot", .LogReason = "0x0", .Keys = 0x02,
-      .ExpectConsole = QUEST INPUT ("0x02", "Success", "", "Success", "0x0") CANCELLED },
+      .ExpectOutput = QUEST INPUT ("0x02", "Success", "", "Success", "0x0") CANCELLED },
     { "reason_quest", .LogReason = "0x41", .Keys = 0x02,
-      .ExpectConsole = QUEST INPUT ("0x02", "Success", "", "Success", "0x41") CANCELLED },
+      .ExpectOutput = QUEST INPUT ("0x02", "Success", "", "Success", "0x41") CANCELLED },
     { "reason_too_big", .LogReason = "0xFF", .Keys = 0x02,
-      .ExpectConsole = QUEST INPUT ("0x02", "Success", "", "Success", "0xFF") CANCELLED },
+      .ExpectOutput = QUEST INPUT ("0x02", "Success", "", "Success", "0xFF") CANCELLED },
     { "reason_no_digits", .LogReason = "0xzz", .Keys = 0x02,
-      .ExpectConsole = QUEST INPUT ("0x02", "Success", "", "Success", "0xFFFFFFFF") CANCELLED },
+      .ExpectOutput = QUEST INPUT ("0x02", "Success", "", "Success", "0xFFFFFFFF") CANCELLED },
     { "no_pmic_protocol", .NoPwrOn = 1, .Keys = 0x02,
-      .ExpectConsole = QUEST INPUT ("0x02", "Success", "", "Success", "0x14") CANCELLED WRITTEN ("0x14", "Not Found") },
+      .ExpectOutput = QUEST INPUT ("0x02", "Success", "", "Success", "0x14") CANCELLED WRITTEN ("0x14", "Not Found") },
 
-    { "normal_boot", .Reason = 0x14, .ExpectConsole = L1 ("0x14 -> 0x14 (Not started)") },
-    { "reason_0x44", .Reason = 0x44, .ExpectConsole = L1 ("0x44 -> 0x44 (Not started)") },
+    { "normal_boot", .Reason = 0x14, .ExpectOutput = L1 ("0x14 -> 0x14 (Not started)") },
+    { "reason_0x44", .Reason = 0x44, .ExpectOutput = L1 ("0x44 -> 0x44 (Not started)") },
     { "clear_fails", .ClearMode = CLEAR_FAILS, .ExpectStatus = EFI_DEVICE_ERROR,
-      .ExpectConsole = L1 ("0x41 -> 0xFFFFFFFF (Device Error)") },
+      .ExpectOutput = L1 ("0x41 -> 0xFFFFFFFF (Device Error)") },
     { "clear_keeps_reason", .ClearMode = CLEAR_KEEPS_REASON, .ExpectStatus = EFI_DEVICE_ERROR,
-      .ExpectConsole = L1 ("0x41 -> 0x41 (Device Error)") },
+      .ExpectOutput = L1 ("0x41 -> 0x41 (Device Error)") },
     { "old_revision", .Revision = 0x10001, .ExpectStatus = EFI_UNSUPPORTED,
-      .ExpectConsole = L1 ("0xFFFFFFFF -> 0xFFFFFFFF (Unsupported)") },
+      .ExpectOutput = L1 ("0xFFFFFFFF -> 0xFFFFFFFF (Unsupported)") },
     { "no_reset_reason_protocol", .NoResetReason = 1, .ExpectStatus = EFI_NOT_FOUND,
-      .ExpectConsole = L1 ("0xFFFFFFFF -> 0xFFFFFFFF (Not Found)") },
+      .ExpectOutput = L1 ("0xFFFFFFFF -> 0xFFFFFFFF (Not Found)") },
 
     { "two_logfs", .Volumes = { "nlogfs", "nlogfs", "bmisc" }, .ExpectStatus = EFI_NOT_FOUND, CANCEL,
-      .ExpectConsole = QUEST CHECKS NO_LOGFS GIVEN_BACK },
+      .ExpectOutput = QUEST CHECKS NO_LOGFS GIVEN_BACK },
     { "only_removable_logfs", .Volumes = { "rlogfs", "bmisc" }, .ExpectStatus = EFI_NOT_FOUND, CANCEL,
-      .ExpectConsole = QUEST CHECKS NO_LOGFS GIVEN_BACK },
+      .ExpectOutput = QUEST CHECKS NO_LOGFS GIVEN_BACK },
     { "read_only_payload", .PayloadAttribute = 0x21, RUN,
-      .ExpectConsole = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
+      .ExpectOutput = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
     { "open_fails", .Inject = INJECT_OPEN_PAYLOAD, .InjectStatus = EFI_DEVICE_ERROR, .ExpectStatus = EFI_DEVICE_ERROR,
-      REFUSED, .ExpectConsole = QUEST CHECKS FAILED ("open failed (Device Error)") GIVEN_BACK },
+      REFUSED, .ExpectOutput = QUEST CHECKS FAILED ("open failed (Device Error)") GIVEN_BACK },
     { "getinfo_fails", .Inject = INJECT_GETINFO, .InjectStatus = EFI_DEVICE_ERROR, .ExpectStatus = EFI_DEVICE_ERROR,
-      REFUSED, .ExpectConsole = QUEST CHECKS FAILED ("GetInfo failed (Device Error)") GIVEN_BACK },
+      REFUSED, .ExpectOutput = QUEST CHECKS FAILED ("GetInfo failed (Device Error)") GIVEN_BACK },
     { "read_fails", .Inject = INJECT_READ, .InjectStatus = EFI_DEVICE_ERROR, .ExpectStatus = EFI_DEVICE_ERROR,
-      REFUSED, .ExpectConsole = QUEST CHECKS FAILED ("read failed (Device Error)") GIVEN_BACK },
+      REFUSED, .ExpectOutput = QUEST CHECKS FAILED ("read failed (Device Error)") GIVEN_BACK },
     { "short_read", .Inject = INJECT_SHORT_READ, .ExpectStatus = EFI_END_OF_FILE,
-      REFUSED, .ExpectConsole = QUEST CHECKS FAILED ("read failed (End of File)") GIVEN_BACK },
+      REFUSED, .ExpectOutput = QUEST CHECKS FAILED ("read failed (End of File)") GIVEN_BACK },
     { "empty_payload", .PayloadSize = -1, .ExpectStatus = EFI_BAD_BUFFER_SIZE,
-      REFUSED, .ExpectConsole = QUEST CHECKS FAILED ("read failed (Bad Buffer Size)") GIVEN_BACK },
+      REFUSED, .ExpectOutput = QUEST CHECKS FAILED ("read failed (Bad Buffer Size)") GIVEN_BACK },
     { "too_big_payload", .PayloadSize = (4 << 20) + 1, .ExpectStatus = EFI_BAD_BUFFER_SIZE,
-      REFUSED, .ExpectConsole = QUEST CHECKS FAILED ("read failed (Bad Buffer Size)") GIVEN_BACK },
+      REFUSED, .ExpectOutput = QUEST CHECKS FAILED ("read failed (Bad Buffer Size)") GIVEN_BACK },
     { "max_size_payload", .PayloadSize = 4 << 20, RUN,
-      .ExpectConsole = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
+      .ExpectOutput = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
     { "payload_is_directory", .PayloadAttribute = 0x30, .ExpectStatus = EFI_BAD_BUFFER_SIZE,
-      REFUSED, .ExpectConsole = QUEST CHECKS FAILED ("read failed (Bad Buffer Size)") GIVEN_BACK },
+      REFUSED, .ExpectOutput = QUEST CHECKS FAILED ("read failed (Bad Buffer Size)") GIVEN_BACK },
     { "loadimage_fails", .Inject = INJECT_LOADIMAGE, .InjectStatus = EFI_LOAD_ERROR, .ExpectStatus = EFI_LOAD_ERROR,
-      REFUSED, .ExpectConsole = QUEST CHECKS PAYLOAD "toolsfv: LoadImage failed (Load Error), not started\r\n" GIVEN_BACK },
+      REFUSED, .ExpectOutput = QUEST CHECKS PAYLOAD "toolsfv: LoadImage failed (Load Error), not started\r\n" GIVEN_BACK },
     { "security_violation", .Inject = INJECT_SECURITY_VIOLATION, .ExpectStatus = EFI_SECURITY_VIOLATION,
       .ExpectOpens = 1, .ExpectUnloads = 1, .ExpectWriteBack = 0x14,
-      .ExpectConsole = QUEST CHECKS PAYLOAD "toolsfv: LoadImage failed (Security Violation), not started\r\n"
+      .ExpectOutput = QUEST CHECKS PAYLOAD "toolsfv: LoadImage failed (Security Violation), not started\r\n"
                        GIVEN_BACK },
     { "start_before_entry", .Inject = INJECT_START_BEFORE_ENTRY, .InjectStatus = EFI_OUT_OF_RESOURCES, RUN,
-      .ExpectConsole = QUEST CHECKS STARTED
+      .ExpectOutput = QUEST CHECKS STARTED
                        "toolsfv: StartImage failed (Out of Resources) before the entry point, payload unloaded\r\n"
                        GIVEN_BACK },
     { "resident_driver", .Inject = INJECT_RESIDENT, .ExpectOpens = 1, .ExpectStarted = 1, .ExpectResident = 1,
       .ExpectRearmed = 1, .ExpectWriteBack = 0x14,
-      .ExpectConsole = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
-    { "no_conout", .Inject = INJECT_NO_CONOUT, .ExitText = "exit data", .ExpectOpens = 1, .ExpectStarted = 1,
-      .ExpectUnloads = 1, .ExpectRearmed = 1, .ExpectConsole = "" },
+      .ExpectOutput = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
+    { "no_conout", .Inject = INJECT_NO_CONOUT, .ExitText = "exit data", RUN,
+      .ExpectOutput = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
+    { "azj2_console_not_logged", .NoConsoleLog = 1, RUN,
+      .ExpectOutput = QUEST CHECKS STARTED RETURNED ("Success") GIVEN_BACK },
+    { "azj2_cancel_restores_reason", .NoConsoleLog = 1, .Keys = 0x01, CANCEL,
+      .ExpectOutput = QUEST INPUT ("0x01", "Success", "", "Success", "0x14") CANCELLED GIVEN_BACK },
+    { "no_serial_hob", .Serial = SERIAL_NO_HOB, .ExpectOpens = 1, .ExpectStarted = 1,
+      .ExpectUnloads = 1, .ExpectRearmed = 1, .ExpectOutput = "" },
+    { "null_serial_loader", .Serial = SERIAL_NULL_LOADER, .ExpectOpens = 1, .ExpectStarted = 1,
+      .ExpectUnloads = 1, .ExpectRearmed = 1, .ExpectOutput = "" },
+    { "no_load_library", .Serial = SERIAL_NO_LOAD, .ExpectOpens = 1, .ExpectStarted = 1,
+      .ExpectUnloads = 1, .ExpectRearmed = 1, .ExpectOutput = "" },
+    { "serial_library_fails", .Serial = SERIAL_LOAD_FAILS, .ExpectOpens = 1, .ExpectStarted = 1,
+      .ExpectUnloads = 1, .ExpectRearmed = 1, .ExpectOutput = "" },
+    { "no_serial_write", .Serial = SERIAL_NO_WRITE, .ExpectOpens = 1, .ExpectStarted = 1,
+      .ExpectUnloads = 1, .ExpectRearmed = 1, .ExpectOutput = "" },
 
     { "quest_bad_version", .Quest = QUEST_FILE_VERSION0, .ExpectOpens = 1, .ExpectStarted = 1, .ExpectUnloads = 1,
       .ExpectWriteBack = 0x14,
-      .ExpectConsole = QUEST CHECKS PAYLOAD REARMED ("Unsupported") LOADED RETURNED ("Success") GIVEN_BACK },
+      .ExpectOutput = QUEST CHECKS PAYLOAD REARMED ("Unsupported") LOADED RETURNED ("Success") GIVEN_BACK },
     { "quest_not_scheduled", .Quest = QUEST_FILE_STEP0, .ExpectOpens = 1, .ExpectStarted = 1, .ExpectUnloads = 1,
       .ExpectWriteBack = 0x14,
-      .ExpectConsole = QUEST CHECKS PAYLOAD REARMED ("Unsupported") LOADED RETURNED ("Success") GIVEN_BACK },
+      .ExpectOutput = QUEST CHECKS PAYLOAD REARMED ("Unsupported") LOADED RETURNED ("Success") GIVEN_BACK },
     { "quest_other_test", .Quest = QUEST_FILE_HLOS, .ExpectOpens = 1, .ExpectStarted = 1, .ExpectUnloads = 1,
       .ExpectWriteBack = 0x14,
-      .ExpectConsole = QUEST CHECKS PAYLOAD REARMED ("Unsupported") LOADED RETURNED ("Success") GIVEN_BACK },
+      .ExpectOutput = QUEST CHECKS PAYLOAD REARMED ("Unsupported") LOADED RETURNED ("Success") GIVEN_BACK },
     { "quest_short", .Quest = QUEST_FILE_SHORT, .ExpectOpens = 1, .ExpectStarted = 1, .ExpectUnloads = 1,
       .ExpectWriteBack = 0x14,
-      .ExpectConsole = QUEST CHECKS PAYLOAD REARMED ("End of File") LOADED RETURNED ("Success") GIVEN_BACK },
+      .ExpectOutput = QUEST CHECKS PAYLOAD REARMED ("End of File") LOADED RETURNED ("Success") GIVEN_BACK },
     { "quest_missing", .Quest = QUEST_FILE_MISSING, .ExpectOpens = 1, .ExpectStarted = 1, .ExpectUnloads = 1,
       .ExpectWriteBack = 0x14,
-      .ExpectConsole = QUEST CHECKS PAYLOAD REARMED ("Not Found") LOADED RETURNED ("Success") GIVEN_BACK },
+      .ExpectOutput = QUEST CHECKS PAYLOAD REARMED ("Not Found") LOADED RETURNED ("Success") GIVEN_BACK },
     { "quest_write_fails", .Inject = INJECT_QUEST_WRITE, .InjectStatus = EFI_VOLUME_FULL, .ExpectOpens = 1,
       .ExpectStarted = 1, .ExpectUnloads = 1, .ExpectWriteBack = 0x14,
-      .ExpectConsole = QUEST CHECKS PAYLOAD REARMED ("Volume Full") LOADED RETURNED ("Success") GIVEN_BACK },
+      .ExpectOutput = QUEST CHECKS PAYLOAD REARMED ("Volume Full") LOADED RETURNED ("Success") GIVEN_BACK },
     { "quest_write_lost", .Inject = INJECT_QUEST_LOST, .ExpectOpens = 1, .ExpectStarted = 1, .ExpectUnloads = 1,
       .ExpectWriteBack = 0x14,
-      .ExpectConsole = QUEST CHECKS PAYLOAD REARMED ("Volume Corrupt") LOADED RETURNED ("Success") GIVEN_BACK },
+      .ExpectOutput = QUEST CHECKS PAYLOAD REARMED ("Volume Corrupt") LOADED RETURNED ("Success") GIVEN_BACK },
   };
   uint8_t           *Data;
   size_t            Size;
@@ -1754,7 +1854,8 @@ main (int Argc, char **Argv)
   mHobList[4]                    = 0x0000000000200004ULL;
   memcpy (&mHobList[5], &InfoBlkGuid, sizeof (GUID));
   mHobList[7]                    = (uint64_t)(uintptr_t)&mInfoBlk;
-  mHobList[8]                    = 0x000000000008FFFFULL;
+  mHobList[8]                    = 0x0000000000200004ULL;
+  mHobList[12]                   = 0x000000000008FFFFULL;
   mConfigTable.Guid              = HobListGuid;
   mConfigTable.Table             = mHobList;
   mBootServices[0x28 / 8]        = (void *)AllocatePages;

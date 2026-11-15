@@ -24,6 +24,9 @@
 #define INFO_BLK_HOB_GUID \
   { 0x90A49AFD, 0x422F, 0x08AE, { 0x96, 0x11, 0xE7, 0x88, 0xD3, 0x80, 0x48, 0x45 } }
 
+#define SHLIB_HOB_GUID \
+  { 0xBEDAEABC, 0x5E70, 0x4D66, { 0x97, 0x33, 0x21, 0x3D, 0x07, 0x2B, 0x9D, 0x04 } }
+
 #define RESET_REASON_REVISION  0x10002
 #define RESET_REASON_REG       3
 #define RESET_REASON_MASK      0xFE
@@ -98,10 +101,73 @@ typedef struct {
   UINT64    LogBufferSize;
 } INFO_BLK;
 
+typedef struct {
+  UINT32        Version;
+  VOID          *InstallLib;
+  EFI_STATUS    (EFIAPI *LoadLib)(CONST CHAR8 *Name, UINT32 Version, VOID **Interface);
+} SHLIB_LOADER;
+
+typedef struct {
+  UINT32    Version;
+  VOID      *Initialize;
+  UINTN     (EFIAPI *Write)(UINT8 *Buffer, UINTN Size, UINT32 Flags);
+} SERIAL_PORT_LIB;
+
 STATIC EFI_GUID  mResetReasonProtocolGuid = RESET_REASON_PROTOCOL_GUID;
 STATIC EFI_GUID  mPmicPwrOnProtocolGuid   = PMIC_PWRON_PROTOCOL_GUID;
 STATIC EFI_GUID  mPartitionRecordGuid     = PARTITION_RECORD_GUID;
 STATIC EFI_GUID  mInfoBlkHobGuid          = INFO_BLK_HOB_GUID;
+STATIC EFI_GUID  mShLibHobGuid            = SHLIB_HOB_GUID;
+
+STATIC SERIAL_PORT_LIB  *mSerialPort;
+
+STATIC
+VOID *
+FindHobPointer (
+  IN CONST EFI_GUID  *Guid
+  )
+{
+  EFI_PEI_HOB_POINTERS  Hob;
+  UINTN                 Index;
+
+  Hob.Raw = NULL;
+  for (Index = 0; Index < gST->NumberOfTableEntries; Index++) {
+    if (CompareGuid (&gST->ConfigurationTable[Index].VendorGuid, &gEfiHobListGuid)) {
+      Hob.Raw = gST->ConfigurationTable[Index].VendorTable;
+    }
+  }
+
+  for ( ; (Hob.Raw != NULL) && !END_OF_HOB_LIST (Hob); Hob.Raw = GET_NEXT_HOB (Hob)) {
+    if ((GET_HOB_TYPE (Hob) == EFI_HOB_TYPE_GUID_EXTENSION) && CompareGuid (&Hob.Guid->Name, Guid) &&
+        (Hob.Header->HobLength >= sizeof (EFI_HOB_GUID_TYPE) + sizeof (VOID *)))
+    {
+      return *(VOID **)GET_GUID_HOB_DATA (Hob.Guid);
+    }
+  }
+
+  return NULL;
+}
+
+STATIC
+VOID
+InitializeLog (
+  VOID
+  )
+{
+  SHLIB_LOADER     *Loader;
+  SERIAL_PORT_LIB  *SerialPort;
+  EFI_STATUS       Status;
+
+  mSerialPort = NULL;
+  SerialPort  = NULL;
+  Loader      = FindHobPointer (&mShLibHobGuid);
+  if ((Loader != NULL) && (Loader->LoadLib != NULL)) {
+    Status = Loader->LoadLib ("SerialPort Lib", 0, (VOID **)&SerialPort);
+    if (!EFI_ERROR (Status) && (SerialPort != NULL) && (SerialPort->Write != NULL)) {
+      mSerialPort = SerialPort;
+    }
+  }
+}
 
 STATIC
 VOID
@@ -112,16 +178,18 @@ Log (
   )
 {
   VA_LIST  Marker;
-  CHAR16   Line[192];
+  CHAR8    Line[192];
+  UINTN    Length;
 
-  if (gST->ConOut == NULL) {
+  if (mSerialPort == NULL) {
     return;
   }
 
   VA_START (Marker, Format);
-  UnicodeVSPrintAsciiFormat (Line, sizeof (Line), Format, Marker);
+  Length = AsciiVSPrint (Line, sizeof (Line), Format, Marker);
   VA_END (Marker);
-  gST->ConOut->OutputString (gST->ConOut, Line);
+  // ConOut no longer mirrors text into the RAM log on AZJ2.
+  mSerialPort->Write ((UINT8 *)Line, Length, 0);
 }
 
 STATIC
@@ -374,31 +442,6 @@ ReadMiscCommand (
 }
 
 STATIC
-INFO_BLK *
-FindInfoBlk (
-  VOID
-  )
-{
-  EFI_PEI_HOB_POINTERS  Hob;
-  UINTN                 Index;
-
-  Hob.Raw = NULL;
-  for (Index = 0; Index < gST->NumberOfTableEntries; Index++) {
-    if (CompareGuid (&gST->ConfigurationTable[Index].VendorGuid, &gEfiHobListGuid)) {
-      Hob.Raw = gST->ConfigurationTable[Index].VendorTable;
-    }
-  }
-
-  for ( ; (Hob.Raw != NULL) && !END_OF_HOB_LIST (Hob); Hob.Raw = GET_NEXT_HOB (Hob)) {
-    if ((GET_HOB_TYPE (Hob) == EFI_HOB_TYPE_GUID_EXTENSION) && CompareGuid (&Hob.Guid->Name, &mInfoBlkHobGuid)) {
-      return *(INFO_BLK **)GET_GUID_HOB_DATA (Hob.Guid);
-    }
-  }
-
-  return NULL;
-}
-
-STATIC
 BOOLEAN
 FindLast (
   IN  CONST CHAR8  *Buffer,
@@ -436,7 +479,7 @@ ReasonBeforeQuest (
   UINTN     Digits;
   UINT8     Digit;
 
-  InfoBlk = FindInfoBlk ();
+  InfoBlk = FindHobPointer (&mInfoBlkHobGuid);
   if ((InfoBlk == NULL) || (InfoBlk->LogBuffer == NULL) || (InfoBlk->LogBufferSize == 0) ||
       !FindLast (InfoBlk->LogBuffer, 0, InfoBlk->LogBufferSize, Marker, &MarkerAt) ||
       (!FindLast (InfoBlk->LogBuffer, 0, MarkerAt, REASON_LINE, &Line) &&
@@ -774,6 +817,7 @@ LauncherDxeEntryPoint (
   Before      = MAX_UINT32;
   After       = MAX_UINT32;
   Status      = ClearQuestReason (&Before, &After);
+  InitializeLog ();
   LoadedImage = LoadedImageOf (ImageHandle);
   AsciiSPrint (Marker, sizeof (Marker), "counter 0x%lx", Counter ());
   Log (
