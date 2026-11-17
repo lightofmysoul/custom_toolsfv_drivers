@@ -270,6 +270,16 @@ StopRamMemoryMap (
   VOID
   );
 
+VOID
+UninstallGop (
+  VOID
+  );
+
+VOID
+ReinstallGop (
+  VOID
+  );
+
 EFI_STATUS
 GetRamPartitions (
   OUT RAM_PARTITION_ENTRY  **Partitions,

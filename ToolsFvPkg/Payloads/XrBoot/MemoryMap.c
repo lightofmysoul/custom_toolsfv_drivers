@@ -4,7 +4,6 @@
 #define RAM_ATTRIBUTES  (EFI_MEMORY_UC | EFI_MEMORY_WC | EFI_MEMORY_WT | EFI_MEMORY_WB | EFI_MEMORY_WP)
 
 STATIC EFI_GET_MEMORY_MAP   mGetMemoryMap;
-STATIC EFI_LOCATE_HANDLE    mLocateHandle;
 STATIC RAM_PARTITION_ENTRY  *mRamPartitions;
 STATIC UINT32               mRamPartitionCount;
 
@@ -155,24 +154,6 @@ GetMemoryMapWithRam (
   return EFI_SUCCESS;
 }
 
-STATIC
-EFI_STATUS
-EFIAPI
-LocateHandleWithoutGop (
-  IN     EFI_LOCATE_SEARCH_TYPE  SearchType,
-  IN     EFI_GUID                *Protocol OPTIONAL,
-  IN     VOID                    *SearchKey OPTIONAL,
-  IN OUT UINTN                   *BufferSize,
-  OUT    EFI_HANDLE              *Buffer
-  )
-{
-  if ((SearchType == ByProtocol) && (Protocol != NULL) && CompareGuid (Protocol, &gEfiGraphicsOutputProtocolGuid)) {
-    return EFI_NOT_FOUND;
-  }
-
-  return mLocateHandle (SearchType, Protocol, SearchKey, BufferSize, Buffer);
-}
-
 VOID
 StartRamMemoryMap (
   IN RAM_PARTITION_ENTRY  *Partitions,
@@ -182,9 +163,7 @@ StartRamMemoryMap (
   mRamPartitions     = Partitions;
   mRamPartitionCount = Count;
   mGetMemoryMap      = gBS->GetMemoryMap;
-  mLocateHandle      = gBS->LocateHandle;
   gBS->GetMemoryMap  = GetMemoryMapWithRam;
-  gBS->LocateHandle  = LocateHandleWithoutGop;
   UpdateBootServicesCrc ();
 }
 
@@ -194,6 +173,5 @@ StopRamMemoryMap (
   )
 {
   gBS->GetMemoryMap = mGetMemoryMap;
-  gBS->LocateHandle = mLocateHandle;
   UpdateBootServicesCrc ();
 }

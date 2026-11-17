@@ -90,9 +90,11 @@ StartKernel (
     Loaded->LoadOptions     = Options;
     Loaded->LoadOptionsSize = OptionsSize;
     StartRamMemoryMap (Partitions, PartitionCount);
+    UninstallGop ();
     LogMemoryMap ();
     Log ("xrboot: EFI stub kernel 0x%lx bytes, %u RAM partitions, starting\n", KernelSize, PartitionCount);
     Status = gBS->StartImage (KernelHandle, NULL, NULL);
+    ReinstallGop ();
     StopRamMemoryMap ();
   }
 

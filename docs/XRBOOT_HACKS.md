@@ -123,7 +123,7 @@ code updates change nothing in this tree.
 ## Memory map and GOP
 
 While the EFI stub runs, `MemoryMap.c` wraps `GetMemoryMap` and
-`LocateHandle`:
+`Gop.c` uninstalls the GOP protocol:
 
 - RAM that the RAM partitions have but the UEFI map lacks (about 1 GiB,
   among it Samsung's debug region at 0x800000000) is added as
@@ -132,8 +132,14 @@ While the EFI stub runs, `MemoryMap.c` wraps `GetMemoryMap` and
   `/memory` has them. Samsung's SEC debug drivers reach their regions
   through `phys_to_virt`, and `msm_drm` gives the splash region back to
   the page allocator: both fault outside the linear map.
-- GOP handles are hidden: arm64 would take the GOP framebuffer out of
-  the linear map, and it lies in that splash region.
+- XrBoot uninstalls the GOP protocol before it starts the kernel, so
+  the kernel finds no firmware framebuffer. With GOP present, arm64
+  removes its framebuffer from the linear map, and that framebuffer
+  is inside the splash region. The uninstall also stops the firmware's
+  text console (`GraphicsConsoleDxe`), which draws through GOP. If the
+  kernel returns instead of booting, XrBoot installs GOP again and
+  reconnects the console, so the next entry or ABL finds the display
+  as it was.
 - Proper: a complete UEFI memory map, and drivers that map their
   regions instead of relying on the linear map.
 
