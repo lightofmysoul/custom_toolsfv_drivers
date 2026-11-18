@@ -120,6 +120,32 @@ and `/chosen` (the stub writes it; ABL's `rng-seed` and `kaslr-seed`
 are zeros). ABL's partial goods, Demura and PLL
 code updates change nothing in this tree.
 
+A `devicetree` that names one `.dtb` file and the tree inside a UKI are
+complete already, so XrBoot only adds Gunyah's overlays to them. Both
+go through the same code in `DeviceTree.c`: the file when the entry is
+loaded, the UKI's tree when systemd-stub passes it to XrBoot's
+`EFI_DT_FIXUP_PROTOCOL`. If the overlays cannot be applied, the kernel
+gets the tree unchanged.
+
+Gunyah writes its overlay for Qualcomm's downstream tree. A mainline
+tree differs from that in two places, and `Overlay.c` works around
+both:
+
+- The timer. One fragment sets `always-on` on the node labelled
+  `arch_timer`. A mainline tree is built without `__symbols__`, so
+  XrBoot cannot find that label. It drops the fragment, logs that and
+  applies the rest of the overlay; mainline then runs without
+  `always-on`. In a `devicetree` directory an unknown label is still an
+  error, as it is for libufdt.
+- SCM. Another fragment targets `/firmware/qcom_scm`, and mainline
+  names that node `/firmware/scm`. When only the mainline node exists,
+  XrBoot merges the fragment into it and adds just the properties the
+  node lacks, `interrupts` and `qcom,max-queues`; the node's own
+  `compatible` stays. The kernel needs `interrupts`: it is the
+  interrupt of the SCM wait queue, which the driver first asks the
+  firmware for (`QCOM_SCM_WAITQ_GET_INFO`), and this firmware does not
+  answer that call. The workaround can go when the firmware does.
+
 ## Memory map and GOP
 
 While the EFI stub runs, `MemoryMap.c` wraps `GetMemoryMap` and

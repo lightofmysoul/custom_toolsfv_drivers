@@ -50,6 +50,22 @@ Example:
   devicetree /ubuntu/5.10.240-2-lightofmysoul-galaxyxr/dtbs
 ```
 
+A [unified kernel image](https://uapi-group.org/specifications/specs/unified_kernel_image/)
+is also supported.
+
+```
+  title      Ubuntu 26.10
+  options    root=UUID=f09d60f5-a325-48f9-9def-f36712ef9d79
+  uki        /ubuntu/5.10.240-12-lightofmysoul-galaxyxr/uki.efi
+```
+
+XrBoot tells the image which headset this is:
+
+| Board revision | `compatible` |
+|---|---|
+| up to 24 | `samsung,xrvst2-rev22` |
+| 25 and up | `samsung,xrvst2-rev25` |
+
 XrBoot adds a few custom things:
 
  - Unlike in the BLS specification, the `devicetree` entry option can be pointed to

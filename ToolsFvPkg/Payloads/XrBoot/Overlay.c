@@ -10,6 +10,8 @@
 #define FDT_VERSION     17
 #define FDT_LAST_COMP   16
 #define MAX_PROP_NAME   64
+#define DOWNSTREAM_SCM  "/firmware/qcom_scm"
+#define UPSTREAM_SCM    "/firmware/scm"
 
 typedef struct DT_PROP  DT_PROP;
 typedef struct DT_NODE  DT_NODE;
@@ -502,34 +504,105 @@ FixReference (
 }
 
 STATIC
+VOID
+RemoveChild (
+  IN OUT DT_NODE  *Node,
+  IN     DT_NODE  *Child
+  )
+{
+  DT_NODE  **Link;
+
+  for (Link = &Node->Children; *Link != Child; Link = &(*Link)->Next) {
+  }
+
+  *Link = Child->Next;
+  if (Node->LastChild == &Child->Next) {
+    Node->LastChild = Link;
+  }
+}
+
+STATIC
+DT_NODE *
+FragmentOf (
+  IN DT_NODE      *Overlay,
+  IN CONST CHAR8  *Location,
+  IN UINTN        Length
+  )
+{
+  UINTN  End;
+
+  for (End = 1; (End < Length) && (Location[End] != '/') && (Location[End] != ':'); End++) {
+  }
+
+  return ((Length > 1) && (Location[0] == '/')) ? FindChild (Overlay, Location + 1, End - 1) : NULL;
+}
+
+STATIC
+UINT32
+SymbolPhandle (
+  IN DT_NODE  *Root,
+  IN DT_NODE  *Symbols,
+  IN DT_PROP  *Fixup
+  )
+{
+  DT_PROP  *Path;
+
+  Path = FindProp (Symbols, Fixup->Name);
+  return (Path != NULL) ? GetPhandle (FindPath (Root, (CONST CHAR8 *)Path->Data, StringLength (Path))) : 0;
+}
+
+STATIC
 EFI_STATUS
 FixReferences (
   IN DT_NODE  *Root,
-  IN DT_NODE  *Overlay
+  IN DT_NODE  *Overlay,
+  IN BOOLEAN  SkipUnresolved,
+  IN UINTN    Index
   )
 {
-  DT_NODE     *Symbols;
-  DT_NODE     *Fixups;
-  DT_PROP     *Fixup;
-  DT_PROP     *Path;
-  UINT32      Phandle;
-  UINT32      Start;
-  UINTN       Length;
-  EFI_STATUS  Status;
+  DT_NODE      *Symbols;
+  DT_NODE      *Fixups;
+  DT_NODE      *Fragment;
+  DT_PROP      *Fixup;
+  CONST CHAR8  *Location;
+  UINT32       Phandle;
+  UINT32       Start;
+  UINTN        Length;
+  EFI_STATUS   Status;
 
   Symbols = FindChild (Root, "__symbols__", 11);
   Fixups  = FindChild (Overlay, "__fixups__", 10);
+  for (Fixup = (Fixups != NULL) ? Fixups->Props : NULL; SkipUnresolved && (Fixup != NULL); Fixup = Fixup->Next) {
+    if (SymbolPhandle (Root, Symbols, Fixup) != 0) {
+      continue;
+    }
+
+    for (Start = 0; Start < Fixup->Length; Start += (UINT32)Length + 1) {
+      Location = (CONST CHAR8 *)Fixup->Data + Start;
+      Length   = AsciiStrnLenS (Location, Fixup->Length - Start);
+      Fragment = FragmentOf (Overlay, Location, Length);
+      if (Fragment != NULL) {
+        Log ("xrboot: overlay %lu %a: no symbol %a, skipped\n", Index, Fragment->Name, Fixup->Name);
+        RemoveChild (Overlay, Fragment);
+      }
+    }
+  }
+
   for (Fixup = (Fixups != NULL) ? Fixups->Props : NULL; Fixup != NULL; Fixup = Fixup->Next) {
-    Path    = FindProp (Symbols, Fixup->Name);
-    Phandle = (Path != NULL) ? GetPhandle (FindPath (Root, (CONST CHAR8 *)Path->Data, StringLength (Path))) : 0;
-    if (Phandle == 0) {
+    Phandle = SymbolPhandle (Root, Symbols, Fixup);
+    if ((Phandle == 0) && !SkipUnresolved) {
       Log ("xrboot: overlay: no symbol %a\n", Fixup->Name);
       return EFI_NOT_FOUND;
     }
 
-    for (Start = 0; Start < Fixup->Length; Start += (UINT32)Length + 1) {
-      Length = AsciiStrnLenS ((CONST CHAR8 *)Fixup->Data + Start, Fixup->Length - Start);
-      Status = FixReference (Overlay, (CONST CHAR8 *)Fixup->Data + Start, Length, Phandle);
+    for (Start = 0; (Phandle != 0) && (Start < Fixup->Length); Start += (UINT32)Length + 1) {
+      Location = (CONST CHAR8 *)Fixup->Data + Start;
+      Length   = AsciiStrnLenS (Location, Fixup->Length - Start);
+      if (SkipUnresolved && (FragmentOf (Overlay, Location, Length) == NULL)) {
+        continue;
+      }
+
+      Status = FixReference (Overlay, Location, Length, Phandle);
       if (EFI_ERROR (Status)) {
         return Status;
       }
@@ -543,7 +616,8 @@ STATIC
 VOID
 MergeNode (
   IN OUT DT_NODE  *Target,
-  IN     DT_NODE  *Source
+  IN     DT_NODE  *Source,
+  IN     BOOLEAN  Replace
   )
 {
   DT_PROP  *Prop;
@@ -556,11 +630,11 @@ MergeNode (
   for (Prop = Source->Props; Prop != NULL; Prop = NextProp) {
     NextProp = Prop->Next;
     Existing = FindProp (Target, Prop->Name);
-    if (Existing != NULL) {
+    if (Existing == NULL) {
+      AddProp (Target, Prop);
+    } else if (Replace) {
       Existing->Data   = Prop->Data;
       Existing->Length = Prop->Length;
-    } else {
-      AddProp (Target, Prop);
     }
   }
 
@@ -568,7 +642,7 @@ MergeNode (
     NextChild = Child->Next;
     Match     = FindChild (Target, Child->Name, AsciiStrLen (Child->Name));
     if (Match != NULL) {
-      MergeNode (Match, Child);
+      MergeNode (Match, Child, Replace);
     } else {
       AddChild (Target, Child);
     }
@@ -590,6 +664,7 @@ ApplyFragments (
   DT_NODE        *Content;
   DT_PROP        *Prop;
   CONST CHAR8    *Path;
+  BOOLEAN        Replace;
   UINTN          Size;
   EFI_STATUS     Status;
 
@@ -605,14 +680,19 @@ ApplyFragments (
   Phandles.Mask = Size - 1;
   MapPhandles (Root, &Phandles);
   for (Fragment = Overlay->Children; Fragment != NULL; Fragment = Fragment->Next) {
-    Path = NULL;
-    Prop = FindProp (Fragment, "target");
+    Path    = NULL;
+    Replace = TRUE;
+    Prop    = FindProp (Fragment, "target");
     if ((Prop != NULL) && (Prop->Length == sizeof (UINT32))) {
       Target = FindPhandle (&Phandles, ReadCell (Prop->Data))->Node;
     } else {
       Prop   = FindProp (Fragment, "target-path");
       Path   = ((Prop != NULL) && (StringLength (Prop) < Prop->Length)) ? (CONST CHAR8 *)Prop->Data : NULL;
       Target = (Path != NULL) ? FindPath (Root, Path, StringLength (Prop)) : NULL;
+      if ((Target == NULL) && (Path != NULL) && (AsciiStrCmp (Path, DOWNSTREAM_SCM) == 0)) {
+        Target  = FindPath (Root, UPSTREAM_SCM, sizeof (UPSTREAM_SCM) - 1);
+        Replace = FALSE;
+      }
     }
 
     Content = FindChild (Fragment, "__overlay__", 11);
@@ -623,7 +703,11 @@ ApplyFragments (
     }
 
     if ((Target != NULL) && (Content != NULL)) {
-      MergeNode (Target, Content);
+      if (!Replace) {
+        Log ("xrboot: overlay %lu %a: no %a, %a filled\n", Index, Fragment->Name, Path, UPSTREAM_SCM);
+      }
+
+      MergeNode (Target, Content, Replace);
     }
   }
 
@@ -637,7 +721,8 @@ ApplyOverlayTree (
   IN DT_NODE  *Root,
   IN DT_NODE  *Overlay,
   IN UINTN    NodeCount,
-  IN UINTN    Index
+  IN UINTN    Index,
+  IN BOOLEAN  SkipUnresolved
   )
 {
   DT_PROP     *Prop;
@@ -666,7 +751,7 @@ ApplyOverlayTree (
   LocalFixups = FindChild (Overlay, "__local_fixups__", 16);
   Status      = (LocalFixups != NULL) ? FixLocalReferences (Overlay, LocalFixups, Delta) : EFI_SUCCESS;
   if (!EFI_ERROR (Status)) {
-    Status = FixReferences (Root, Overlay);
+    Status = FixReferences (Root, Overlay, SkipUnresolved, Index);
   }
 
   if (!EFI_ERROR (Status)) {
@@ -852,12 +937,13 @@ CheckTree (
 
 EFI_STATUS
 ApplyOverlays (
-  IN  UINT8  *Base,
-  IN  UINT8  **Overlays,
-  IN  UINTN  Count,
-  IN  UINTN  ExtraSpace,
-  OUT UINT8  **Fdt,
-  OUT UINTN  *BufferSize
+  IN  UINT8    *Base,
+  IN  UINT8    **Overlays,
+  IN  UINTN    Count,
+  IN  UINTN    ExtraSpace,
+  IN  BOOLEAN  SkipUnresolved,
+  OUT UINT8    **Fdt,
+  OUT UINTN    *BufferSize
   )
 {
   DT_ARENA    Arena;
@@ -893,7 +979,7 @@ ApplyOverlays (
   for (Index = 0; !EFI_ERROR (Status) && (Index < Count); Index++) {
     Status = ParseTree (Overlays[Index], &Arena, &Overlay);
     if (!EFI_ERROR (Status)) {
-      Status = ApplyOverlayTree (Root, Overlay, NodeCount, Index);
+      Status = ApplyOverlayTree (Root, Overlay, NodeCount, Index, SkipUnresolved);
     }
   }
 

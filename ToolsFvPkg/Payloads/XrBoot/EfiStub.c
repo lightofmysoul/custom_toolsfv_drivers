@@ -1,6 +1,25 @@
 #include "XrBoot.h"
 
-#define MAX_COMMAND_LINE  2048
+#define MAX_COMMAND_LINE        2048
+#define DT_FIXUP_PROTOCOL_GUID  { 0xe617d64c, 0xfe08, 0x46da, { 0xf4, 0xdc, 0xbb, 0xd5, 0x87, 0x0c, 0x73, 0x00 } }
+#define DT_FIXUP_REVISION       0x00010000
+#define DT_APPLY_FIXUPS         0x00000001
+
+typedef struct _DT_FIXUP_PROTOCOL DT_FIXUP_PROTOCOL;
+
+typedef
+EFI_STATUS
+(EFIAPI *DT_FIXUP)(
+  IN     DT_FIXUP_PROTOCOL  *This,
+  IN OUT VOID               *Fdt,
+  IN OUT UINTN              *BufferSize,
+  IN     UINT32             Flags
+  );
+
+struct _DT_FIXUP_PROTOCOL {
+  UINT64      Revision;
+  DT_FIXUP    Fixup;
+};
 
 typedef struct {
   VENDOR_DEVICE_PATH          Vendor;
@@ -8,6 +27,7 @@ typedef struct {
 } INITRD_DEVICE_PATH;
 
 STATIC EFI_GUID  mFdtTableGuid = FDT_TABLE_GUID;
+STATIC EFI_GUID  mDtFixupGuid  = DT_FIXUP_PROTOCOL_GUID;
 
 STATIC INITRD_DEVICE_PATH  mInitrdDevicePath = {
   {
@@ -51,13 +71,33 @@ STATIC EFI_LOAD_FILE2_PROTOCOL  mInitrdLoadFile = { LoadInitrd };
 
 STATIC
 EFI_STATUS
+EFIAPI
+FixDeviceTree (
+  IN     DT_FIXUP_PROTOCOL  *This,
+  IN OUT VOID               *Fdt,
+  IN OUT UINTN              *BufferSize,
+  IN     UINT32             Flags
+  )
+{
+  if ((Fdt == NULL) || (BufferSize == NULL)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  return ((Flags & DT_APPLY_FIXUPS) != 0) ? FixupDeviceTree (Fdt, BufferSize) : EFI_SUCCESS;
+}
+
+STATIC DT_FIXUP_PROTOCOL  mDtFixup = { DT_FIXUP_REVISION, FixDeviceTree };
+
+STATIC
+EFI_STATUS
 StartKernel (
-  IN EFI_HANDLE  ImageHandle,
-  IN UINT8       *Kernel,
-  IN UINTN       KernelSize,
-  IN CHAR16      *Options,
-  IN UINT32      OptionsSize,
-  IN KM_ROOT     *KmRoot OPTIONAL
+  IN EFI_HANDLE                ImageHandle,
+  IN UINT8                     *Kernel,
+  IN UINTN                     KernelSize,
+  IN EFI_DEVICE_PATH_PROTOCOL  *FilePath OPTIONAL,
+  IN CHAR16                    *Options,
+  IN UINT32                    OptionsSize,
+  IN KM_ROOT                   *KmRoot OPTIONAL
   )
 {
   EFI_HANDLE                 KernelHandle;
@@ -72,7 +112,7 @@ StartKernel (
   }
 
   KernelHandle = NULL;
-  Status       = gBS->LoadImage (FALSE, ImageHandle, NULL, Kernel, KernelSize, &KernelHandle);
+  Status       = gBS->LoadImage (FALSE, ImageHandle, FilePath, Kernel, KernelSize, &KernelHandle);
   if (!EFI_ERROR (Status)) {
     Status = gBS->HandleProtocol (KernelHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Loaded);
     if (EFI_ERROR (Status)) {
@@ -104,20 +144,22 @@ StartKernel (
 
 EFI_STATUS
 BootLinux (
-  IN EFI_HANDLE  ImageHandle,
-  IN UINT8       *Kernel,
-  IN UINTN       KernelSize,
-  IN UINT8       *Dtb,
-  IN UINT8       *Initrd OPTIONAL,
-  IN UINTN       InitrdSize,
-  IN CHAR8       *CommandLine OPTIONAL,
-  IN KM_ROOT     *KmRoot OPTIONAL
+  IN EFI_HANDLE                ImageHandle,
+  IN UINT8                     *Kernel,
+  IN UINTN                     KernelSize,
+  IN EFI_DEVICE_PATH_PROTOCOL  *FilePath OPTIONAL,
+  IN UINT8                     *Dtb,
+  IN UINT8                     *Initrd OPTIONAL,
+  IN UINTN                     InitrdSize,
+  IN CHAR8                     *CommandLine OPTIONAL,
+  IN KM_ROOT                   *KmRoot OPTIONAL
   )
 {
   CHAR16      *Options;
   UINT32      OptionsSize;
   UINTN       Length;
   EFI_HANDLE  InitrdHandle;
+  EFI_HANDLE  FixupHandle;
   EFI_STATUS  Status;
 
   Options     = NULL;
@@ -140,7 +182,12 @@ BootLinux (
   mInitrd      = Initrd;
   mInitrdSize  = (Initrd != NULL) ? InitrdSize : 0;
   InitrdHandle = NULL;
+  FixupHandle  = NULL;
   Status       = gBS->InstallConfigurationTable (&mFdtTableGuid, Dtb);
+  if (!EFI_ERROR (Status)) {
+    Status = gBS->InstallProtocolInterface (&FixupHandle, &mDtFixupGuid, EFI_NATIVE_INTERFACE, &mDtFixup);
+  }
+
   if (!EFI_ERROR (Status) && (mInitrd != NULL)) {
     Status = gBS->InstallMultipleProtocolInterfaces (
                     &InitrdHandle,
@@ -153,19 +200,18 @@ BootLinux (
   }
 
   if (!EFI_ERROR (Status)) {
-    Status = StartKernel (ImageHandle, Kernel, KernelSize, Options, OptionsSize, KmRoot);
+    Status = StartKernel (ImageHandle, Kernel, KernelSize, FilePath, Options, OptionsSize, KmRoot);
   }
 
   Log ("xrboot: EFI stub kernel: %r\n", Status);
   if (InitrdHandle != NULL) {
-    gBS->UninstallMultipleProtocolInterfaces (
-           InitrdHandle,
-           &gEfiDevicePathProtocolGuid,
-           &mInitrdDevicePath,
-           &gEfiLoadFile2ProtocolGuid,
-           &mInitrdLoadFile,
-           NULL
-           );
+    // systemd-stub takes the device path away for its own initrd
+    gBS->UninstallProtocolInterface (InitrdHandle, &gEfiDevicePathProtocolGuid, &mInitrdDevicePath);
+    gBS->UninstallProtocolInterface (InitrdHandle, &gEfiLoadFile2ProtocolGuid, &mInitrdLoadFile);
+  }
+
+  if (FixupHandle != NULL) {
+    gBS->UninstallProtocolInterface (FixupHandle, &mDtFixupGuid, &mDtFixup);
   }
 
   gBS->InstallConfigurationTable (&mFdtTableGuid, NULL);

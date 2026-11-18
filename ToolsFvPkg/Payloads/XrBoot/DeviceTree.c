@@ -7,6 +7,8 @@
 #define DT_INFO_SIZE    (SIZE_OF_EFI_FILE_INFO + 512)
 #define DT_EXTRA_SPACE  SIZE_64KB
 #define CELL_SIZE       ((INT32)sizeof (UINT32))
+#define BOARD_DT_SIZE   256
+#define REV25_REVISION  25
 
 typedef struct {
   UINT8     *Data;
@@ -192,6 +194,127 @@ FreeCopies (
 }
 
 STATIC
+BOOLEAN
+IsDeviceTree (
+  IN CONST VOID  *Data,
+  IN UINTN       Size
+  )
+{
+  return (Size >= sizeof (FDT_HEADER)) && (FdtCheckHeader (Data) == 0) && (FdtTotalSize (Data) <= Size);
+}
+
+STATIC
+EFI_STATUS
+CopyHypervisorOverlays (
+  OUT VOID   *Copies[MAX_HYP_OVERLAYS],
+  OUT UINTN  *Count
+  )
+{
+  HYP_OVERLAY  Overlays[MAX_HYP_OVERLAYS];
+  UINTN        HypCount;
+  UINTN        Index;
+  EFI_STATUS   Status;
+
+  *Count = 0;
+  Status = GetHypervisorOverlays (Overlays, &HypCount);
+  for (Index = 0; !EFI_ERROR (Status) && (Index < HypCount); Index++) {
+    if (!IsDeviceTree (Overlays[Index].Data, Overlays[Index].Size)) {
+      Log ("xrboot: hypervisor overlay %lu: no device tree in its 0x%lx bytes, skipped\n", Index, Overlays[Index].Size);
+      continue;
+    }
+
+    Status = gBS->AllocatePool (EfiLoaderData, FdtTotalSize (Overlays[Index].Data), &Copies[*Count]);
+    if (!EFI_ERROR (Status)) {
+      CopyMem (Copies[*Count], Overlays[Index].Data, FdtTotalSize (Overlays[Index].Data));
+      (*Count)++;
+    }
+  }
+
+  if (EFI_ERROR (Status)) {
+    FreeCopies (Copies, *Count);
+    *Count = 0;
+  }
+
+  return Status;
+}
+
+STATIC
+EFI_STATUS
+AddHypervisorOverlays (
+  IN  UINT8  *Dtb,
+  OUT UINT8  **Merged,
+  OUT UINTN  *Size
+  )
+{
+  VOID        *Copies[MAX_HYP_OVERLAYS];
+  UINTN       Count;
+  EFI_STATUS  Status;
+
+  Status = CopyHypervisorOverlays (Copies, &Count);
+  if (!EFI_ERROR (Status)) {
+    Status = ApplyOverlays (Dtb, (UINT8 **)Copies, Count, 0, TRUE, Merged, Size);
+    FreeCopies (Copies, Count);
+  }
+
+  Log ("xrboot: device tree: %lu hypervisor overlays: %r\n", Count, Status);
+  return Status;
+}
+
+STATIC
+EFI_STATUS
+LoadDeviceTreeFile (
+  IN  EFI_FILE_PROTOCOL  *Root,
+  IN  CHAR16             *Path,
+  OUT UINT8              **Dtb,
+  OUT UINTN              *DtbSize
+  )
+{
+  UINT8       *Merged;
+  UINTN       Size;
+  EFI_STATUS  Status;
+
+  Status = ReadDtb (Root, Path, Dtb, DtbSize);
+  if (!EFI_ERROR (Status) && IsDeviceTree (*Dtb, *DtbSize) && !EFI_ERROR (AddHypervisorOverlays (*Dtb, &Merged, &Size))) {
+    gBS->FreePool (*Dtb);
+    *Dtb     = Merged;
+    *DtbSize = Size;
+  }
+
+  return Status;
+}
+
+EFI_STATUS
+FixupDeviceTree (
+  IN OUT VOID   *Fdt,
+  IN OUT UINTN  *BufferSize
+  )
+{
+  UINT8       *Merged;
+  UINTN       Size;
+  EFI_STATUS  Status;
+
+  if (!IsDeviceTree (Fdt, *BufferSize)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  if (EFI_ERROR (AddHypervisorOverlays (Fdt, &Merged, &Size))) {
+    return EFI_SUCCESS;
+  }
+
+  Status = EFI_SUCCESS;
+  if (Size <= *BufferSize) {
+    CopyMem (Fdt, Merged, Size);
+  } else {
+    Log ("xrboot: device tree: 0x%lx bytes do not fit 0x%lx\n", Size, *BufferSize);
+    *BufferSize = Size;
+    Status      = EFI_BUFFER_TOO_SMALL;
+  }
+
+  gBS->FreePool (Merged);
+  return Status;
+}
+
+STATIC
 EFI_STATUS
 AssembleDeviceTree (
   IN  EFI_FILE_PROTOCOL  *Root,
@@ -206,10 +329,8 @@ AssembleDeviceTree (
   DT_CHOICE    Base;
   DT_CHOICE    Overlay;
   UINTN        OverlayCount;
-  HYP_OVERLAY  HypOverlays[MAX_HYP_OVERLAYS];
   VOID         *Copies[MAX_HYP_OVERLAYS];
   UINT8        *Overlays[MAX_HYP_OVERLAYS + 1];
-  UINTN        HypCount;
   UINTN        CopyCount;
   UINTN        Count;
   UINTN        Size;
@@ -229,7 +350,6 @@ AssembleDeviceTree (
   ZeroMem (&Overlay, sizeof (Overlay));
   Base.Match    = -1;
   Overlay.Match = -1;
-  HypCount      = 0;
   CopyCount     = 0;
   Count         = 0;
   Status        = ChooseFiles (Root, Directory, Path, Info, &Board, &Base, &Overlay, &OverlayCount);
@@ -239,30 +359,19 @@ AssembleDeviceTree (
   }
 
   if (!EFI_ERROR (Status)) {
-    Status = GetHypervisorOverlays (HypOverlays, &HypCount);
+    Status = CopyHypervisorOverlays (Copies, &CopyCount);
   }
 
   if (!EFI_ERROR (Status) && (Overlay.Data != NULL)) {
     Overlays[Count++] = Overlay.Data;
   }
 
-  for (Index = 0; !EFI_ERROR (Status) && (Index < HypCount); Index++) {
-    if ((HypOverlays[Index].Size < sizeof (FDT_HEADER)) || (FdtCheckHeader (HypOverlays[Index].Data) != 0) ||
-        (FdtTotalSize (HypOverlays[Index].Data) > HypOverlays[Index].Size))
-    {
-      Log ("xrboot: hypervisor overlay %lu: no device tree in its 0x%lx bytes, skipped\n", Index, HypOverlays[Index].Size);
-      continue;
-    }
-
-    Status = gBS->AllocatePool (EfiLoaderData, FdtTotalSize (HypOverlays[Index].Data), &Copies[CopyCount]);
-    if (!EFI_ERROR (Status)) {
-      CopyMem (Copies[CopyCount], HypOverlays[Index].Data, FdtTotalSize (HypOverlays[Index].Data));
-      Overlays[Count++] = Copies[CopyCount++];
-    }
+  for (Index = 0; Index < CopyCount; Index++) {
+    Overlays[Count++] = Copies[Index];
   }
 
   if (!EFI_ERROR (Status)) {
-    Status = ApplyOverlays (Base.Data, Overlays, Count, DT_EXTRA_SPACE, Dtb, &Size);
+    Status = ApplyOverlays (Base.Data, Overlays, Count, DT_EXTRA_SPACE, FALSE, Dtb, &Size);
   }
 
   if (!EFI_ERROR (Status)) {
@@ -344,8 +453,38 @@ LoadDeviceTree (
 
   File->Close (File);
   if (!EFI_ERROR (Status) && !IsDirectory) {
-    Status = ReadDtb (Root, Path, Dtb, DtbSize);
+    Status = LoadDeviceTreeFile (Root, Path, Dtb, DtbSize);
   }
 
   return Status;
+}
+
+EFI_STATUS
+CreateBoardDeviceTree (
+  OUT UINT8  **Dtb,
+  OUT UINTN  *DtbSize
+  )
+{
+  BOARD_INFO   Board;
+  CONST CHAR8  *Compatible;
+  EFI_STATUS   Status;
+
+  Status = GetBoardInfo (&Board);
+  if (!EFI_ERROR (Status)) {
+    Status = gBS->AllocatePool (EfiLoaderData, BOARD_DT_SIZE, (VOID **)Dtb);
+  }
+
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Compatible = (Board.Revision >= REV25_REVISION) ? "samsung,xrvst2-rev25" : "samsung,xrvst2-rev22";
+  if ((FdtCreateEmptyTree (*Dtb, BOARD_DT_SIZE) != 0) || (FdtSetPropString (*Dtb, 0, "compatible", Compatible) != 0)) {
+    gBS->FreePool (*Dtb);
+    return EFI_DEVICE_ERROR;
+  }
+
+  *DtbSize = FdtTotalSize (*Dtb);
+  Log ("xrboot: board revision %u is %a\n", Board.Revision, Compatible);
+  return EFI_SUCCESS;
 }

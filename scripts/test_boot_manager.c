@@ -57,6 +57,8 @@ typedef struct {
   UINT8      Initrd[64];
   UINTN      InitrdSize;
   char       Dtb[16];
+  char       Compatible[32];
+  char       Path[64];
   BOOLEAN    HasKmRoot;
 } BOOT_RECORD;
 
@@ -498,6 +500,8 @@ RunMenu (
   return mMenuResult;
 }
 
+STATIC BOOLEAN  mFilePathFails;
+
 EFI_DEVICE_PATH_PROTOCOL *
 EFIAPI
 FileDevicePath (
@@ -507,7 +511,7 @@ FileDevicePath (
 {
   FAKE_DEVICE_PATH  *Path;
 
-  if (EFI_ERROR (gBS->AllocatePool (EfiBootServicesData, sizeof (*Path), (VOID **)&Path))) {
+  if (mFilePathFails || EFI_ERROR (gBS->AllocatePool (EfiBootServicesData, sizeof (*Path), (VOID **)&Path))) {
     return NULL;
   }
 
@@ -637,17 +641,20 @@ GetMilliseconds (
 
 EFI_STATUS
 BootLinux (
-  IN EFI_HANDLE  ImageHandle,
-  IN UINT8       *Kernel,
-  IN UINTN       KernelSize,
-  IN UINT8       *Dtb,
-  IN UINT8       *Initrd OPTIONAL,
-  IN UINTN       InitrdSize,
-  IN CHAR8       *CommandLine OPTIONAL,
-  IN KM_ROOT     *KmRoot OPTIONAL
+  IN EFI_HANDLE                ImageHandle,
+  IN UINT8                     *Kernel,
+  IN UINTN                     KernelSize,
+  IN EFI_DEVICE_PATH_PROTOCOL  *FilePath OPTIONAL,
+  IN UINT8                     *Dtb,
+  IN UINT8                     *Initrd OPTIONAL,
+  IN UINTN                     InitrdSize,
+  IN CHAR8                     *CommandLine OPTIONAL,
+  IN KM_ROOT                   *KmRoot OPTIONAL
   )
 {
   BOOT_RECORD  *Record;
+  const char   *Model;
+  const char   *Compatible;
 
   if (mBootCount == MAX_BOOTS) {
     return EFI_OUT_OF_RESOURCES;
@@ -660,10 +667,17 @@ BootLinux (
   Record->InitrdSize = InitrdSize;
   memcpy (Record->Initrd, (Initrd != NULL) ? Initrd : (UINT8 *)"", MIN (InitrdSize, sizeof (Record->Initrd)));
   if (FdtCheckHeader (Dtb) == 0) {
-    snprintf (Record->Dtb, sizeof (Record->Dtb), "%s", (const char *)FdtGetProp (Dtb, 0, "model", NULL));
+    Model      = FdtGetProp (Dtb, 0, "model", NULL);
+    Compatible = FdtGetProp (Dtb, 0, "compatible", NULL);
+    snprintf (Record->Dtb, sizeof (Record->Dtb), "%s", (Model != NULL) ? Model : "");
+    snprintf (Record->Compatible, sizeof (Record->Compatible), "%s", (Compatible != NULL) ? Compatible : "");
   } else {
     snprintf (Record->Dtb, sizeof (Record->Dtb), "%.*s", 8, (char *)Dtb + 8);
   }
+  if (FilePath != NULL) {
+    Narrow (((FAKE_DEVICE_PATH *)FilePath)->Name, Record->Path, sizeof (Record->Path));
+  }
+
   Record->HasKmRoot = KmRoot != NULL;
   mRootSent        |= mBootSendsRoot;
   if (mBootResult == EFI_SUCCESS) {
@@ -1550,6 +1564,7 @@ TestDefaultNewest (
   WriteText ("loader/loader.conf", "# default\ndefault ubuntu-*\n");
   Run ("newest", &Started);
   CHECK (Started && (strcmp (mBoots[0].Kernel, "K10") == 0), "newest: booted %s", mBoots[0].Kernel);
+  CHECK (mBoots[0].Path[0] == '\0', "newest: linux with the path '%s'", mBoots[0].Path);
 
   NewRoot ();
   WriteText ("ka", "KA");
@@ -1808,6 +1823,64 @@ TestEntryContents (
   Run ("efi without options", &Started);
   CHECK ((mEfiStarts == 1) && (mEfiImage.LoadOptions == NULL) && (mEfiOptions[0] == '\0'), "efi without options: '%s'", mEfiOptions);
   mBootResult = EFI_SUCCESS;
+}
+
+STATIC
+void
+TestUki (
+  void
+  )
+{
+  STATIC CONST struct {
+    UINT32        Revision;
+    const char    *Compatible;
+  } Boards[] = {
+    { 0,   "samsung,xrvst2-rev22" },
+    { 22,  "samsung,xrvst2-rev22" },
+    { 24,  "samsung,xrvst2-rev22" },
+    { 25,  "samsung,xrvst2-rev25" },
+    { 255, "samsung,xrvst2-rev25" }
+  };
+  BOOLEAN     Started;
+  EFI_STATUS  Status;
+  UINTN       Index;
+
+  for (Index = 0; Index < ARRAY_SIZE (Boards); Index++) {
+    NewRoot ();
+    WriteText ("u", "UKI");
+    WriteText ("a", "AA");
+    WriteEntry ("uki", "uki /u\ninitrd /a\noptions root=x\n");
+    mFakeBoard.Revision = Boards[Index].Revision;
+    mFakeBoardStatus    = EFI_SUCCESS;
+    Run ("uki", &Started);
+    CHECK (Started && (strcmp (mBoots[0].Kernel, "UKI") == 0), "uki revision %u: booted %s", Boards[Index].Revision, mBoots[0].Kernel);
+    CHECK (strcmp (mBoots[0].Compatible, Boards[Index].Compatible) == 0, "uki revision %u: %s", Boards[Index].Revision, mBoots[0].Compatible);
+    CHECK (strcmp (mBoots[0].Path, "\\u") == 0, "uki revision %u: path '%s'", Boards[Index].Revision, mBoots[0].Path);
+    CHECK ((mBoots[0].InitrdSize == 2) && (strstr (mBoots[0].CommandLine, "root=x") == mBoots[0].CommandLine), "uki revision %u: initrd %zu, '%s'", Boards[Index].Revision, (size_t)mBoots[0].InitrdSize, mBoots[0].CommandLine);
+  }
+
+  mFakeBoard.Revision = 24;
+  NewRoot ();
+  WriteText ("u", "UKI");
+  WriteEntry ("uki", "uki /u\n");
+  Status = Run ("uki without board info", &Started);
+  CHECK (!Started && (Status == EFI_NOT_FOUND) && (strstr (mLog, "board device tree: Not Found") != NULL), "uki without board info: %s", StatusName (Status));
+
+  NewRoot ();
+  WriteText ("u", "UKI");
+  WriteEntry ("uki", "uki /u\n");
+  mFakeBoardStatus = EFI_SUCCESS;
+  mFilePathFails   = TRUE;
+  Status           = Run ("uki without a file path", &Started);
+  mFilePathFails   = FALSE;
+  CHECK (!Started && (mBootCount == 0) && (strstr (mLog, "entry uki: \\u: 0x8000000000000009") != NULL), "uki without a file path: %s, %d boots", StatusName (Status), (int)mBootCount);
+
+  NewRoot ();
+  WriteText ("u", "UKI");
+  WriteEntry ("a-both", "uki /u\nlinux /u\n");
+  WriteEntry ("b-tool", "uki /u\nefi /u\n");
+  Status = Run ("uki with another image", &Started);
+  CHECK (!Started && EFI_ERROR (Status) && (strstr (mLog, "needs either linux, uki or efi") != NULL), "uki with another image: %s", StatusName (Status));
 }
 
 STATIC
@@ -2816,6 +2889,176 @@ TestAliases (
 
 STATIC
 void
+TestSingleDeviceTree (
+  void
+  )
+{
+  static const UINT8  Irq[12]   = { 0, 0, 0, 0, 0, 0, 0x03, 0xA2, 0, 0, 0, 1 };
+  static const UINT8  Own[12]   = { 0, 0, 0, 0, 0, 0, 0, 0x07, 0, 0, 0, 4 };
+  static const UINT8  Queues[4] = { 0, 0, 0, 2 };
+  UINT8               *Dtb;
+  HYP_OVERLAY         Hyp;
+  EFI_STATUS          Status;
+
+  NewRoot ();
+  Hyp = CompileOverlay (
+          "/dts-v1/;\n/plugin/;\n/ {\n"
+          "\tfragment@0 { target-path = \"/\"; __overlay__ { hypervisor { compatible = \"qcom,gunyah-hypervisor\"; }; }; };\n"
+          "\tfragment@1 { target = <&arch_timer>; __overlay__ { always-on; }; };\n"
+          "\tfragment@2 { target-path = \"/firmware/qcom_scm\"; __overlay__ { compatible = \"qcom,scm-v1.1\", \"qcom,scm\";\n"
+          "\t\tqcom,max-queues = <2>; interrupts = <0 930 1>; }; };\n"
+          "\tfragment@3 { target-path = \"/\"; __overlay__ { both { a = <&intc>; b = <&missing>; }; }; };\n};\n"
+          );
+  mFakeHyp[0]   = Hyp;
+  mFakeHypCount = 1;
+  WriteDts (
+    "upstream.dtb",
+    "/dts-v1/;\n/ {\n\tmodel = \"Upstream\";\n\tfirmware { scm { compatible = \"qcom,scm-halliday\", \"qcom,scm\"; }; };\n"
+    "\ttimer { };\n};\n"
+    );
+  Status = Assemble ("upstream tree", L"\\upstream.dtb", &Dtb);
+  CHECK (!EFI_ERROR (Status), "upstream tree: %s", StatusName (Status));
+  if (!EFI_ERROR (Status)) {
+    CHECK (strcmp (Prop (Dtb, "/hypervisor", "compatible"), "qcom,gunyah-hypervisor") == 0, "upstream tree: no hypervisor node");
+    CHECK (strcmp (Prop (Dtb, "/firmware/scm", "compatible"), "qcom,scm-halliday") == 0, "upstream tree: compatible %s", Prop (Dtb, "/firmware/scm", "compatible"));
+    CHECK (HasBytes (Dtb, "/firmware/scm", "interrupts", Irq, sizeof (Irq)), "upstream tree: no interrupts");
+    CHECK (HasBytes (Dtb, "/firmware/scm", "qcom,max-queues", Queues, sizeof (Queues)), "upstream tree: no qcom,max-queues");
+    CHECK (FdtPathOffset (Dtb, "/firmware/qcom_scm") < 0, "upstream tree: qcom_scm created");
+    CHECK (strcmp (Prop (Dtb, "/timer", "always-on"), "(none)") == 0, "upstream tree: always-on without the label");
+    CHECK (FdtPathOffset (Dtb, "/both") < 0, "upstream tree: a fragment with a missing label applied");
+    gBS->FreePool (Dtb);
+  }
+
+  CHECK (strstr (mLog, "overlay 0 fragment@1: no symbol arch_timer, skipped") != NULL, "upstream tree: log %s", mLog);
+  CHECK (strstr (mLog, "overlay 0 fragment@2: no /firmware/qcom_scm, /firmware/scm filled") != NULL, "upstream tree: log %s", mLog);
+  CHECK (strstr (mLog, "device tree: 1 hypervisor overlays: Success") != NULL, "upstream tree: log %s", mLog);
+
+  WriteDts (
+    "own.dtb",
+    "/dts-v1/;\n/ {\n\tfirmware { scm { compatible = \"qcom,scm\"; interrupts = <0 7 4>; }; };\n};\n"
+    );
+  Status = Assemble ("own interrupts", L"\\own.dtb", &Dtb);
+  CHECK (!EFI_ERROR (Status) && HasBytes (Dtb, "/firmware/scm", "interrupts", Own, sizeof (Own)), "own interrupts: %s", StatusName (Status));
+  if (!EFI_ERROR (Status)) {
+    gBS->FreePool (Dtb);
+  }
+
+  mLogUsed = 0;
+  WriteDts (
+    "labels.dtb",
+    "/dts-v1/;\n/ {\n\tfirmware { scm { compatible = \"qcom,scm-halliday\"; }; qcom_scm { compatible = \"qcom,scm\"; }; };\n"
+    "\tarch_timer: timer { };\n\tintc: interrupt-controller { };\n};\n"
+    );
+  Status = Assemble ("labelled tree", L"\\labels.dtb", &Dtb);
+  CHECK (!EFI_ERROR (Status), "labelled tree: %s", StatusName (Status));
+  if (!EFI_ERROR (Status)) {
+    CHECK (strcmp (Prop (Dtb, "/timer", "always-on"), "(none)") != 0, "labelled tree: no always-on");
+    CHECK (strcmp (Prop (Dtb, "/firmware/qcom_scm", "compatible"), "qcom,scm-v1.1") == 0, "labelled tree: compatible %s", Prop (Dtb, "/firmware/qcom_scm", "compatible"));
+    CHECK (strcmp (Prop (Dtb, "/firmware/scm", "interrupts"), "(none)") == 0, "labelled tree: scm filled next to qcom_scm");
+    CHECK (FdtPathOffset (Dtb, "/both") < 0, "labelled tree: a fragment with a missing label applied");
+    gBS->FreePool (Dtb);
+  }
+
+  CHECK (strstr (mLog, "overlay 0 fragment@3: no symbol missing, skipped") != NULL, "labelled tree: log %s", mLog);
+
+  mFakeHypStatus = EFI_DEVICE_ERROR;
+  mLogUsed       = 0;
+  Status         = Assemble ("no hypervisor", L"\\upstream.dtb", &Dtb);
+  CHECK (!EFI_ERROR (Status), "no hypervisor: %s", StatusName (Status));
+  if (!EFI_ERROR (Status)) {
+    CHECK ((strcmp (Prop (Dtb, "/", "model"), "Upstream") == 0) && (FdtPathOffset (Dtb, "/hypervisor") < 0), "no hypervisor: the file changed");
+    gBS->FreePool (Dtb);
+  }
+
+  CHECK (strstr (mLog, "device tree: 0 hypervisor overlays: Device Error") != NULL, "no hypervisor: log %s", mLog);
+  mFakeHypStatus = EFI_SUCCESS;
+
+  WriteDeviceTrees ();
+  mLogUsed = 0;
+  Status   = Assemble ("directory with a missing label", L"\\dtbs", &Dtb);
+  CHECK ((Status == EFI_NOT_FOUND) && (strstr (mLog, "overlay: no symbol") != NULL), "directory with a missing label: %s", StatusName (Status));
+
+  free ((void *)Hyp.Data);
+  mFakeHypCount = 0;
+}
+
+STATIC
+void
+TestFixupProtocol (
+  void
+  )
+{
+  static const UINT8  Irq[12] = { 0, 0, 0, 0, 0, 0, 0x03, 0xA2, 0, 0, 0, 1 };
+  UINT8               Buffer[4096];
+  EFI_FILE_PROTOCOL   *Root;
+  UINT8               *Dtb;
+  UINTN               Size;
+  UINTN               TreeSize;
+  HYP_OVERLAY         Hyp;
+  long                Pools;
+  EFI_STATUS          Status;
+
+  NewRoot ();
+  Hyp = CompileOverlay (
+          "/dts-v1/;\n/plugin/;\n/ {\n"
+          "\tfragment@0 { target-path = \"/\"; __overlay__ { hypervisor { compatible = \"qcom,gunyah-hypervisor\"; }; }; };\n"
+          "\tfragment@1 { target = <&arch_timer>; __overlay__ { always-on; }; };\n"
+          "\tfragment@2 { target-path = \"/firmware/qcom_scm\"; __overlay__ { interrupts = <0 930 1>; }; };\n};\n"
+          );
+  mFakeHyp[0]   = Hyp;
+  mFakeHypCount = 1;
+  WriteDts (
+    "uki.dtb",
+    "/dts-v1/;\n/ {\n\tcompatible = \"samsung,xrvst2-rev22\";\n\tfirmware { scm { compatible = \"qcom,scm\"; }; };\n\ttimer { };\n};\n"
+    );
+  OpenVolume (&mFileSystem, &Root);
+  Status = ReadFile (Root, L"\\uki.dtb", &Dtb, &TreeSize);
+  Root->Close (Root);
+  CHECK (!EFI_ERROR (Status), "fixup: uki.dtb: %s", StatusName (Status));
+  Pools = mPools;
+
+  memset (Buffer, 0xEE, sizeof (Buffer));
+  memcpy (Buffer, Dtb, TreeSize);
+  Size   = TreeSize;
+  Status = FixupDeviceTree (Buffer, &Size);
+  CHECK ((Status == EFI_BUFFER_TOO_SMALL) && (Size > TreeSize) && (Size < sizeof (Buffer)), "fixup of an exact buffer: %s, 0x%zx", StatusName (Status), (size_t)Size);
+  CHECK ((memcmp (Buffer, Dtb, TreeSize) == 0) && (Buffer[TreeSize] == 0xEE), "fixup of an exact buffer: the tree changed");
+
+  TreeSize = Size;
+  Size     = sizeof (Buffer);
+  Status   = FixupDeviceTree (Buffer, &Size);
+  CHECK (!EFI_ERROR (Status) && (Size == sizeof (Buffer)) && (FdtTotalSize (Buffer) == TreeSize), "fixup: %s, 0x%x bytes", StatusName (Status), FdtTotalSize (Buffer));
+  CHECK (strcmp (Prop (Buffer, "/", "compatible"), "samsung,xrvst2-rev22") == 0, "fixup: compatible %s", Prop (Buffer, "/", "compatible"));
+  CHECK (strcmp (Prop (Buffer, "/hypervisor", "compatible"), "qcom,gunyah-hypervisor") == 0, "fixup: no hypervisor node");
+  CHECK (HasBytes (Buffer, "/firmware/scm", "interrupts", Irq, sizeof (Irq)), "fixup: no interrupts");
+  CHECK (Buffer[TreeSize] == 0xEE, "fixup: wrote past the tree");
+
+  memcpy (Buffer, Dtb, FdtTotalSize (Dtb));
+  mFakeHypStatus = EFI_DEVICE_ERROR;
+  Size           = sizeof (Buffer);
+  Status         = FixupDeviceTree (Buffer, &Size);
+  CHECK (!EFI_ERROR (Status) && (memcmp (Buffer, Dtb, FdtTotalSize (Dtb)) == 0), "fixup without the hypervisor: %s", StatusName (Status));
+  mFakeHypStatus = EFI_SUCCESS;
+
+  Size   = sizeof (FDT_HEADER) - 1;
+  Status = FixupDeviceTree (Buffer, &Size);
+  CHECK (Status == EFI_INVALID_PARAMETER, "fixup of a short buffer: %s", StatusName (Status));
+  Size   = FdtTotalSize (Dtb) - 1;
+  Status = FixupDeviceTree (Buffer, &Size);
+  CHECK (Status == EFI_INVALID_PARAMETER, "fixup of a cut tree: %s", StatusName (Status));
+  memset (Buffer, 0, sizeof (Buffer));
+  Size   = sizeof (Buffer);
+  Status = FixupDeviceTree (Buffer, &Size);
+  CHECK (Status == EFI_INVALID_PARAMETER, "fixup of zeros: %s", StatusName (Status));
+  CHECK (mPools == Pools, "fixup: %ld pool buffers leaked", mPools - Pools);
+
+  gBS->FreePool (Dtb);
+  free ((void *)Hyp.Data);
+  mFakeHypCount = 0;
+}
+
+STATIC
+void
 WriteParam (
   const char  *Code
   )
@@ -3067,12 +3310,15 @@ main (
   TestOneShot ();
   TestMenu ();
   TestEntryContents ();
+  TestUki ();
   TestPanelOptions ();
   TestDeviceTree ();
   TestDdrDeviceType ();
   TestBrokenTrees ();
   TestPhandles ();
   TestAliases ();
+  TestSingleDeviceTree ();
+  TestFixupProtocol ();
   TestBoardOptions ();
   TestKeyMintOptions ();
   TestLimits ();

@@ -372,30 +372,44 @@ LoadDeviceTree (
   );
 
 EFI_STATUS
+FixupDeviceTree (
+  IN OUT VOID   *Fdt,
+  IN OUT UINTN  *BufferSize
+  );
+
+EFI_STATUS
+CreateBoardDeviceTree (
+  OUT UINT8  **Dtb,
+  OUT UINTN  *DtbSize
+  );
+
+EFI_STATUS
 CheckTree (
   IN UINT8  *Blob
   );
 
 EFI_STATUS
 ApplyOverlays (
-  IN  UINT8  *Base,
-  IN  UINT8  **Overlays,
-  IN  UINTN  Count,
-  IN  UINTN  ExtraSpace,
-  OUT UINT8  **Fdt,
-  OUT UINTN  *BufferSize
+  IN  UINT8    *Base,
+  IN  UINT8    **Overlays,
+  IN  UINTN    Count,
+  IN  UINTN    ExtraSpace,
+  IN  BOOLEAN  SkipUnresolved,
+  OUT UINT8    **Fdt,
+  OUT UINTN    *BufferSize
   );
 
 EFI_STATUS
 BootLinux (
-  IN EFI_HANDLE  ImageHandle,
-  IN UINT8       *Kernel,
-  IN UINTN       KernelSize,
-  IN UINT8       *Dtb,
-  IN UINT8       *Initrd OPTIONAL,
-  IN UINTN       InitrdSize,
-  IN CHAR8       *CommandLine OPTIONAL,
-  IN KM_ROOT     *KmRoot OPTIONAL
+  IN EFI_HANDLE                ImageHandle,
+  IN UINT8                     *Kernel,
+  IN UINTN                     KernelSize,
+  IN EFI_DEVICE_PATH_PROTOCOL  *FilePath OPTIONAL,
+  IN UINT8                     *Dtb,
+  IN UINT8                     *Initrd OPTIONAL,
+  IN UINTN                     InitrdSize,
+  IN CHAR8                     *CommandLine OPTIONAL,
+  IN KM_ROOT                   *KmRoot OPTIONAL
   );
 
 BOOLEAN

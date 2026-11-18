@@ -28,6 +28,7 @@ typedef struct {
   CHAR16     Initrd[MAX_INITRDS][MAX_PATH];
   UINTN      InitrdCount;
   CHAR16     Devicetree[MAX_PATH];
+  CHAR16     Uki[MAX_PATH];
   CHAR16     Efi[MAX_PATH];
   CHAR8      Options[MAX_COMMAND_LINE];
 } BOOT_ENTRY;
@@ -279,6 +280,8 @@ ParseEntry (
       Entry->InitrdCount += Valid ? 1 : 0;
     } else if (AsciiStrCmp (Key, "devicetree") == 0) {
       Valid = CopyPath (Entry->Devicetree, Value);
+    } else if (AsciiStrCmp (Key, "uki") == 0) {
+      Valid = CopyPath (Entry->Uki, Value);
     } else if (AsciiStrCmp (Key, "efi") == 0) {
       Valid = CopyPath (Entry->Efi, Value);
     } else if (AsciiStrCmp (Key, "options") == 0) {
@@ -294,8 +297,8 @@ ParseEntry (
     }
   }
 
-  if ((Entry->Linux[0] == L'\0') == (Entry->Efi[0] == L'\0')) {
-    Log ("xrboot: entry %a: needs either linux or efi\n", Entry->Id);
+  if ((Entry->Linux[0] != L'\0') + (Entry->Uki[0] != L'\0') + (Entry->Efi[0] != L'\0') != 1) {
+    Log ("xrboot: entry %a: needs either linux, uki or efi\n", Entry->Id);
     return EFI_UNSUPPORTED;
   }
 
@@ -304,7 +307,7 @@ ParseEntry (
     return EFI_UNSUPPORTED;
   }
 
-  if ((Entry->Linux[0] != L'\0') && !QuotesClosed (Entry->Options)) {
+  if ((Entry->Efi[0] == L'\0') && !QuotesClosed (Entry->Options)) {
     Log ("xrboot: entry %a: unterminated quote in options\n", Entry->Id);
     return EFI_INVALID_PARAMETER;
   }
@@ -820,6 +823,22 @@ GetKmRoot (
 }
 
 STATIC
+EFI_DEVICE_PATH_PROTOCOL *
+LoaderFilePath (
+  IN CONST CHAR16  *Name
+  )
+{
+  EFI_DEVICE_PATH_PROTOCOL  *FilePath;
+  EFI_TPL                   OldTpl;
+
+  // on a USB drive, unplug frees the device path at TPL_CALLBACK
+  OldTpl   = gBS->RaiseTPL (TPL_CALLBACK);
+  FilePath = FileDevicePath (mLoaderDevice, Name);
+  gBS->RestoreTPL (OldTpl);
+  return FilePath;
+}
+
+STATIC
 EFI_STATUS
 StartLinuxEntry (
   IN EFI_HANDLE         ImageHandle,
@@ -832,20 +851,31 @@ StartLinuxEntry (
   UINTN       PackedSize;
   UINT8       *Initrd;
   UINTN       InitrdSize;
-  UINT8       *Dtb;
-  UINTN       DtbSize;
-  CHAR8       CommandLine[MAX_COMMAND_LINE];
-  EFI_STATUS  Status;
+  UINT8                     *Dtb;
+  UINTN                     DtbSize;
+  CHAR16                    *Image;
+  EFI_DEVICE_PATH_PROTOCOL  *FilePath;
+  CHAR8                     CommandLine[MAX_COMMAND_LINE];
+  EFI_STATUS                Status;
 
-  Status = ReadKernelImage (Root, Entry->Linux, &Kernel, &KernelSize, &PackedSize);
+  Image  = (Entry->Uki[0] != L'\0') ? Entry->Uki : Entry->Linux;
+  Status = ReadKernelImage (Root, Image, &Kernel, &KernelSize, &PackedSize);
   if (EFI_ERROR (Status)) {
-    Log ("xrboot: entry %a: %s: %r\n", Entry->Id, Entry->Linux, Status);
+    Log ("xrboot: entry %a: %s: %r\n", Entry->Id, Image, Status);
     return Status;
   }
 
-  Status = LoadDeviceTree (Root, Entry->Devicetree, &Dtb, &DtbSize);
+  FilePath = (Image == Entry->Uki) ? LoaderFilePath (Image) : NULL;
+  if ((Image == Entry->Uki) && (FilePath == NULL)) {
+    Status = EFI_OUT_OF_RESOURCES;
+    Log ("xrboot: entry %a: %s: %r\n", Entry->Id, Image, Status);
+    goto FreeKernel;
+  }
+
+  Status = (Image == Entry->Uki) ? CreateBoardDeviceTree (&Dtb, &DtbSize) :
+           LoadDeviceTree (Root, Entry->Devicetree, &Dtb, &DtbSize);
   if (EFI_ERROR (Status)) {
-    Log ("xrboot: entry %a: %s: %r\n", Entry->Id, Entry->Devicetree, Status);
+    Log ("xrboot: entry %a: %s: %r\n", Entry->Id, (Image == Entry->Uki) ? L"board device tree" : Entry->Devicetree, Status);
     goto FreeKernel;
   }
 
@@ -876,7 +906,7 @@ StartLinuxEntry (
       DtbSize,
       AsciiStrLen (CommandLine)
       );
-    Status = BootLinux (ImageHandle, Kernel, KernelSize, Dtb, Initrd, InitrdSize, CommandLine, GetKmRoot ());
+    Status = BootLinux (ImageHandle, Kernel, KernelSize, FilePath, Dtb, Initrd, InitrdSize, CommandLine, GetKmRoot ());
   }
 
   if (Initrd != NULL) {
@@ -886,6 +916,10 @@ StartLinuxEntry (
 FreeDtb:
   gBS->FreePool (Dtb);
 FreeKernel:
+  if (FilePath != NULL) {
+    gBS->FreePool (FilePath);
+  }
+
   gBS->FreePool (Kernel);
   return Status;
 }
@@ -936,13 +970,9 @@ StartEfiEntry (
   EFI_LOADED_IMAGE_PROTOCOL  *Loaded;
   CHAR16                     *Options;
   UINTN                      Length;
-  EFI_TPL                    OldTpl;
   EFI_STATUS                 Status;
 
-  // on a USB drive, unplug frees the device path at TPL_CALLBACK
-  OldTpl   = gBS->RaiseTPL (TPL_CALLBACK);
-  FilePath = FileDevicePath (mLoaderDevice, Entry->Efi);
-  gBS->RestoreTPL (OldTpl);
+  FilePath = LoaderFilePath (Entry->Efi);
   if (FilePath == NULL) {
     Log ("xrboot: entry %a: %s: %r\n", Entry->Id, Entry->Efi, EFI_OUT_OF_RESOURCES);
     return EFI_OUT_OF_RESOURCES;
