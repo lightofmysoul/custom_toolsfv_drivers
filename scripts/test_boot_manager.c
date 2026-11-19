@@ -17,6 +17,7 @@
 #include "Hacks.c"
 #include "DeviceTree.c"
 #include "Overlay.c"
+#include "OverlayFixup.c"
 
 #define MAX_BOOTS   8
 #define MAX_PARTS   4
@@ -2546,7 +2547,7 @@ TestDeviceTree (
   WriteDts (
     "upstream.dtb",
     "/dts-v1/;\n/ {\n\tmodel = \"Upstream\";\n\tfirmware { scm { compatible = \"qcom,scm-halliday\", \"qcom,scm\"; }; };\n"
-    "\ttimer { };\n};\n"
+    "\ttimer { compatible = \"arm,armv8-timer\"; };\n};\n"
     );
   Status = LoadTree ("upstream tree", L"\\upstream.dtb", &Dtb);
   CHECK (!EFI_ERROR (Status), "upstream tree: %s", StatusName (Status));
@@ -2557,16 +2558,18 @@ TestDeviceTree (
     CHECK (HasBytes (Dtb, "/firmware/scm", "interrupts", Irq, sizeof (Irq)), "upstream tree: no interrupts");
     CHECK (HasBytes (Dtb, "/firmware/scm", "qcom,max-queues", Queues, sizeof (Queues)), "upstream tree: no qcom,max-queues");
     CHECK (FdtPathOffset (Dtb, "/firmware/qcom_scm") < 0, "upstream tree: qcom_scm created");
-    CHECK (strcmp (Prop (Dtb, "/timer", "always-on"), "(none)") == 0, "upstream tree: always-on without the label");
+    CHECK (strcmp (Prop (Dtb, "/timer", "always-on"), "(none)") != 0, "upstream tree: no always-on");
+    CHECK (strcmp (Prop (Dtb, "/timer", "phandle"), "(none)") == 0, "upstream tree: the timer got a phandle");
     CHECK (FdtPathOffset (Dtb, "/both") < 0, "upstream tree: a fragment with a missing label applied");
     gBS->FreePool (Dtb);
   }
 
-  CHECK (strstr (mLog, "overlay 0 fragment@1: no symbol arch_timer, skipped") != NULL, "upstream tree: log %s", mLog);
-  CHECK (strstr (mLog, "overlay 0 fragment@2: no /firmware/qcom_scm, /firmware/scm filled") != NULL, "upstream tree: log %s", mLog);
+  CHECK (strstr (mLog, "overlay 0 fragment@1: no symbol arch_timer, node timer used") != NULL, "upstream tree: log %s", mLog);
+  CHECK (strstr (mLog, "overlay 0 fragment@2: no /firmware/qcom_scm, node scm filled") != NULL, "upstream tree: log %s", mLog);
   CHECK (strstr (mLog, "overlay 0 fragment@4: no /soc/qcom,wdt@17410000, skipped") != NULL, "upstream tree: log %s", mLog);
   CHECK (strstr (mLog, "device tree: 1 hypervisor overlays: Success") != NULL, "upstream tree: log %s", mLog);
 
+  mLogUsed = 0;
   WriteDts (
     "own.dtb",
     "/dts-v1/;\n/ {\n\tfirmware { scm { compatible = \"qcom,scm\"; interrupts = <0 7 4>; }; };\n};\n"
@@ -2576,6 +2579,8 @@ TestDeviceTree (
   if (!EFI_ERROR (Status)) {
     gBS->FreePool (Dtb);
   }
+
+  CHECK (strstr (mLog, "overlay 0 fragment@1: no symbol arch_timer, skipped") != NULL, "tree without a timer: log %s", mLog);
 
   mLogUsed = 0;
   WriteDts (
@@ -2740,7 +2745,13 @@ TestEntryOverlays (
   void
   )
 {
-  static const char  Base[] = "/dts-v1/;\n/ {\n\tsoc: soc { };\n\tfirmware { scm { status = \"disabled\"; }; };\n};\n";
+  static const char  Base[]       = "/dts-v1/;\n/ {\n\tsoc: soc { };\n\tfirmware { scm { status = \"disabled\"; }; };\n};\n";
+  static const char  TimerBase[]  = "/dts-v1/;\n/ {\n\tlonger { compatible = \"arm,armv8-timer-mem\"; };\n\tshorter { compatible = \"arm,armv8\"; };\n"
+                                    "\tsoc { timer { compatible = \"vendor,timer\", \"arm,armv8-timer\"; }; };\n};\n";
+  static const char  TimerUsers[] = "/dts-v1/;\n/plugin/;\n/ {\n"
+                                    "\tfragment@0 { target-path = \"/\"; __overlay__ { user { ref = <&arch_timer>; }; }; };\n"
+                                    "\tfragment@1 { target = <&arch_timer>; __overlay__ { always-on; }; };\n"
+                                    "\tfragment@2 { target-path = \"/\"; __overlay__ { target = <&arch_timer>; }; };\n};\n";
   static const struct {
     const char    *Name;
     const char    *Overlay;
@@ -2889,6 +2900,28 @@ TestEntryOverlays (
   CHECK (!EFI_ERROR (Status), "nodes that are not fragments: %s, log %s", StatusName (Status), mLog);
   if (!EFI_ERROR (Status)) {
     CHECK (strcmp (Prop (Dtb, "/__symbols__", "target"), "/soc/named") == 0, "nodes that are not fragments: symbol %s", Prop (Dtb, "/__symbols__", "target"));
+    gBS->FreePool (Dtb);
+  }
+
+  Status = ApplySources ("timer without a label", TimerBase, TimerUsers, NULL, FALSE, &Dtb);
+  CHECK (!EFI_ERROR (Status), "timer without a label: %s, log %s", StatusName (Status), mLog);
+  if (!EFI_ERROR (Status)) {
+    CHECK (strcmp (Prop (Dtb, "/soc/timer", "always-on"), "(none)") != 0, "timer without a label: no always-on");
+    CHECK (strcmp (Prop (Dtb, "/soc/timer", "phandle"), "(none)") == 0, "timer without a label: the timer got a phandle");
+    CHECK (strcmp (Prop (Dtb, "/longer", "always-on"), "(none)") == 0, "timer without a label: a longer compatible taken");
+    CHECK (strcmp (Prop (Dtb, "/shorter", "always-on"), "(none)") == 0, "timer without a label: a shorter compatible taken");
+    CHECK (FdtPathOffset (Dtb, "/user") < 0, "timer without a label: a reference to the label applied");
+    CHECK (strcmp (Prop (Dtb, "/", "target"), "(none)") == 0, "timer without a label: a reference named target applied");
+    gBS->FreePool (Dtb);
+  }
+
+  CHECK (strstr (mLog, "overlay 0 fragment@0: no symbol arch_timer, skipped\n") != NULL, "timer without a label: log %s", mLog);
+  CHECK (strstr (mLog, "overlay 0 fragment@1: no symbol arch_timer, node timer used\n") != NULL, "timer without a label: log %s", mLog);
+  CHECK (strstr (mLog, "overlay 0 fragment@2: no symbol arch_timer, skipped\n") != NULL, "timer without a label: log %s", mLog);
+
+  Status = ApplySources ("timer without a label in an entry's overlay", TimerBase, TimerUsers, NULL, TRUE, &Dtb);
+  CHECK ((Status == EFI_NOT_FOUND) && (strstr (mLog, "overlay 0: no symbol arch_timer\n") != NULL), "timer without a label in an entry's overlay: %s, log %s", StatusName (Status), mLog);
+  if (!EFI_ERROR (Status)) {
     gBS->FreePool (Dtb);
   }
 

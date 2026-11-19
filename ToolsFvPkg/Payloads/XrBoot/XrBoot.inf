@@ -20,7 +20,9 @@
   Lzma.c
   MemoryMap.c
   Menu.c
+  Overlay.h
   Overlay.c
+  OverlayFixup.c
   Platform.c
   Sha256.c
   Usb.c

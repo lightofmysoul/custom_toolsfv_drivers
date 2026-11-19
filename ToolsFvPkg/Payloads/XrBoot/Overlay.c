@@ -1,4 +1,4 @@
-#include "XrBoot.h"
+#include "Overlay.h"
 
 #define TAG_BEGIN_NODE  1
 #define TAG_END_NODE    2
@@ -10,31 +10,10 @@
 #define FDT_VERSION     17
 #define FDT_LAST_COMP   16
 #define MAX_PROP_NAME   64
-#define DOWNSTREAM_SCM  "/firmware/qcom_scm"
-#define UPSTREAM_SCM    "/firmware/scm"
 #define CONTENT_PATH    "/__overlay__"
+#define TARGET_FIXUP    ":target:0"
 
-typedef struct DT_PROP    DT_PROP;
-typedef struct DT_NODE    DT_NODE;
 typedef struct DT_BUFFER  DT_BUFFER;
-
-struct DT_PROP {
-  CONST CHAR8    *Name;
-  UINT8          *Data;
-  UINT32         Length;
-  UINT32         NameOffset;
-  DT_PROP        *Next;
-};
-
-struct DT_NODE {
-  CONST CHAR8    *Name;
-  DT_PROP        *Props;
-  DT_PROP        **LastProp;
-  DT_NODE        *Children;
-  DT_NODE        **LastChild;
-  DT_NODE        *Next;
-  DT_NODE        *Parent;
-};
 
 struct DT_BUFFER {
   DT_BUFFER    *Next;
@@ -232,7 +211,6 @@ ParseTree (
   return EFI_COMPROMISED_DATA;
 }
 
-STATIC
 DT_PROP *
 FindProp (
   IN DT_NODE      *Node,
@@ -292,7 +270,6 @@ FindRelative (
   return Node;
 }
 
-STATIC
 DT_NODE *
 FindPath (
   IN DT_NODE      *Root,
@@ -572,11 +549,13 @@ FixReferences (
   DT_NODE      *Symbols;
   DT_NODE      *Fixups;
   DT_NODE      *Fragment;
+  DT_NODE      *Node;
   DT_PROP      *Fixup;
   CONST CHAR8  *Location;
   UINT32       Phandle;
   UINT32       Start;
   UINTN        Length;
+  UINTN        NameLength;
   EFI_STATUS   Status;
 
   Symbols = FindChild (Root, "__symbols__", 11);
@@ -591,14 +570,26 @@ FixReferences (
       return EFI_NOT_FOUND;
     }
 
+    Node = HypervisorLabelNode (Root, Fixup->Name);
     for (Start = 0; Start < Fixup->Length; Start += (UINT32)Length + 1) {
       Location = (CONST CHAR8 *)Fixup->Data + Start;
       Length   = AsciiStrnLenS (Location, Fixup->Length - Start);
       Fragment = FragmentOf (Overlay, Location, Length);
-      if (Fragment != NULL) {
-        Log ("xrboot: overlay %lu %a: no symbol %a, skipped\n", Index, Fragment->Name, Fixup->Name);
-        RemoveChild (Overlay, Fragment);
+      if (Fragment == NULL) {
+        continue;
       }
+
+      NameLength = AsciiStrLen (Fragment->Name);
+      if ((Node != NULL) && (Length == NameLength + sizeof (TARGET_FIXUP)) &&
+          (CompareMem (Location + NameLength + 1, TARGET_FIXUP, sizeof (TARGET_FIXUP) - 1) == 0))
+      {
+        Log ("xrboot: overlay %lu %a: no symbol %a, node %a used\n", Index, Fragment->Name, Fixup->Name, Node->Name);
+        Fragment->Target = Node;
+        continue;
+      }
+
+      Log ("xrboot: overlay %lu %a: no symbol %a, skipped\n", Index, Fragment->Name, Fixup->Name);
+      RemoveChild (Overlay, Fragment);
     }
   }
 
@@ -746,7 +737,11 @@ FindTarget (
 
   *Name       = "target";
   *Redirected = FALSE;
-  Prop        = FindProp (Fragment, "target");
+  if (Fragment->Target != NULL) {
+    return Fragment->Target;
+  }
+
+  Prop = FindProp (Fragment, "target");
   if (Prop != NULL) {
     return (Prop->Length == sizeof (UINT32)) ? FindPhandle (Phandles, ReadCell (Prop->Data))->Node : NULL;
   }
@@ -758,9 +753,9 @@ FindTarget (
 
   *Name  = (CONST CHAR8 *)Prop->Data;
   Target = FindPath (Root, *Name, StringLength (Prop));
-  if ((Target == NULL) && !Strict && (AsciiStrCmp (*Name, DOWNSTREAM_SCM) == 0)) {
-    *Redirected = TRUE;
-    Target      = FindPath (Root, UPSTREAM_SCM, sizeof (UPSTREAM_SCM) - 1);
+  if ((Target == NULL) && !Strict) {
+    Target      = HypervisorTargetNode (Root, *Name);
+    *Redirected = Target != NULL;
   }
 
   return Target;
@@ -985,7 +980,7 @@ ApplyFragments (
     }
 
     if (Redirected) {
-      Log ("xrboot: overlay %lu %a: no %a, %a filled\n", Index, Fragment->Name, Name, UPSTREAM_SCM);
+      Log ("xrboot: overlay %lu %a: no %a, node %a filled\n", Index, Fragment->Name, Name, Target->Name);
     }
 
     MergeNode (Target, Content, !Redirected);

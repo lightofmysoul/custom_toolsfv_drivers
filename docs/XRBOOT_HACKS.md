@@ -107,16 +107,19 @@ XrBoot's `EFI_DT_FIXUP_PROTOCOL`. If Gunyah's overlays cannot be
 applied, the kernel gets the tree without them.
 
 Gunyah writes its overlay for Qualcomm's downstream tree. For Gunyah's
-overlays, `Overlay.c` works around three mismatches:
+overlays, XrBoot works around three mismatches. `Overlay.c` skips a
+fragment it cannot apply, and `OverlayFixup.c` names the two nodes
+that are found another way:
 
 - The watchdog. One fragment disables `/soc/qcom,wdt@17410000`, which
   the 5.10 tree does not have. XrBoot skips a fragment whose target is
   missing and logs that, as ABL's libufdt does.
 - The timer. One fragment sets `always-on` on the node labelled
-  `arch_timer`. A mainline tree is built without `__symbols__`, so
-  XrBoot cannot find that label. It drops the fragment, logs that and
-  applies the rest of the overlay; mainline then runs without
-  `always-on`.
+  `arch_timer`. A mainline tree is built without `__symbols__`, so the
+  label cannot be resolved there. XrBoot then applies the fragment to
+  the node whose `compatible` is `arm,armv8-timer` and logs that. In a
+  tree without such a node it drops the fragment, logs that and
+  applies the rest of the overlay.
 - SCM. Another fragment targets `/firmware/qcom_scm`, and mainline
   names that node `/firmware/scm`. When only the mainline node exists,
   XrBoot merges the fragment into it and adds just the properties the
