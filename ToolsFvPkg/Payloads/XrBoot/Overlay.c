@@ -12,9 +12,11 @@
 #define MAX_PROP_NAME   64
 #define DOWNSTREAM_SCM  "/firmware/qcom_scm"
 #define UPSTREAM_SCM    "/firmware/scm"
+#define CONTENT_PATH    "/__overlay__"
 
-typedef struct DT_PROP  DT_PROP;
-typedef struct DT_NODE  DT_NODE;
+typedef struct DT_PROP    DT_PROP;
+typedef struct DT_NODE    DT_NODE;
+typedef struct DT_BUFFER  DT_BUFFER;
 
 struct DT_PROP {
   CONST CHAR8    *Name;
@@ -31,15 +33,21 @@ struct DT_NODE {
   DT_NODE        *Children;
   DT_NODE        **LastChild;
   DT_NODE        *Next;
+  DT_NODE        *Parent;
+};
+
+struct DT_BUFFER {
+  DT_BUFFER    *Next;
 };
 
 typedef struct {
-  DT_NODE    *Nodes;
-  DT_PROP    *Props;
-  UINTN      NodeCount;
-  UINTN      PropCount;
-  UINTN      NodeLimit;
-  UINTN      PropLimit;
+  DT_NODE      *Nodes;
+  DT_PROP      *Props;
+  DT_BUFFER    *Buffers;
+  UINTN        NodeCount;
+  UINTN        PropCount;
+  UINTN        NodeLimit;
+  UINTN        PropLimit;
 } DT_ARENA;
 
 typedef struct {
@@ -100,6 +108,7 @@ AddChild (
   )
 {
   Child->Next      = NULL;
+  Child->Parent    = Node;
   *Node->LastChild = Child;
   Node->LastChild  = &Child->Next;
 }
@@ -556,7 +565,7 @@ EFI_STATUS
 FixReferences (
   IN DT_NODE  *Root,
   IN DT_NODE  *Overlay,
-  IN BOOLEAN  SkipUnresolved,
+  IN BOOLEAN  Strict,
   IN UINTN    Index
   )
 {
@@ -572,9 +581,14 @@ FixReferences (
 
   Symbols = FindChild (Root, "__symbols__", 11);
   Fixups  = FindChild (Overlay, "__fixups__", 10);
-  for (Fixup = (Fixups != NULL) ? Fixups->Props : NULL; SkipUnresolved && (Fixup != NULL); Fixup = Fixup->Next) {
+  for (Fixup = (Fixups != NULL) ? Fixups->Props : NULL; Fixup != NULL; Fixup = Fixup->Next) {
     if (SymbolPhandle (Root, Symbols, Fixup) != 0) {
       continue;
+    }
+
+    if (Strict) {
+      Log ("xrboot: overlay %lu: no symbol %a\n", Index, Fixup->Name);
+      return EFI_NOT_FOUND;
     }
 
     for (Start = 0; Start < Fixup->Length; Start += (UINT32)Length + 1) {
@@ -590,15 +604,10 @@ FixReferences (
 
   for (Fixup = (Fixups != NULL) ? Fixups->Props : NULL; Fixup != NULL; Fixup = Fixup->Next) {
     Phandle = SymbolPhandle (Root, Symbols, Fixup);
-    if ((Phandle == 0) && !SkipUnresolved) {
-      Log ("xrboot: overlay: no symbol %a\n", Fixup->Name);
-      return EFI_NOT_FOUND;
-    }
-
     for (Start = 0; (Phandle != 0) && (Start < Fixup->Length); Start += (UINT32)Length + 1) {
       Location = (CONST CHAR8 *)Fixup->Data + Start;
       Length   = AsciiStrnLenS (Location, Fixup->Length - Start);
-      if (SkipUnresolved && (FragmentOf (Overlay, Location, Length) == NULL)) {
+      if (!Strict && (FragmentOf (Overlay, Location, Length) == NULL)) {
         continue;
       }
 
@@ -650,25 +659,297 @@ MergeNode (
 }
 
 STATIC
+VOID
+ReplaceLocalReferences (
+  IN DT_NODE  *Node,
+  IN DT_NODE  *Fixups,
+  IN UINT32   From,
+  IN UINT32   To
+  )
+{
+  DT_PROP  *Prop;
+  DT_PROP  *Target;
+  DT_NODE  *Child;
+  UINT32   Index;
+  UINT8    *Cell;
+
+  for (Prop = Fixups->Props; Prop != NULL; Prop = Prop->Next) {
+    Target = FindProp (Node, Prop->Name);
+    for (Index = 0; (Target != NULL) && (Index < Prop->Length); Index += sizeof (UINT32)) {
+      Cell = Target->Data + ReadCell (Prop->Data + Index);
+      if (ReadCell (Cell) == From) {
+        WriteCell (Cell, To);
+      }
+    }
+  }
+
+  for (Child = Fixups->Children; Child != NULL; Child = Child->Next) {
+    ReplaceLocalReferences (FindChild (Node, Child->Name, AsciiStrLen (Child->Name)), Child, From, To);
+  }
+}
+
+STATIC
+BOOLEAN
+KeepPhandles (
+  IN DT_NODE  *Target,
+  IN DT_NODE  *Source,
+  IN DT_NODE  *Overlay
+  )
+{
+  DT_NODE  *LocalFixups;
+  DT_NODE  *Child;
+  DT_NODE  *Match;
+  DT_PROP  *Prop;
+  UINT32   Kept;
+  UINT32   Replaced;
+  BOOLEAN  Changed;
+
+  Kept     = GetPhandle (Target);
+  Replaced = GetPhandle (Source);
+  Changed  = (Kept != 0) && (Replaced != 0) && (Kept != Replaced);
+  if (Changed) {
+    for (Prop = Source->Props; Prop != NULL; Prop = Prop->Next) {
+      if ((Prop->Length == sizeof (UINT32)) && ((AsciiStrCmp (Prop->Name, "phandle") == 0) || (AsciiStrCmp (Prop->Name, "linux,phandle") == 0))) {
+        WriteCell (Prop->Data, Kept);
+      }
+    }
+
+    LocalFixups = FindChild (Overlay, "__local_fixups__", 16);
+    if (LocalFixups != NULL) {
+      ReplaceLocalReferences (Overlay, LocalFixups, Replaced, Kept);
+    }
+  }
+
+  for (Child = Source->Children; Child != NULL; Child = Child->Next) {
+    Match = FindChild (Target, Child->Name, AsciiStrLen (Child->Name));
+    if ((Match != NULL) && KeepPhandles (Match, Child, Overlay)) {
+      Changed = TRUE;
+    }
+  }
+
+  return Changed;
+}
+
+STATIC
+DT_NODE *
+FindTarget (
+  IN  DT_NODE        *Root,
+  IN  PHANDLE_TABLE  *Phandles,
+  IN  DT_NODE        *Fragment,
+  IN  BOOLEAN        Strict,
+  OUT CONST CHAR8    **Name,
+  OUT BOOLEAN        *Redirected
+  )
+{
+  DT_PROP  *Prop;
+  DT_NODE  *Target;
+
+  *Name       = "target";
+  *Redirected = FALSE;
+  Prop        = FindProp (Fragment, "target");
+  if (Prop != NULL) {
+    return (Prop->Length == sizeof (UINT32)) ? FindPhandle (Phandles, ReadCell (Prop->Data))->Node : NULL;
+  }
+
+  Prop = FindProp (Fragment, "target-path");
+  if ((Prop == NULL) || (StringLength (Prop) == Prop->Length)) {
+    return NULL;
+  }
+
+  *Name  = (CONST CHAR8 *)Prop->Data;
+  Target = FindPath (Root, *Name, StringLength (Prop));
+  if ((Target == NULL) && !Strict && (AsciiStrCmp (*Name, DOWNSTREAM_SCM) == 0)) {
+    *Redirected = TRUE;
+    Target      = FindPath (Root, UPSTREAM_SCM, sizeof (UPSTREAM_SCM) - 1);
+  }
+
+  return Target;
+}
+
+STATIC
+UINTN
+PathLength (
+  IN DT_NODE  *Node
+  )
+{
+  UINTN  Length;
+
+  for (Length = 0; Node->Parent != NULL; Node = Node->Parent) {
+    Length += AsciiStrLen (Node->Name) + 1;
+  }
+
+  return Length;
+}
+
+STATIC
+VOID
+WritePath (
+  IN  DT_NODE  *Node,
+  OUT CHAR8    *End
+  )
+{
+  UINTN  Length;
+
+  for ( ; Node->Parent != NULL; Node = Node->Parent) {
+    Length = AsciiStrLen (Node->Name);
+    End   -= Length + 1;
+    End[0] = '/';
+    CopyMem (End + 1, Node->Name, Length);
+  }
+}
+
+STATIC
+EFI_STATUS
+SymbolTarget (
+  IN  DT_NODE        *Root,
+  IN  DT_NODE        *Overlay,
+  IN  PHANDLE_TABLE  *Phandles,
+  IN  DT_PROP        *Symbol,
+  OUT DT_NODE        **Target,
+  OUT CONST CHAR8    **Rest
+  )
+{
+  CONST CHAR8  *Path;
+  CONST CHAR8  *Name;
+  DT_NODE      *Fragment;
+  UINTN        Length;
+  UINTN        End;
+  BOOLEAN      Redirected;
+
+  *Target = NULL;
+  Path    = (CONST CHAR8 *)Symbol->Data;
+  Length  = StringLength (Symbol);
+  if ((Length + 1 != Symbol->Length) || (Path[0] != '/')) {
+    return EFI_COMPROMISED_DATA;
+  }
+
+  for (End = 1; (End < Length) && (Path[End] != '/'); End++) {
+  }
+
+  *Rest = Path + End + sizeof (CONTENT_PATH) - 1;
+  if ((Length - End < sizeof (CONTENT_PATH) - 1) || (CompareMem (Path + End, CONTENT_PATH, sizeof (CONTENT_PATH) - 1) != 0) ||
+      ((**Rest != '/') && (**Rest != '\0')))
+  {
+    return EFI_SUCCESS;
+  }
+
+  Fragment = FindChild (Overlay, Path + 1, End - 1);
+  if (FindChild (Fragment, "__overlay__", 11) == NULL) {
+    return EFI_COMPROMISED_DATA;
+  }
+
+  *Target = FindTarget (Root, Phandles, Fragment, TRUE, &Name, &Redirected);
+  return (*Target != NULL) ? EFI_SUCCESS : EFI_NOT_FOUND;
+}
+
+STATIC
+EFI_STATUS
+ExportSymbols (
+  IN     DT_NODE        *Root,
+  IN     DT_NODE        *Overlay,
+  IN     PHANDLE_TABLE  *Phandles,
+  IN OUT DT_ARENA       *Arena
+  )
+{
+  DT_NODE      *Symbols;
+  DT_NODE      *Exported;
+  DT_NODE      *Target;
+  DT_PROP      *Symbol;
+  DT_PROP      *Next;
+  DT_PROP      *Existing;
+  DT_BUFFER    *Buffer;
+  CONST CHAR8  *Rest;
+  CHAR8        *Path;
+  UINTN        Size;
+  UINTN        Length;
+  EFI_STATUS   Status;
+
+  Symbols = FindChild (Overlay, "__symbols__", 11);
+  Size    = 0;
+  for (Symbol = (Symbols != NULL) ? Symbols->Props : NULL; Symbol != NULL; Symbol = Symbol->Next) {
+    Status = SymbolTarget (Root, Overlay, Phandles, Symbol, &Target, &Rest);
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+
+    if (Target != NULL) {
+      Size += PathLength (Target) + AsciiStrLen (Rest) + 2;
+    }
+  }
+
+  if (Size == 0) {
+    return EFI_SUCCESS;
+  }
+
+  Status = gBS->AllocatePool (EfiLoaderData, sizeof (*Buffer) + Size, (VOID **)&Buffer);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Buffer->Next      = Arena->Buffers;
+  Arena->Buffers    = Buffer;
+  Path              = (CHAR8 *)(Buffer + 1);
+  Symbol            = Symbols->Props;
+  Symbols->Props    = NULL;
+  Symbols->LastProp = &Symbols->Props;
+  Exported          = FindChild (Root, "__symbols__", 11);
+  Exported          = (Exported != NULL) ? Exported : Symbols;
+  for ( ; Symbol != NULL; Symbol = Next) {
+    Next = Symbol->Next;
+    SymbolTarget (Root, Overlay, Phandles, Symbol, &Target, &Rest);
+    if (Target == NULL) {
+      continue;
+    }
+
+    Length = PathLength (Target);
+    WritePath (Target, Path + Length);
+    CopyMem (Path + Length, Rest, AsciiStrLen (Rest) + 1);
+    Length += AsciiStrLen (Rest) + 1;
+    if (Length == 1) {
+      Path[0] = '/';
+      Path[1] = '\0';
+      Length  = 2;
+    }
+
+    Existing = FindProp (Exported, Symbol->Name);
+    if (Existing == NULL) {
+      Existing = Symbol;
+      AddProp (Exported, Symbol);
+    }
+
+    Existing->Data   = (UINT8 *)Path;
+    Existing->Length = (UINT32)Length;
+    Path            += Length;
+  }
+
+  if (Exported == Symbols) {
+    AddChild (Root, Symbols);
+  }
+
+  return EFI_SUCCESS;
+}
+
+STATIC
 EFI_STATUS
 ApplyFragments (
-  IN DT_NODE  *Root,
-  IN DT_NODE  *Overlay,
-  IN UINTN    NodeCount,
-  IN UINTN    Index
+  IN     DT_NODE   *Root,
+  IN     DT_NODE   *Overlay,
+  IN OUT DT_ARENA  *Arena,
+  IN     BOOLEAN   Strict,
+  IN     UINTN     Index
   )
 {
   PHANDLE_TABLE  Phandles;
   DT_NODE        *Fragment;
   DT_NODE        *Target;
   DT_NODE        *Content;
-  DT_PROP        *Prop;
-  CONST CHAR8    *Path;
-  BOOLEAN        Replace;
+  CONST CHAR8    *Name;
+  BOOLEAN        Redirected;
+  BOOLEAN        Changed;
   UINTN          Size;
   EFI_STATUS     Status;
 
-  for (Size = 2; Size < 2 * NodeCount; Size *= 2) {
+  for (Size = 2; Size < 2 * Arena->NodeLimit; Size *= 2) {
   }
 
   Status = gBS->AllocatePool (EfiLoaderData, Size * sizeof (*Phandles.Slots), (VOID **)&Phandles.Slots);
@@ -679,65 +960,59 @@ ApplyFragments (
   ZeroMem (Phandles.Slots, Size * sizeof (*Phandles.Slots));
   Phandles.Mask = Size - 1;
   MapPhandles (Root, &Phandles);
-  for (Fragment = Overlay->Children; Fragment != NULL; Fragment = Fragment->Next) {
-    Path    = NULL;
-    Replace = TRUE;
-    Prop    = FindProp (Fragment, "target");
-    if ((Prop != NULL) && (Prop->Length == sizeof (UINT32))) {
-      Target = FindPhandle (&Phandles, ReadCell (Prop->Data))->Node;
-    } else {
-      Prop   = FindProp (Fragment, "target-path");
-      Path   = ((Prop != NULL) && (StringLength (Prop) < Prop->Length)) ? (CONST CHAR8 *)Prop->Data : NULL;
-      Target = (Path != NULL) ? FindPath (Root, Path, StringLength (Prop)) : NULL;
-      if ((Target == NULL) && (Path != NULL) && (AsciiStrCmp (Path, DOWNSTREAM_SCM) == 0)) {
-        Target  = FindPath (Root, UPSTREAM_SCM, sizeof (UPSTREAM_SCM) - 1);
-        Replace = FALSE;
+  do {
+    Changed = FALSE;
+    for (Fragment = Overlay->Children; Fragment != NULL; Fragment = Fragment->Next) {
+      Content = FindChild (Fragment, "__overlay__", 11);
+      Target  = (Content != NULL) ? FindTarget (Root, &Phandles, Fragment, Strict, &Name, &Redirected) : NULL;
+      if ((Target != NULL) && KeepPhandles (Target, Content, Overlay)) {
+        Changed = TRUE;
       }
     }
+  } while (Changed);
 
+  for (Fragment = Overlay->Children; (Fragment != NULL) && !EFI_ERROR (Status); Fragment = Fragment->Next) {
     Content = FindChild (Fragment, "__overlay__", 11);
-    if ((Prop != NULL) && (Target == NULL)) {
-      Log ("xrboot: overlay %lu %a: no %a, skipped\n", Index, Fragment->Name, (Path != NULL) ? Path : "target");
-    } else if ((Prop != NULL) && (Content == NULL)) {
-      Log ("xrboot: overlay %lu %a: no __overlay__, skipped\n", Index, Fragment->Name);
+    if (Content == NULL) {
+      continue;
     }
 
-    if ((Target != NULL) && (Content != NULL)) {
-      if (!Replace) {
-        Log ("xrboot: overlay %lu %a: no %a, %a filled\n", Index, Fragment->Name, Path, UPSTREAM_SCM);
-      }
-
-      MergeNode (Target, Content, Replace);
+    Target = FindTarget (Root, &Phandles, Fragment, Strict, &Name, &Redirected);
+    if (Target == NULL) {
+      Log ("xrboot: overlay %lu %a: no %a%a\n", Index, Fragment->Name, Name, Strict ? "" : ", skipped");
+      Status = Strict ? EFI_NOT_FOUND : EFI_SUCCESS;
+      continue;
     }
+
+    if (Redirected) {
+      Log ("xrboot: overlay %lu %a: no %a, %a filled\n", Index, Fragment->Name, Name, UPSTREAM_SCM);
+    }
+
+    MergeNode (Target, Content, !Redirected);
+    MapPhandles (Target, &Phandles);
+  }
+
+  if (!EFI_ERROR (Status) && Strict) {
+    Status = ExportSymbols (Root, Overlay, &Phandles, Arena);
   }
 
   gBS->FreePool (Phandles.Slots);
-  return EFI_SUCCESS;
+  return Status;
 }
 
 STATIC
 EFI_STATUS
 ApplyOverlayTree (
-  IN DT_NODE  *Root,
-  IN DT_NODE  *Overlay,
-  IN UINTN    NodeCount,
-  IN UINTN    Index,
-  IN BOOLEAN  SkipUnresolved
+  IN     DT_NODE   *Root,
+  IN     DT_NODE   *Overlay,
+  IN OUT DT_ARENA  *Arena,
+  IN     BOOLEAN   Strict,
+  IN     UINTN     Index
   )
 {
-  DT_PROP     *Prop;
-  DT_PROP     *Existing;
   DT_NODE     *LocalFixups;
   UINT32      Delta;
   EFI_STATUS  Status;
-
-  for (Prop = Overlay->Props; Prop != NULL; Prop = Prop->Next) {
-    Existing = FindProp (Root, Prop->Name);
-    if (Existing != NULL) {
-      Existing->Data   = Prop->Data;
-      Existing->Length = Prop->Length;
-    }
-  }
 
   Delta = MaxPhandle (Root);
   if ((UINT64)Delta + MaxPhandle (Overlay) >= MAX_UINT32) {
@@ -751,11 +1026,11 @@ ApplyOverlayTree (
   LocalFixups = FindChild (Overlay, "__local_fixups__", 16);
   Status      = (LocalFixups != NULL) ? FixLocalReferences (Overlay, LocalFixups, Delta) : EFI_SUCCESS;
   if (!EFI_ERROR (Status)) {
-    Status = FixReferences (Root, Overlay, SkipUnresolved, Index);
+    Status = FixReferences (Root, Overlay, Strict, Index);
   }
 
   if (!EFI_ERROR (Status)) {
-    Status = ApplyFragments (Root, Overlay, NodeCount, Index);
+    Status = ApplyFragments (Root, Overlay, Arena, Strict, Index);
   }
 
   return Status;
@@ -853,7 +1128,6 @@ WriteTree (
   IN  CONST UINT8  *Base,
   IN  DT_NODE      *Root,
   IN  UINTN        PropCount,
-  IN  UINTN        ExtraSpace,
   OUT UINT8        **Fdt,
   OUT UINTN        *BufferSize
   )
@@ -895,7 +1169,7 @@ WriteTree (
   Table->Offsets = (UINT32 *)(Table->Names + PropCount);
   Table->Chain   = Table->Offsets + PropCount;
   StructSize     = MeasureNode (Root, Table) + sizeof (UINT32);
-  *BufferSize    = sizeof (FDT_HEADER) + ReservedSize + StructSize + Table->Size + ExtraSpace;
+  *BufferSize    = sizeof (FDT_HEADER) + ReservedSize + StructSize + Table->Size;
   Status         = (*BufferSize < MAX_INT32) ? gBS->AllocatePool (EfiLoaderData, *BufferSize, (VOID **)Fdt) : EFI_BAD_BUFFER_SIZE;
   if (!EFI_ERROR (Status)) {
     Header = (FDT_HEADER *)*Fdt;
@@ -907,7 +1181,7 @@ WriteTree (
     }
 
     Header->Magic           = CpuToFdt32 (FDT_MAGIC);
-    Header->TotalSize       = CpuToFdt32 ((UINT32)(*BufferSize - ExtraSpace));
+    Header->TotalSize       = CpuToFdt32 ((UINT32)*BufferSize);
     Header->OffsetDtStruct  = CpuToFdt32 ((UINT32)(sizeof (*Header) + ReservedSize));
     Header->OffsetDtStrings = CpuToFdt32 ((UINT32)(sizeof (*Header) + ReservedSize + StructSize));
     Header->OffsetMemRsvmap = CpuToFdt32 (sizeof (*Header));
@@ -924,24 +1198,11 @@ WriteTree (
 }
 
 EFI_STATUS
-CheckTree (
-  IN UINT8  *Blob
-  )
-{
-  DT_ARENA  Arena;
-  DT_NODE   *Root;
-
-  ZeroMem (&Arena, sizeof (Arena));
-  return ParseTree (Blob, &Arena, &Root);
-}
-
-EFI_STATUS
 ApplyOverlays (
   IN  UINT8    *Base,
   IN  UINT8    **Overlays,
   IN  UINTN    Count,
-  IN  UINTN    ExtraSpace,
-  IN  BOOLEAN  SkipUnresolved,
+  IN  BOOLEAN  Strict,
   OUT UINT8    **Fdt,
   OUT UINTN    *BufferSize
   )
@@ -949,6 +1210,7 @@ ApplyOverlays (
   DT_ARENA    Arena;
   DT_NODE     *Root;
   DT_NODE     *Overlay;
+  DT_BUFFER   *Buffer;
   UINTN       NodeCount;
   UINTN       PropCount;
   UINTN       Index;
@@ -979,12 +1241,18 @@ ApplyOverlays (
   for (Index = 0; !EFI_ERROR (Status) && (Index < Count); Index++) {
     Status = ParseTree (Overlays[Index], &Arena, &Overlay);
     if (!EFI_ERROR (Status)) {
-      Status = ApplyOverlayTree (Root, Overlay, NodeCount, Index, SkipUnresolved);
+      Status = ApplyOverlayTree (Root, Overlay, &Arena, Strict, Index);
     }
   }
 
   if (!EFI_ERROR (Status)) {
-    Status = WriteTree (Base, Root, PropCount, ExtraSpace, Fdt, BufferSize);
+    Status = WriteTree (Base, Root, PropCount, Fdt, BufferSize);
+  }
+
+  while (Arena.Buffers != NULL) {
+    Buffer        = Arena.Buffers;
+    Arena.Buffers = Buffer->Next;
+    gBS->FreePool (Buffer);
   }
 
   gBS->FreePool (Arena.Nodes);

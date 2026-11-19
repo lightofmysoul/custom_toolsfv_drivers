@@ -99,18 +99,13 @@ STATIC char         mMenuItems[MAX_ENTRIES + 1][MAX_MENU_LABEL];
 STATIC FAKE_PART    mParts[MAX_PARTS];
 STATIC int          mPartCount;
 STATIC const char   *mPanelText;
-STATIC BOARD_INFO   mFakeBoard;
+STATIC UINT32       mFakeRevision;
 STATIC EFI_STATUS   mFakeBoardStatus;
 STATIC HYP_OVERLAY  mFakeHyp[MAX_HYP_OVERLAYS];
 STATIC UINTN        mFakeHypCount;
 STATIC EFI_STATUS   mFakeHypStatus;
 STATIC INT32        mFakeCcicActive;
 STATIC EFI_TPL      mFakeTpl = TPL_APPLICATION;
-STATIC BOOLEAN      mSplashSet;
-STATIC SPLASH_BUFFER_INFO  mSplash;
-STATIC BOOLEAN      mFakeDdrPresent;
-STATIC UINT8        mFakeDdrType;
-STATIC EFI_STATUS   mFakeDdrStatus;
 STATIC int          mFailures;
 
 #define CHECK(Condition, ...)  do { if (!(Condition)) { mFailures++; printf ("FAIL %s:%d: ", __FILE__, __LINE__); printf (__VA_ARGS__); printf ("\n"); } } while (0)
@@ -535,17 +530,6 @@ FakeGetVariable (
   EFI_GUID  Expected = QCOM_TOKEN_SPACE_GUID;
   UINTN     Size;
 
-  if (mSplashSet && (StrCmp (Name, L"DisplaySplashBufferInfo") == 0) && (memcmp (Guid, &Expected, sizeof (Expected)) == 0)) {
-    if (*DataSize < sizeof (mSplash)) {
-      *DataSize = sizeof (mSplash);
-      return EFI_BUFFER_TOO_SMALL;
-    }
-
-    memcpy (Data, &mSplash, sizeof (mSplash));
-    *DataSize = sizeof (mSplash);
-    return EFI_SUCCESS;
-  }
-
   if ((mPanelText == NULL) || (StrCmp (Name, L"DisplayPanelConfiguration") != 0) || (memcmp (Guid, &Expected, sizeof (Expected)) != 0)) {
     return EFI_NOT_FOUND;
   }
@@ -577,21 +561,6 @@ STATIC SEC_CCIC_PROTOCOL  mFakeCcic = { NULL, NULL, FakeCcicCheckActive };
 STATIC
 EFI_STATUS
 EFIAPI
-FakeDdrGetDetails (
-  IN  DDR_INFO_PROTOCOL  *This,
-  OUT DDR_DETAILS        *Details
-  )
-{
-  memset (Details, 0xA5, DDR_DETAILS_SIZE);
-  Details->Header.DeviceType = mFakeDdrType;
-  return mFakeDdrStatus;
-}
-
-STATIC DDR_INFO_PROTOCOL  mFakeDdrInfo = { 0x50000, FakeDdrGetDetails };
-
-STATIC
-EFI_STATUS
-EFIAPI
 FakeLocateProtocol (
   IN  EFI_GUID  *Protocol,
   IN  VOID      *Registration OPTIONAL,
@@ -603,20 +572,15 @@ FakeLocateProtocol (
     return EFI_SUCCESS;
   }
 
-  if ((memcmp (Protocol, &mDdrInfoGuid, sizeof (*Protocol)) == 0) && mFakeDdrPresent) {
-    *Interface = &mFakeDdrInfo;
-    return EFI_SUCCESS;
-  }
-
   return EFI_NOT_FOUND;
 }
 
 EFI_STATUS
-GetBoardInfo (
-  OUT BOARD_INFO  *Board
+GetBoardRevision (
+  OUT UINT32  *Revision
   )
 {
-  *Board = mFakeBoard;
+  *Revision = mFakeRevision;
   return mFakeBoardStatus;
 }
 
@@ -1377,7 +1341,7 @@ WriteDtb (
   const char  *Tag
   )
 {
-  UINT8  Dtb[24];
+  UINT8  Dtb[sizeof (FDT_HEADER)];
 
   memset (Dtb, 0, sizeof (Dtb));
   WriteUnaligned32 ((UINT32 *)Dtb, SwapBytes32 (FDT_MAGIC));
@@ -1453,16 +1417,11 @@ NewRoot (
   mPartCount     = 0;
   mKmRootStatus  = EFI_NOT_STARTED;
   mPanelText     = NULL;
-  memset (&mFakeBoard, 0, sizeof (mFakeBoard));
+  mFakeRevision    = 0;
   mFakeBoardStatus = EFI_NOT_FOUND;
   mFakeHypCount    = 0;
   mFakeHypStatus   = EFI_SUCCESS;
   mFakeCcicActive  = -1;
-  mSplashSet       = FALSE;
-  mFakeDdrPresent  = FALSE;
-  mFakeDdrType     = 8;
-  mFakeDdrStatus   = EFI_SUCCESS;
-  mFakeDdrInfo.Revision = 0x50000;
   WriteDtb ("dtb", "basedtb");
 }
 
@@ -1850,8 +1809,8 @@ TestUki (
     WriteText ("u", "UKI");
     WriteText ("a", "AA");
     WriteEntry ("uki", "uki /u\ninitrd /a\noptions root=x\n");
-    mFakeBoard.Revision = Boards[Index].Revision;
-    mFakeBoardStatus    = EFI_SUCCESS;
+    mFakeRevision    = Boards[Index].Revision;
+    mFakeBoardStatus = EFI_SUCCESS;
     Run ("uki", &Started);
     CHECK (Started && (strcmp (mBoots[0].Kernel, "UKI") == 0), "uki revision %u: booted %s", Boards[Index].Revision, mBoots[0].Kernel);
     CHECK (strcmp (mBoots[0].Compatible, Boards[Index].Compatible) == 0, "uki revision %u: %s", Boards[Index].Revision, mBoots[0].Compatible);
@@ -1859,7 +1818,7 @@ TestUki (
     CHECK ((mBoots[0].InitrdSize == 2) && (strstr (mBoots[0].CommandLine, "root=x") == mBoots[0].CommandLine), "uki revision %u: initrd %zu, '%s'", Boards[Index].Revision, (size_t)mBoots[0].InitrdSize, mBoots[0].CommandLine);
   }
 
-  mFakeBoard.Revision = 24;
+  mFakeRevision = 24;
   NewRoot ();
   WriteText ("u", "UKI");
   WriteEntry ("uki", "uki /u\n");
@@ -2231,53 +2190,6 @@ WriteDts (
 }
 
 STATIC
-void
-WriteBase (
-  const char  *Name,
-  const char  *Model,
-  const char  *MsmId
-  )
-{
-  char  Source[1024];
-
-  snprintf (
-    Source,
-    sizeof (Source),
-    "/dts-v1/;\n/ {\n\tmodel = \"%s\";\n\tcompatible = \"qcom,base\";\n\tqcom,msm-id = <%s>;\n\tqcom,board-id = <0 0>;\n"
-    "\t#address-cells = <2>;\n\t#size-cells = <2>;\n\tchosen { };\n"
-    "\tmemory { device_type = \"memory\"; reg = <0 0 0 0>; };\n"
-    "\treserved-memory { #address-cells = <2>; #size-cells = <2>; ranges; };\n"
-    "\tsoc: soc { timer: timer { }; };\n};\n",
-    Model,
-    MsmId
-    );
-  WriteDts (Name, Source);
-}
-
-STATIC
-void
-WriteOverlay (
-  const char  *Name,
-  const char  *BoardId
-  )
-{
-  char  Source[1024];
-
-  snprintf (
-    Source,
-    sizeof (Source),
-    "/dts-v1/;\n/plugin/;\n/ {\n\tmodel = \"Board %s\";\n\tcompatible = \"samsung,board\";\n\tqcom,board-id = <%s>;\n"
-    "\tdtbo-version = <1>;\n"
-    "\tfragment@0 { target-path = \"/reserved-memory\"; __overlay__ { splash_region { reg = <0 0x10000000 0 0x1000>; }; }; };\n"
-    "\tfragment@1 { target = <&soc>; __overlay__ { board = \"%s\"; panel: panel { }; }; };\n};\n",
-    BoardId,
-    BoardId,
-    BoardId
-    );
-  WriteDts (Name, Source);
-}
-
-STATIC
 HYP_OVERLAY
 CompileOverlay (
   const char  *Source
@@ -2301,28 +2213,8 @@ CompileOverlay (
 }
 
 STATIC
-void
-WriteDeviceTrees (
-  void
-  )
-{
-  WriteBase ("dtbs/base.dtb", "Base", "0x225 0x10000");
-  WriteBase ("dtbs/base-p.dtb", "Base P", "0x289 0x10000");
-  WriteOverlay ("dtbs/r21.dtbo", "0x20026 21");
-  WriteOverlay ("dtbs/r22.dtbo", "0x20026 22");
-  WriteOverlay ("dtbs/r25.dtbo", "0x20026 25");
-  WriteOverlay ("dtbs/other.dtbo", "0x20027 24");
-  WriteText ("dtbs/notes.txt", "not a device tree");
-  mFakeBoard.ChipId       = 0x289;
-  mFakeBoard.ChipVersion  = 0x10000;
-  mFakeBoard.PlatformType = 0x26;
-  mFakeBoard.Revision     = 24;
-  mFakeBoardStatus        = EFI_SUCCESS;
-}
-
-STATIC
 EFI_STATUS
-Assemble (
+LoadTree (
   const char  *Name,
   CHAR16      *Path,
   UINT8       **Dtb
@@ -2339,12 +2231,31 @@ Assemble (
   Pools = mPools;
   Files = mFiles;
   OpenVolume (&mFileSystem, &Root);
-  Status = LoadDeviceTree (Root, Path, Dtb, &Size);
+  Status = LoadDeviceTree (Root, Path, NULL, 0, Dtb, &Size);
   Root->Close (Root);
   CHECK (mPools == Pools + (EFI_ERROR (Status) ? 0 : 1), "%s: %ld pool buffers leaked", Name, mPools - Pools);
   CHECK (mFiles == Files, "%s: %ld file handles left open", Name, mFiles - Files);
   CHECK (EFI_ERROR (Status) || (FdtTotalSize (*Dtb) == Size), "%s: size %zu", Name, (size_t)Size);
   return Status;
+}
+
+STATIC
+BOOLEAN
+IsFile (
+  const UINT8  *Dtb,
+  const char   *Name
+  )
+{
+  char    Path[1024];
+  UINT8   Data[65536];
+  FILE    *Stream;
+  size_t  Size;
+
+  snprintf (Path, sizeof (Path), "%s/%s", mRoot, Name);
+  Stream = fopen (Path, "rb");
+  Size   = fread (Data, 1, sizeof (Data), Stream);
+  fclose (Stream);
+  return (FdtTotalSize (Dtb) == Size) && (memcmp (Dtb, Data, Size) == 0);
 }
 
 STATIC
@@ -2376,209 +2287,6 @@ HasBytes (
 
   Value = (FdtPathOffset (Dtb, Path) >= 0) ? FdtGetProp (Dtb, FdtPathOffset (Dtb, Path), Name, &Length) : NULL;
   return (Value != NULL) && (Length == Size) && (memcmp (Value, Expected, Size) == 0);
-}
-
-STATIC
-void
-TestDeviceTree (
-  void
-  )
-{
-  static const UINT8  UhHeap[16] = { 0, 0, 0, 0, 0xB0, 0x20, 0, 0, 0, 0, 0, 0, 0, 0x04, 0, 0 };
-  static const UINT8  Splash[16] = { 0, 0, 0, 0, 0x9F, 0xC0, 0, 0, 0, 0, 0, 0, 0x07, 0xE9, 0, 0 };
-  static const UINT8  Base[4]    = { 0, 0, 0x02, 0x25 };
-  static const UINT8  DdrType[4] = { 0, 0, 0, 8 };
-  static const struct {
-    UINT32        Revision;
-    const char    *Model;
-  } Revisions[] = {
-    { 22, "Board 0x20026 22" }, { 21, "Board 0x20026 21" }, { 25, "Board 0x20026 25" }, { 40, "Board 0x20026 25" }
-  };
-  static const struct {
-    const char    *Name;
-    BOOLEAN       Present;
-    UINT64        Revision;
-    EFI_STATUS    Status;
-    const char    *Log;
-  } DdrCases[] = {
-    { "DDR info revision 4", TRUE,  0x4FFFF, EFI_SUCCESS,      "DDR details: Unsupported, no ddr_device_type" },
-    { "no DDR info",         FALSE, 0x50000, EFI_SUCCESS,      "DDR details: Not Found, no ddr_device_type"   },
-    { "DDR details fail",    TRUE,  0x50000, EFI_DEVICE_ERROR, "DDR details: Device Error, no ddr_device_type" }
-  };
-  UINT8        *Dtb;
-  HYP_OVERLAY  Hyp;
-  UINTN        Index;
-  BOOLEAN      Started;
-  EFI_STATUS   Status;
-
-  NewRoot ();
-  WriteDeviceTrees ();
-  Hyp = CompileOverlay (
-          "/dts-v1/;\n/plugin/;\n/ {\n"
-          "\tfragment@0 { target-path = \"/\"; __overlay__ { hypervisor { compatible = \"qcom,gunyah-hypervisor\"; }; }; };\n"
-          "\tfragment@1 { target-path = \"/soc/qcom,wdt@17410000\"; __overlay__ { status = \"disabled\"; }; };\n"
-          "\tfragment@2 { target = <&timer>; __overlay__ { always-on; }; };\n};\n"
-          );
-  mFakeHyp[0]   = Hyp;
-  mFakeHypCount = 1;
-  mSplashSet    = TRUE;
-  mSplash       = (SPLASH_BUFFER_INFO){ 1, 0x9FC00000, 0x7E90000 };
-  mFakeDdrPresent = TRUE;
-  Status        = Assemble ("dtbs", L"\\dtbs", &Dtb);
-  CHECK (!EFI_ERROR (Status), "dtbs: %s", StatusName (Status));
-  if (!EFI_ERROR (Status)) {
-    CHECK (strcmp (Prop (Dtb, "/", "model"), "Board 0x20026 22") == 0, "dtbs: model %s", Prop (Dtb, "/", "model"));
-    CHECK (strcmp (Prop (Dtb, "/", "compatible"), "samsung,board") == 0, "dtbs: compatible %s", Prop (Dtb, "/", "compatible"));
-    CHECK (strcmp (Prop (Dtb, "/", "dtbo-version"), "(none)") == 0, "dtbs: a root property only the overlay has");
-    CHECK (strcmp (Prop (Dtb, "/soc", "board"), "0x20026 22") == 0, "dtbs: fragment %s", Prop (Dtb, "/soc", "board"));
-    CHECK (strcmp (Prop (Dtb, "/hypervisor", "compatible"), "qcom,gunyah-hypervisor") == 0, "dtbs: no hypervisor node");
-    CHECK (strcmp (Prop (Dtb, "/soc/timer", "always-on"), "(none)") != 0, "dtbs: no always-on");
-    CHECK (HasBytes (Dtb, "/reserved-memory/uh_heap_region", "reg", UhHeap, sizeof (UhHeap)), "dtbs: uh_heap_region");
-    CHECK (strcmp (Prop (Dtb, "/reserved-memory/uh_guest_region", "reg"), "(none)") != 0, "dtbs: no uh_guest_region");
-    CHECK (HasBytes (Dtb, "/reserved-memory/splash_region", "reg", Splash, sizeof (Splash)), "dtbs: splash_region");
-    CHECK (HasBytes (Dtb, "/memory", "ddr_device_type", DdrType, sizeof (DdrType)), "dtbs: ddr_device_type");
-    CHECK (strcmp (Prop (Dtb, "/__symbols__", "soc"), "/soc") == 0, "dtbs: base symbol %s", Prop (Dtb, "/__symbols__", "soc"));
-    CHECK (strcmp (Prop (Dtb, "/__symbols__", "panel"), "(none)") == 0, "dtbs: overlay symbol merged");
-    gBS->FreePool (Dtb);
-  }
-
-  CHECK (strstr (mLog, "\\dtbs: base-p.dtb with r22.dtbo and 1 hypervisor overlays") != NULL, "dtbs: log %s", mLog);
-  CHECK (strstr (mLog, "overlay 1 fragment@1: no /soc/qcom,wdt@17410000, skipped") != NULL, "dtbs: missing target not skipped");
-  CHECK (strstr (mLog, "splash region 0x9fc00000, 0x7e90000 bytes: set") != NULL, "dtbs: splash log");
-  CHECK (strstr (mLog, "DDR type 8: set") != NULL, "dtbs: DDR type log");
-
-  for (Index = 0; Index < ARRAY_SIZE (Revisions); Index++) {
-    mFakeBoard.Revision = Revisions[Index].Revision;
-    Status              = Assemble ("revision", L"\\dtbs\\", &Dtb);
-    CHECK (!EFI_ERROR (Status) && (strcmp (Prop (Dtb, "/", "model"), Revisions[Index].Model) == 0), "revision %u: %s", Revisions[Index].Revision, EFI_ERROR (Status) ? StatusName (Status) : Prop (Dtb, "/", "model"));
-    if (!EFI_ERROR (Status)) {
-      gBS->FreePool (Dtb);
-    }
-  }
-
-  mFakeBoard.Revision = 10;
-  mLogUsed            = 0;
-  Status              = Assemble ("old revision", L"\\dtbs", &Dtb);
-  CHECK ((Status == EFI_NOT_FOUND) && (strstr (mLog, "no overlay matches this board") != NULL), "old revision: %s", StatusName (Status));
-
-  mFakeBoard.Revision     = 24;
-  mFakeBoard.PlatformType = 0x27;
-  Status                  = Assemble ("other platform", L"\\dtbs", &Dtb);
-  CHECK (!EFI_ERROR (Status) && (strcmp (Prop (Dtb, "/", "model"), "Board 0x20027 24") == 0), "other platform: %s", EFI_ERROR (Status) ? StatusName (Status) : Prop (Dtb, "/", "model"));
-  if (!EFI_ERROR (Status)) {
-    gBS->FreePool (Dtb);
-  }
-
-  mFakeBoard.PlatformType = 0x26;
-  mFakeBoard.ChipId       = 0x225;
-  Status                  = Assemble ("other soc", L"\\dtbs", &Dtb);
-  CHECK (!EFI_ERROR (Status) && (memcmp (FdtGetProp (Dtb, 0, "qcom,msm-id", NULL), Base, sizeof (Base)) == 0), "other soc: %s", StatusName (Status));
-  if (!EFI_ERROR (Status)) {
-    gBS->FreePool (Dtb);
-  }
-
-  mFakeBoard.ChipId = 0x300;
-  mLogUsed          = 0;
-  Status            = Assemble ("unknown soc", L"\\dtbs", &Dtb);
-  CHECK ((Status == EFI_NOT_FOUND) && (strstr (mLog, "no device tree matches this board") != NULL), "unknown soc: %s", StatusName (Status));
-
-  mFakeBoard.ChipId = 0x289;
-  mFakeHypStatus    = EFI_DEVICE_ERROR;
-  Status            = Assemble ("hypervisor fails", L"\\dtbs", &Dtb);
-  CHECK (Status == EFI_DEVICE_ERROR, "hypervisor fails: %s", StatusName (Status));
-
-  mFakeHypStatus   = EFI_SUCCESS;
-  mFakeBoardStatus = EFI_NOT_FOUND;
-  Status           = Assemble ("no board", L"\\dtbs", &Dtb);
-  CHECK (Status == EFI_NOT_FOUND, "no board: %s", StatusName (Status));
-
-  mFakeBoardStatus = EFI_SUCCESS;
-  mSplashSet       = FALSE;
-  mLogUsed         = 0;
-  Status           = Assemble ("no splash variable", L"\\dtbs", &Dtb);
-  CHECK (!EFI_ERROR (Status) && (strstr (mLog, "DisplaySplashBufferInfo: Not Found") != NULL), "no splash variable: %s", StatusName (Status));
-  if (!EFI_ERROR (Status)) {
-    gBS->FreePool (Dtb);
-  }
-
-  for (Index = 0; Index < ARRAY_SIZE (DdrCases); Index++) {
-    mFakeDdrPresent       = DdrCases[Index].Present;
-    mFakeDdrInfo.Revision = DdrCases[Index].Revision;
-    mFakeDdrStatus        = DdrCases[Index].Status;
-    mLogUsed              = 0;
-    Status                = Assemble (DdrCases[Index].Name, L"\\dtbs", &Dtb);
-    CHECK (!EFI_ERROR (Status) && (strstr (mLog, DdrCases[Index].Log) != NULL), "%s: %s", DdrCases[Index].Name, StatusName (Status));
-    if (!EFI_ERROR (Status)) {
-      CHECK (strcmp (Prop (Dtb, "/memory", "ddr_device_type"), "(none)") == 0, "%s: ddr_device_type set", DdrCases[Index].Name);
-      gBS->FreePool (Dtb);
-    }
-  }
-
-  Status = Assemble ("missing", L"\\none", &Dtb);
-  CHECK (Status == EFI_NOT_FOUND, "missing: %s", StatusName (Status));
-
-  WriteText ("k", "K");
-  WriteEntry ("x", "linux /k\ndevicetree /dtbs\noptions a=1\n");
-  Run ("entry with dtbs", &Started);
-  CHECK (Started && (strcmp (mBoots[0].Dtb, "Board 0x20026 2") == 0), "entry with dtbs: %s", mBoots[0].Dtb);
-
-  mBootCount        = 0;
-  mFakeBoard.ChipId = 0x300;
-  Run ("entry without a match", &Started);
-  CHECK (!Started && (mBootCount == 0), "entry without a match: started");
-
-  NewRoot ();
-  WriteBase ("dtbs/base-p.dtb", "Base P", "0x289 0x10000 0x289 0x20000");
-  WriteBase ("dtbs/base-p2.dtb", "Base P2", "0x289 0x10000");
-  mFakeBoard.ChipId       = 0x289;
-  mFakeBoard.ChipVersion  = 0x30000;
-  mFakeBoard.PlatformType = 0x26;
-  mFakeBoardStatus        = EFI_SUCCESS;
-  Status                  = Assemble ("bases only", L"\\dtbs", &Dtb);
-  CHECK (!EFI_ERROR (Status) && (strcmp (Prop (Dtb, "/", "model"), "Base P") == 0), "bases only: %s", EFI_ERROR (Status) ? StatusName (Status) : Prop (Dtb, "/", "model"));
-  if (!EFI_ERROR (Status)) {
-    gBS->FreePool (Dtb);
-  }
-
-  mFakeBoard.ChipVersion = 0x20000;
-  WriteBase ("dtbs/base-p.dtb", "Base P", "0x289 0x10000");
-  WriteBase ("dtbs/base-p2.dtb", "Base P2", "0x289 0x20000");
-  Status = Assemble ("exact version", L"\\dtbs", &Dtb);
-  CHECK (!EFI_ERROR (Status) && (strcmp (Prop (Dtb, "/", "model"), "Base P2") == 0), "exact version: %s", EFI_ERROR (Status) ? StatusName (Status) : Prop (Dtb, "/", "model"));
-  if (!EFI_ERROR (Status)) {
-    gBS->FreePool (Dtb);
-  }
-
-  NewRoot ();
-  WriteBase ("dtbs/base-v11.dtb", "Base v1.1", "0x289 0x10001");
-  WriteBase ("dtbs/base-v10.dtb", "Base v1.0", "0x289 0x10000");
-  WriteBase ("dtbs/base-v13.dtb", "Base v1.3", "0x289 0x10003");
-  mFakeBoard.ChipId       = 0x289;
-  mFakeBoard.ChipVersion  = 0x10002;
-  mFakeBoard.PlatformType = 0x26;
-  mFakeBoardStatus        = EFI_SUCCESS;
-  Status                  = Assemble ("minor version", L"\\dtbs", &Dtb);
-  CHECK (!EFI_ERROR (Status) && (strcmp (Prop (Dtb, "/", "model"), "Base v1.1") == 0), "minor version: %s", EFI_ERROR (Status) ? StatusName (Status) : Prop (Dtb, "/", "model"));
-  if (!EFI_ERROR (Status)) {
-    gBS->FreePool (Dtb);
-  }
-
-  NewRoot ();
-  mFakeBoard.ChipId       = 0x289;
-  mFakeBoard.ChipVersion  = 0x10002;
-  mFakeBoard.PlatformType = 0x26;
-  mFakeBoardStatus        = EFI_SUCCESS;
-  WriteBase ("dtbs/b.dtb", "B", "0x289 0x10000");
-  WriteBase ("dtbs/a.dtb", "A", "0x289 0x10000");
-  WriteBase ("dtbs/c.dtb", "C", "0x289 0x10000");
-  Status = Assemble ("tie", L"\\dtbs", &Dtb);
-  CHECK (!EFI_ERROR (Status) && (strcmp (Prop (Dtb, "/", "model"), "A") == 0), "tie: %s", EFI_ERROR (Status) ? StatusName (Status) : Prop (Dtb, "/", "model"));
-  if (!EFI_ERROR (Status)) {
-    gBS->FreePool (Dtb);
-  }
-
-  free ((void *)Hyp.Data);
-  mFakeHypCount = 0;
 }
 
 STATIC
@@ -2619,33 +2327,6 @@ TruncatedTree (
 
 STATIC
 void
-TestDdrDeviceType (
-  void
-  )
-{
-  static const UINT8  DdrType[4] = { 0, 0, 0, 8 };
-  UINT64              Fresh[128];
-  UINT64              Existing[128];
-  UINT32              Old;
-  INT32               Node;
-
-  NewRoot ();
-  mFakeDdrPresent = TRUE;
-  CHECK ((FdtCreateEmptyTree (Fresh, sizeof (Fresh)) == 0) && (FdtAddSubnode (Fresh, 0, "memory") >= 0), "ddr: fresh tree");
-  AddDdrDeviceType (Fresh);
-  AddDdrDeviceType (Fresh);
-  CHECK (HasBytes (Fresh, "/memory", "ddr_device_type", DdrType, sizeof (DdrType)), "ddr: two calls");
-
-  Old = CpuToFdt32 (7);
-  CHECK (FdtCreateEmptyTree (Existing, sizeof (Existing)) == 0, "ddr: existing tree");
-  Node = FdtAddSubnode (Existing, 0, "memory");
-  CHECK ((Node >= 0) && (FdtSetProp (Existing, Node, "ddr_device_type", &Old, sizeof (Old)) == 0), "ddr: existing value");
-  AddDdrDeviceType (Existing);
-  CHECK (HasBytes (Existing, "/memory", "ddr_device_type", DdrType, sizeof (DdrType)), "ddr: existing value replaced");
-}
-
-STATIC
-void
 TestBrokenTrees (
   void
   )
@@ -2653,93 +2334,32 @@ TestBrokenTrees (
   UINT8        Blob[128];
   UINT8        *Dtb;
   UINTN        Size;
-  char         Path[1024];
-  char         Half[65536];
-  FILE         *Stream;
-  size_t       Read;
   HYP_OVERLAY  Hyp;
   void         *Short;
   void         *Tiny;
   EFI_STATUS   Status;
 
   NewRoot ();
-  Size = TruncatedTree (Blob);
-  WriteData ("dtbs/truncated.dtb", Blob, Size);
-  mFakeBoard.ChipId       = 0x289;
-  mFakeBoard.ChipVersion  = 0x10000;
-  mFakeBoard.PlatformType = 0x26;
-  mFakeBoard.Revision     = 24;
-  mFakeBoardStatus        = EFI_SUCCESS;
-  Status                  = Assemble ("truncated name", L"\\dtbs", &Dtb);
-  CHECK (Status == EFI_COMPROMISED_DATA, "truncated name: %s", StatusName (Status));
+  Size   = TruncatedTree (Blob);
+  WriteData ("truncated.dtb", Blob, Size);
+  Status = LoadTree ("truncated tree", L"\\truncated.dtb", &Dtb);
+  CHECK (!EFI_ERROR (Status) && IsFile (Dtb, "truncated.dtb"), "truncated tree: %s", StatusName (Status));
+  CHECK (strstr (mLog, "device tree: 0 hypervisor overlays: Compromised Data") != NULL, "truncated tree: log %s", mLog);
+  if (!EFI_ERROR (Status)) {
+    gBS->FreePool (Dtb);
+  }
 
-  NewRoot ();
-  WriteDeviceTrees ();
+  WriteDts ("base.dtb", "/dts-v1/;\n/ {\n\tmodel = \"Base\";\n};\n");
   mFakeHyp[0]   = (HYP_OVERLAY){ Blob, Size };
   mFakeHypCount = 1;
-  Status        = Assemble ("truncated hypervisor overlay", L"\\dtbs", &Dtb);
-  CHECK (Status == EFI_COMPROMISED_DATA, "truncated hypervisor overlay: %s", StatusName (Status));
-  mFakeHypCount = 0;
+  mLogUsed      = 0;
+  Status        = LoadTree ("truncated hypervisor overlay", L"\\base.dtb", &Dtb);
+  CHECK (!EFI_ERROR (Status) && IsFile (Dtb, "base.dtb"), "truncated hypervisor overlay: %s", StatusName (Status));
+  CHECK (strstr (mLog, "device tree: 1 hypervisor overlays: Compromised Data") != NULL, "truncated hypervisor overlay: log %s", mLog);
+  if (!EFI_ERROR (Status)) {
+    gBS->FreePool (Dtb);
+  }
 
-  NewRoot ();
-  WriteDeviceTrees ();
-  WriteOverlay ("dtbs/r22.dtbo", "0x20026 22");
-  snprintf (Path, sizeof (Path), "%s/dtbs/r22.dtbo", mRoot);
-  Stream = fopen (Path, "rb");
-  Read   = fread (Half, 1, sizeof (Half), Stream);
-  fclose (Stream);
-  WriteData ("dtbs/r22.dtbo", Half, Read / 2);
-  mLogUsed = 0;
-  Status   = Assemble ("truncated overlay", L"\\dtbs", &Dtb);
-  CHECK ((Status == EFI_COMPROMISED_DATA) && (strstr (mLog, "r22.dtbo: Compromised Data") != NULL), "truncated overlay: %s", StatusName (Status));
-
-  NewRoot ();
-  mFakeBoardStatus = EFI_SUCCESS;
-  WriteBase ("dtbs/base-p.dtb", "Base P", "0x289 0x10000");
-  WriteOverlay ("dtbs/r22.dtbo", "0x20026 22");
-  snprintf (Path, sizeof (Path), "%s/dtbs/r22.dtbo", mRoot);
-  Stream = fopen (Path, "rb");
-  Read   = fread (Half, 1, sizeof (Half), Stream);
-  fclose (Stream);
-  WriteData ("dtbs/r22.dtbo", Half, Read / 2);
-  Status = Assemble ("only overlay truncated", L"\\dtbs", &Dtb);
-  CHECK (Status == EFI_COMPROMISED_DATA, "only overlay truncated: %s", StatusName (Status));
-
-  NewRoot ();
-  WriteDeviceTrees ();
-  snprintf (Path, sizeof (Path), "%s/dtbs/r22.dtbo", mRoot);
-  Stream = fopen (Path, "rb");
-  Read   = fread (Half, 1, sizeof (Half), Stream);
-  fclose (Stream);
-  CHECK (ReadCell ((UINT8 *)Half + FdtOffsetDtStruct (Half) + 8) == TAG_PROP, "r22.dtbo: no property first");
-  memset (Half + FdtOffsetDtStruct (Half) + 8, 0, 4);
-  WriteData ("dtbs/r22.dtbo", Half, Read);
-  mLogUsed = 0;
-  Status   = Assemble ("damaged overlay", L"\\dtbs", &Dtb);
-  CHECK ((Status == EFI_COMPROMISED_DATA) && (strstr (mLog, "r22.dtbo: Compromised Data") != NULL), "damaged overlay: %s, log %s", StatusName (Status), mLog);
-
-  NewRoot ();
-  WriteDeviceTrees ();
-  snprintf (Path, sizeof (Path), "%s/dtbs/base.dtb", mRoot);
-  Stream = fopen (Path, "rb");
-  Read   = fread (Half, 1, sizeof (Half), Stream);
-  fclose (Stream);
-  CHECK (ReadCell ((UINT8 *)Half + FdtOffsetDtStruct (Half) + FdtSizeDtStruct (Half) - 4) == TAG_END, "base.dtb: no end tag last");
-  memset (Half + FdtOffsetDtStruct (Half) + FdtSizeDtStruct (Half) - 4, 0, 4);
-  WriteData ("dtbs/base.dtb", Half, Read);
-  mLogUsed = 0;
-  Status   = Assemble ("damaged base of another SoC", L"\\dtbs", &Dtb);
-  CHECK ((Status == EFI_COMPROMISED_DATA) && (strstr (mLog, "base.dtb: Compromised Data") != NULL), "damaged base of another SoC: %s, log %s", StatusName (Status), mLog);
-
-  NewRoot ();
-  WriteDeviceTrees ();
-  WriteText ("dtbs/broken.dtb", "broken");
-  mLogUsed = 0;
-  Status   = Assemble ("broken file", L"\\dtbs", &Dtb);
-  CHECK ((Status == EFI_COMPROMISED_DATA) && (strstr (mLog, "broken.dtb: Compromised Data") != NULL), "broken file: %s", StatusName (Status));
-
-  NewRoot ();
-  WriteDeviceTrees ();
   Hyp = CompileOverlay ("/dts-v1/;\n/plugin/;\n/ {\n\tfragment@0 { target-path = \"/\"; __overlay__ { hypervisor { compatible = \"qcom,gunyah-hypervisor\"; }; }; };\n};\n");
   CHECK (FdtTotalSize (Hyp.Data) > 160, "hypervisor overlay of %u bytes", FdtTotalSize (Hyp.Data));
   Short = malloc (160);
@@ -2751,10 +2371,11 @@ TestBrokenTrees (
   mFakeHyp[2]   = Hyp;
   mFakeHypCount = 3;
   mLogUsed      = 0;
-  Status        = Assemble ("hypervisor overlays past their size", L"\\dtbs", &Dtb);
+  Status        = LoadTree ("hypervisor overlays past their size", L"\\base.dtb", &Dtb);
   CHECK (
     !EFI_ERROR (Status) && (strstr (mLog, "hypervisor overlay 0: no device tree in its 0xa0 bytes, skipped") != NULL) &&
-    (strstr (mLog, "hypervisor overlay 1: no device tree in its 0x10 bytes, skipped") != NULL) && (strstr (mLog, "and 1 hypervisor overlays") != NULL),
+    (strstr (mLog, "hypervisor overlay 1: no device tree in its 0x10 bytes, skipped") != NULL) &&
+    (strstr (mLog, "device tree: 1 hypervisor overlays: Success") != NULL),
     "hypervisor overlays past their size: %s",
     StatusName (Status)
     );
@@ -2763,6 +2384,15 @@ TestBrokenTrees (
     gBS->FreePool (Dtb);
   }
 
+  WriteText ("broken.dtb", "broken");
+  Status = LoadTree ("broken file", L"\\broken.dtb", &Dtb);
+  CHECK (Status == EFI_COMPROMISED_DATA, "broken file: %s", StatusName (Status));
+  Status = LoadTree ("missing file", L"\\none", &Dtb);
+  CHECK (Status == EFI_NOT_FOUND, "missing file: %s", StatusName (Status));
+  WriteDts ("dtbs/base.dtb", "/dts-v1/;\n/ {\n\tmodel = \"Base\";\n};\n");
+  Status = LoadTree ("directory", L"\\dtbs", &Dtb);
+  CHECK (EFI_ERROR (Status), "directory: %s", StatusName (Status));
+
   free (Short);
   free (Tiny);
   free ((void *)Hyp.Data);
@@ -2770,7 +2400,7 @@ TestBrokenTrees (
 }
 
 STATIC
-void
+HYP_OVERLAY
 WritePhandleTrees (
   const char  *Phandle
   )
@@ -2780,22 +2410,14 @@ WritePhandleTrees (
   snprintf (
     Source,
     sizeof (Source),
-    "/dts-v1/;\n/ {\n\tqcom,msm-id = <0x289 0x10000>;\n\t#address-cells = <2>;\n\t#size-cells = <2>;\n"
-    "\treserved-memory { #address-cells = <2>; #size-cells = <2>; ranges; };\n"
-    "\tbig: big { phandle = <%s>; };\n\tsmall: small { };\n\tuser { ref = <&small>; };\n};\n",
+    "/dts-v1/;\n/ {\n\tbig: big { phandle = <%s>; };\n\tsmall: small { };\n\tuser { ref = <&small>; };\n};\n",
     Phandle
     );
-  WriteDts ("dtbs/base.dtb", Source);
-  WriteDts (
-    "dtbs/board.dtbo",
-    "/dts-v1/;\n/plugin/;\n/ {\n\tqcom,board-id = <0x26 24>;\n"
-    "\tfragment@0 { target = <&big>; __overlay__ { merged = <1>; local: local { }; other { ref = <&local>; }; }; };\n};\n"
-    );
-  mFakeBoard.ChipId       = 0x289;
-  mFakeBoard.ChipVersion  = 0x10000;
-  mFakeBoard.PlatformType = 0x26;
-  mFakeBoard.Revision     = 24;
-  mFakeBoardStatus        = EFI_SUCCESS;
+  WriteDts ("base.dtb", Source);
+  return CompileOverlay (
+           "/dts-v1/;\n/plugin/;\n/ {\n"
+           "\tfragment@0 { target = <&big>; __overlay__ { merged = <1>; local: local { }; other { ref = <&local>; }; }; };\n};\n"
+           );
 }
 
 STATIC
@@ -2809,8 +2431,9 @@ TestPhandles (
   EFI_STATUS          Status;
 
   NewRoot ();
-  WritePhandleTrees ("0x80000000");
-  Status = Assemble ("sparse phandle", L"\\dtbs", &Dtb);
+  mFakeHyp[0]   = WritePhandleTrees ("0x80000000");
+  mFakeHypCount = 1;
+  Status        = LoadTree ("sparse phandle", L"\\base.dtb", &Dtb);
   CHECK (!EFI_ERROR (Status), "sparse phandle: %s", StatusName (Status));
   if (!EFI_ERROR (Status)) {
     CHECK (strcmp (Prop (Dtb, "/big", "merged"), "(none)") != 0, "sparse phandle: fragment not applied");
@@ -2818,19 +2441,29 @@ TestPhandles (
     gBS->FreePool (Dtb);
   }
 
+  free ((void *)mFakeHyp[0].Data);
   NewRoot ();
-  WritePhandleTrees ("0xfffffffe");
-  mLogUsed = 0;
-  Status   = Assemble ("phandle overflow", L"\\dtbs", &Dtb);
-  CHECK ((Status == EFI_COMPROMISED_DATA) && (strstr (mLog, "uH regions") == NULL), "phandle overflow: %s", StatusName (Status));
-
-  NewRoot ();
-  WritePhandleTrees ("0xfffffffd");
-  Status = Assemble ("highest phandle", L"\\dtbs", &Dtb);
-  CHECK (!EFI_ERROR (Status), "highest phandle: %s", StatusName (Status));
+  mFakeHyp[0]   = WritePhandleTrees ("0xfffffffe");
+  mFakeHypCount = 1;
+  Status        = LoadTree ("phandle overflow", L"\\base.dtb", &Dtb);
+  CHECK (!EFI_ERROR (Status) && IsFile (Dtb, "base.dtb"), "phandle overflow: %s", StatusName (Status));
+  CHECK (strstr (mLog, "device tree: 1 hypervisor overlays: Compromised Data") != NULL, "phandle overflow: log %s", mLog);
   if (!EFI_ERROR (Status)) {
     gBS->FreePool (Dtb);
   }
+
+  free ((void *)mFakeHyp[0].Data);
+  NewRoot ();
+  mFakeHyp[0]   = WritePhandleTrees ("0xfffffffd");
+  mFakeHypCount = 1;
+  Status        = LoadTree ("highest phandle", L"\\base.dtb", &Dtb);
+  CHECK (!EFI_ERROR (Status) && (strcmp (Prop (Dtb, "/big", "merged"), "(none)") != 0), "highest phandle: %s", StatusName (Status));
+  if (!EFI_ERROR (Status)) {
+    gBS->FreePool (Dtb);
+  }
+
+  free ((void *)mFakeHyp[0].Data);
+  mFakeHypCount = 0;
 }
 
 STATIC
@@ -2843,53 +2476,50 @@ TestAliases (
     { 0, 0, 0, 1 }, { 0, 0, 0, 2 }, { 0, 0, 0, 3 }, { 0, 0, 0, 4 }, { 0, 0, 0, 5 }, { 0, 0, 0, 6 }, { 0, 0, 0, 7 }
   };
   UINT8               *Dtb;
+  HYP_OVERLAY         Hyp;
   EFI_STATUS          Status;
 
   NewRoot ();
   WriteDts (
-    "dtbs/base.dtb",
-    "/dts-v1/;\n/ {\n\tqcom,msm-id = <0x289 0x10000>;\n\t#address-cells = <2>;\n\t#size-cells = <2>;\n"
+    "base.dtb",
+    "/dts-v1/;\n/ {\n"
     "\taliases { chip = \"/soc\"; relative = \"soc\"; slash = \"/soc/\"; gone = \"/gone\"; };\n"
     "\t__symbols__ { tick = \"chip/timer\"; };\n"
-    "\treserved-memory { #address-cells = <2>; #size-cells = <2>; ranges; };\n"
     "\tsoc { timer { phandle = <0x10>; }; };\n};\n"
     );
-  WriteDts (
-    "dtbs/board.dtbo",
-    "/dts-v1/;\n/plugin/;\n/ {\n\tqcom,board-id = <0x26 24>;\n"
-    "\tfragment@0 { target-path = \"chip\"; __overlay__ { a = <1>; }; };\n"
-    "\tfragment@1 { target-path = \"chip//timer\"; __overlay__ { b = <2>; }; };\n"
-    "\tfragment@2 { target-path = \"relative\"; __overlay__ { c = <3>; }; };\n"
-    "\tfragment@3 { target-path = \"slash\"; __overlay__ { d = <4>; }; };\n"
-    "\tfragment@4 { target-path = \"gone/timer\"; __overlay__ { e = <5>; }; };\n"
-    "\tfragment@5 { target-path = \"soc\"; __overlay__ { f = <6>; }; };\n"
-    "\tfragment@6 { target = <&tick>; __overlay__ { g = <7>; }; };\n};\n"
-    );
-  mFakeBoard.ChipId       = 0x289;
-  mFakeBoard.ChipVersion  = 0x10000;
-  mFakeBoard.PlatformType = 0x26;
-  mFakeBoard.Revision     = 24;
-  mFakeBoardStatus        = EFI_SUCCESS;
-  mLogUsed                = 0;
-  Status                  = Assemble ("aliases", L"\\dtbs", &Dtb);
+  Hyp = CompileOverlay (
+          "/dts-v1/;\n/plugin/;\n/ {\n"
+          "\tfragment@0 { target-path = \"chip\"; __overlay__ { a = <1>; }; };\n"
+          "\tfragment@1 { target-path = \"chip//timer\"; __overlay__ { b = <2>; }; };\n"
+          "\tfragment@2 { target-path = \"relative\"; __overlay__ { c = <3>; }; };\n"
+          "\tfragment@3 { target-path = \"slash\"; __overlay__ { d = <4>; }; };\n"
+          "\tfragment@4 { target-path = \"gone/timer\"; __overlay__ { e = <5>; }; };\n"
+          "\tfragment@5 { target-path = \"soc\"; __overlay__ { f = <6>; }; };\n"
+          "\tfragment@6 { target = <&tick>; __overlay__ { g = <7>; }; };\n};\n"
+          );
+  mFakeHyp[0]   = Hyp;
+  mFakeHypCount = 1;
+  mLogUsed      = 0;
+  Status        = LoadTree ("aliases", L"\\base.dtb", &Dtb);
   CHECK (!EFI_ERROR (Status), "aliases: %s, log %s", StatusName (Status), mLog);
-  if (EFI_ERROR (Status)) {
-    return;
+  if (!EFI_ERROR (Status)) {
+    CHECK (HasBytes (Dtb, "/soc", "a", Cells[0], 4), "aliases: an alias as the path");
+    CHECK (HasBytes (Dtb, "/soc/timer", "b", Cells[1], 4), "aliases: a path below an alias");
+    CHECK (HasBytes (Dtb, "/soc", "c", Cells[2], 4), "aliases: a relative alias value, walked from the root");
+    CHECK (HasBytes (Dtb, "/soc/timer", "g", Cells[6], 4), "aliases: a symbol path through an alias");
+    CHECK ((strcmp (Prop (Dtb, "/soc", "d"), "(none)") == 0) && (strstr (mLog, "fragment@3: no slash, skipped") != NULL), "aliases: a value ending in / found a node");
+    CHECK (strstr (mLog, "fragment@4: no gone/timer, skipped") != NULL, "aliases: an alias to nothing");
+    CHECK ((strcmp (Prop (Dtb, "/soc", "f"), "(none)") == 0) && (strstr (mLog, "fragment@5: no soc, skipped") != NULL), "aliases: a node name taken as an alias");
+    gBS->FreePool (Dtb);
   }
 
-  CHECK (HasBytes (Dtb, "/soc", "a", Cells[0], 4), "aliases: an alias as the path");
-  CHECK (HasBytes (Dtb, "/soc/timer", "b", Cells[1], 4), "aliases: a path below an alias");
-  CHECK (HasBytes (Dtb, "/soc", "c", Cells[2], 4), "aliases: a relative alias value, walked from the root");
-  CHECK (HasBytes (Dtb, "/soc/timer", "g", Cells[6], 4), "aliases: a symbol path through an alias");
-  CHECK ((strcmp (Prop (Dtb, "/soc", "d"), "(none)") == 0) && (strstr (mLog, "fragment@3: no slash, skipped") != NULL), "aliases: a value ending in / found a node");
-  CHECK (strstr (mLog, "fragment@4: no gone/timer, skipped") != NULL, "aliases: an alias to nothing");
-  CHECK ((strcmp (Prop (Dtb, "/soc", "f"), "(none)") == 0) && (strstr (mLog, "fragment@5: no soc, skipped") != NULL), "aliases: a node name taken as an alias");
-  gBS->FreePool (Dtb);
+  free ((void *)Hyp.Data);
+  mFakeHypCount = 0;
 }
 
 STATIC
 void
-TestSingleDeviceTree (
+TestDeviceTree (
   void
   )
 {
@@ -2898,16 +2528,18 @@ TestSingleDeviceTree (
   static const UINT8  Queues[4] = { 0, 0, 0, 2 };
   UINT8               *Dtb;
   HYP_OVERLAY         Hyp;
+  BOOLEAN             Started;
   EFI_STATUS          Status;
 
   NewRoot ();
   Hyp = CompileOverlay (
-          "/dts-v1/;\n/plugin/;\n/ {\n"
-          "\tfragment@0 { target-path = \"/\"; __overlay__ { hypervisor { compatible = \"qcom,gunyah-hypervisor\"; }; }; };\n"
+          "/dts-v1/;\n/plugin/;\n/ {\n\tmodel = \"Hypervisor\";\n"
+          "\tfragment@0 { target-path = \"/\"; __overlay__ { hyp: hypervisor { compatible = \"qcom,gunyah-hypervisor\"; }; }; };\n"
           "\tfragment@1 { target = <&arch_timer>; __overlay__ { always-on; }; };\n"
           "\tfragment@2 { target-path = \"/firmware/qcom_scm\"; __overlay__ { compatible = \"qcom,scm-v1.1\", \"qcom,scm\";\n"
           "\t\tqcom,max-queues = <2>; interrupts = <0 930 1>; }; };\n"
-          "\tfragment@3 { target-path = \"/\"; __overlay__ { both { a = <&intc>; b = <&missing>; }; }; };\n};\n"
+          "\tfragment@3 { target-path = \"/\"; __overlay__ { both { a = <&intc>; b = <&missing>; }; }; };\n"
+          "\tfragment@4 { target-path = \"/soc/qcom,wdt@17410000\"; __overlay__ { status = \"disabled\"; }; };\n};\n"
           );
   mFakeHyp[0]   = Hyp;
   mFakeHypCount = 1;
@@ -2916,9 +2548,10 @@ TestSingleDeviceTree (
     "/dts-v1/;\n/ {\n\tmodel = \"Upstream\";\n\tfirmware { scm { compatible = \"qcom,scm-halliday\", \"qcom,scm\"; }; };\n"
     "\ttimer { };\n};\n"
     );
-  Status = Assemble ("upstream tree", L"\\upstream.dtb", &Dtb);
+  Status = LoadTree ("upstream tree", L"\\upstream.dtb", &Dtb);
   CHECK (!EFI_ERROR (Status), "upstream tree: %s", StatusName (Status));
   if (!EFI_ERROR (Status)) {
+    CHECK (strcmp (Prop (Dtb, "/", "model"), "Upstream") == 0, "upstream tree: model %s", Prop (Dtb, "/", "model"));
     CHECK (strcmp (Prop (Dtb, "/hypervisor", "compatible"), "qcom,gunyah-hypervisor") == 0, "upstream tree: no hypervisor node");
     CHECK (strcmp (Prop (Dtb, "/firmware/scm", "compatible"), "qcom,scm-halliday") == 0, "upstream tree: compatible %s", Prop (Dtb, "/firmware/scm", "compatible"));
     CHECK (HasBytes (Dtb, "/firmware/scm", "interrupts", Irq, sizeof (Irq)), "upstream tree: no interrupts");
@@ -2931,13 +2564,14 @@ TestSingleDeviceTree (
 
   CHECK (strstr (mLog, "overlay 0 fragment@1: no symbol arch_timer, skipped") != NULL, "upstream tree: log %s", mLog);
   CHECK (strstr (mLog, "overlay 0 fragment@2: no /firmware/qcom_scm, /firmware/scm filled") != NULL, "upstream tree: log %s", mLog);
+  CHECK (strstr (mLog, "overlay 0 fragment@4: no /soc/qcom,wdt@17410000, skipped") != NULL, "upstream tree: log %s", mLog);
   CHECK (strstr (mLog, "device tree: 1 hypervisor overlays: Success") != NULL, "upstream tree: log %s", mLog);
 
   WriteDts (
     "own.dtb",
     "/dts-v1/;\n/ {\n\tfirmware { scm { compatible = \"qcom,scm\"; interrupts = <0 7 4>; }; };\n};\n"
     );
-  Status = Assemble ("own interrupts", L"\\own.dtb", &Dtb);
+  Status = LoadTree ("own interrupts", L"\\own.dtb", &Dtb);
   CHECK (!EFI_ERROR (Status) && HasBytes (Dtb, "/firmware/scm", "interrupts", Own, sizeof (Own)), "own interrupts: %s", StatusName (Status));
   if (!EFI_ERROR (Status)) {
     gBS->FreePool (Dtb);
@@ -2949,37 +2583,322 @@ TestSingleDeviceTree (
     "/dts-v1/;\n/ {\n\tfirmware { scm { compatible = \"qcom,scm-halliday\"; }; qcom_scm { compatible = \"qcom,scm\"; }; };\n"
     "\tarch_timer: timer { };\n\tintc: interrupt-controller { };\n};\n"
     );
-  Status = Assemble ("labelled tree", L"\\labels.dtb", &Dtb);
+  Status = LoadTree ("labelled tree", L"\\labels.dtb", &Dtb);
   CHECK (!EFI_ERROR (Status), "labelled tree: %s", StatusName (Status));
   if (!EFI_ERROR (Status)) {
     CHECK (strcmp (Prop (Dtb, "/timer", "always-on"), "(none)") != 0, "labelled tree: no always-on");
     CHECK (strcmp (Prop (Dtb, "/firmware/qcom_scm", "compatible"), "qcom,scm-v1.1") == 0, "labelled tree: compatible %s", Prop (Dtb, "/firmware/qcom_scm", "compatible"));
     CHECK (strcmp (Prop (Dtb, "/firmware/scm", "interrupts"), "(none)") == 0, "labelled tree: scm filled next to qcom_scm");
     CHECK (FdtPathOffset (Dtb, "/both") < 0, "labelled tree: a fragment with a missing label applied");
+    CHECK (strcmp (Prop (Dtb, "/__symbols__", "arch_timer"), "/timer") == 0, "labelled tree: symbol %s", Prop (Dtb, "/__symbols__", "arch_timer"));
+    CHECK (strcmp (Prop (Dtb, "/__symbols__", "hyp"), "(none)") == 0, "labelled tree: the overlay's symbol merged");
     gBS->FreePool (Dtb);
   }
 
   CHECK (strstr (mLog, "overlay 0 fragment@3: no symbol missing, skipped") != NULL, "labelled tree: log %s", mLog);
 
+  WriteText ("k", "K");
+  WriteEntry ("x", "linux /k\ndevicetree /upstream.dtb\n");
+  Run ("entry with a tree", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Dtb, "Upstream") == 0), "entry with a tree: %s", mBoots[0].Dtb);
+
   mFakeHypStatus = EFI_DEVICE_ERROR;
   mLogUsed       = 0;
-  Status         = Assemble ("no hypervisor", L"\\upstream.dtb", &Dtb);
-  CHECK (!EFI_ERROR (Status), "no hypervisor: %s", StatusName (Status));
+  Status         = LoadTree ("no hypervisor", L"\\upstream.dtb", &Dtb);
+  CHECK (!EFI_ERROR (Status) && IsFile (Dtb, "upstream.dtb"), "no hypervisor: %s", StatusName (Status));
   if (!EFI_ERROR (Status)) {
-    CHECK ((strcmp (Prop (Dtb, "/", "model"), "Upstream") == 0) && (FdtPathOffset (Dtb, "/hypervisor") < 0), "no hypervisor: the file changed");
     gBS->FreePool (Dtb);
   }
 
   CHECK (strstr (mLog, "device tree: 0 hypervisor overlays: Device Error") != NULL, "no hypervisor: log %s", mLog);
   mFakeHypStatus = EFI_SUCCESS;
 
-  WriteDeviceTrees ();
-  mLogUsed = 0;
-  Status   = Assemble ("directory with a missing label", L"\\dtbs", &Dtb);
-  CHECK ((Status == EFI_NOT_FOUND) && (strstr (mLog, "overlay: no symbol") != NULL), "directory with a missing label: %s", StatusName (Status));
+  free ((void *)Hyp.Data);
+  mFakeHypCount = 0;
+}
+
+STATIC
+void
+TestOverlayKey (
+  void
+  )
+{
+  static const struct {
+    const char    *Name;
+    const char    *Body;
+    const char    *Log;
+  } Refused[] = {
+    { "missing overlay",               "linux /k\ndevicetree /tree.dtb\ndevicetree-overlay /a.dtbo /none.dtbo\n",  "entry x: \\none.dtbo: Not Found"                  },
+    { "broken overlay",                "linux /k\ndevicetree /tree.dtb\ndevicetree-overlay /broken.dtbo\n",        "entry x: \\broken.dtbo: Compromised Data"         },
+    { "overlay with an unknown label", "linux /k\ndevicetree /tree.dtb\ndevicetree-overlay /a.dtbo /label.dtbo\n", "overlay 1: no symbol nowhere\n"                   },
+    { "overlay with a missing target", "linux /k\ndevicetree /tree.dtb\ndevicetree-overlay /target.dtbo\n",        "overlay 0 fragment@0: no /nothing\n"              },
+    { "nine overlays",                 "linux /k\ndevicetree /tree.dtb\ndevicetree-overlay /a.dtbo /a.dtbo /a.dtbo /a.dtbo /a.dtbo /a.dtbo /a.dtbo /a.dtbo /a.dtbo\n", "entry x: bad devicetree-overlay" },
+    { "overlay without a tree",        "uki /u\ndevicetree-overlay /a.dtbo\n",                                     "entry x: devicetree-overlay needs devicetree"     }
+  };
+  HYP_OVERLAY  Hyp;
+  UINTN        Index;
+  BOOLEAN      Started;
+
+  NewRoot ();
+  mFakeBoardStatus = EFI_SUCCESS;
+  WriteText ("k", "K");
+  WriteText ("u", "UKI");
+  WriteText ("broken.dtbo", "broken");
+  WriteDts ("tree.dtb", "/dts-v1/;\n/ {\n\tmodel = \"Base\";\n\tcompatible = \"base\";\n\tsoc: soc { };\n};\n");
+  WriteDts ("a.dtbo", "/dts-v1/;\n/plugin/;\n/ {\n\tfragment@0 { target-path = \"/\"; __overlay__ { model = \"A\"; compatible = \"a\"; }; };\n};\n");
+  WriteDts ("b.dtbo", "/dts-v1/;\n/plugin/;\n/ {\n\tfragment@0 { target-path = \"/\"; __overlay__ { model = \"B\"; }; };\n\tfragment@1 { target = <&soc>; __overlay__ { b; }; };\n};\n");
+  WriteDts ("label.dtbo", "/dts-v1/;\n/plugin/;\n/ {\n\tfragment@0 { target = <&nowhere>; __overlay__ { x; }; };\n};\n");
+  WriteDts ("target.dtbo", "/dts-v1/;\n/plugin/;\n/ {\n\tfragment@0 { target-path = \"/nothing\"; __overlay__ { x; }; };\n};\n");
+
+  WriteEntry ("x", "linux /k\ndevicetree /tree.dtb\ndevicetree-overlay /a.dtbo /b.dtbo\n");
+  Run ("overlays", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Dtb, "B") == 0) && (strcmp (mBoots[0].Compatible, "a") == 0), "overlays: model %s, compatible %s", mBoots[0].Dtb, mBoots[0].Compatible);
+  CHECK (strstr (mLog, "device tree: 2 overlays: Success") != NULL, "overlays: log %s", mLog);
+
+  mBootCount = 0;
+  WriteEntry ("x", "linux /k\ndevicetree /tree.dtb\ndevicetree-overlay  /b.dtbo\t/a.dtbo \ndevicetree-overlay\n");
+  Run ("overlays in the other order", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Dtb, "A") == 0), "overlays in the other order: model %s", mBoots[0].Dtb);
+
+  mBootCount = 0;
+  WriteEntry ("x", "linux /k\ndevicetree-overlay /a.dtbo\ndevicetree /tree.dtb\ndevicetree-overlay /b.dtbo\n");
+  Run ("overlays on two lines", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Dtb, "B") == 0) && (strcmp (mBoots[0].Compatible, "a") == 0), "overlays on two lines: model %s, compatible %s", mBoots[0].Dtb, mBoots[0].Compatible);
+
+  Hyp = CompileOverlay (
+          "/dts-v1/;\n/plugin/;\n/ {\n"
+          "\tfragment@0 { target-path = \"/\"; __overlay__ { model = \"Hyp\"; }; };\n"
+          "\tfragment@1 { target = <&soc>; __overlay__ { hyp; }; };\n};\n"
+          );
+  mFakeHyp[0]   = Hyp;
+  mFakeHypCount = 1;
+  mBootCount    = 0;
+  mLogUsed      = 0;
+  Run ("overlays before the hypervisor's", &Started);
+  CHECK (Started && (strcmp (mBoots[0].Dtb, "Hyp") == 0) && (strcmp (mBoots[0].Compatible, "a") == 0), "overlays before the hypervisor's: model %s, compatible %s", mBoots[0].Dtb, mBoots[0].Compatible);
+  CHECK ((strstr (mLog, "device tree: 1 hypervisor overlays: Success") != NULL) && (strstr (mLog, "no symbol") == NULL), "overlays before the hypervisor's: log %s", mLog);
+
+  for (Index = 0; Index < ARRAY_SIZE (Refused); Index++) {
+    mBootCount = 0;
+    mLogUsed   = 0;
+    WriteEntry ("x", Refused[Index].Body);
+    Run (Refused[Index].Name, &Started);
+    CHECK (!Started && (mBootCount == 0) && (strstr (mLog, Refused[Index].Log) != NULL), "%s: %d boots, log %s", Refused[Index].Name, (int)mBootCount, mLog);
+  }
 
   free ((void *)Hyp.Data);
   mFakeHypCount = 0;
+}
+
+STATIC
+EFI_STATUS
+ApplySources (
+  const char  *Name,
+  const char  *Base,
+  const char  *First,
+  const char  *Second,
+  BOOLEAN     Strict,
+  UINT8       **Dtb
+  )
+{
+  HYP_OVERLAY  Blobs[3];
+  UINT8        *Overlays[2];
+  UINTN        Count;
+  UINTN        Index;
+  UINTN        Size;
+  long         Pools;
+  EFI_STATUS   Status;
+
+  Count    = (Second != NULL) ? 2 : 1;
+  Blobs[0] = CompileOverlay (Base);
+  Blobs[1] = CompileOverlay (First);
+  if (Second != NULL) {
+    Blobs[2] = CompileOverlay (Second);
+  }
+
+  for (Index = 0; Index < Count; Index++) {
+    Overlays[Index] = (UINT8 *)Blobs[Index + 1].Data;
+  }
+
+  *Dtb     = NULL;
+  mLogUsed = 0;
+  mLog[0]  = '\0';
+  Pools    = mPools;
+  Status   = ApplyOverlays ((UINT8 *)Blobs[0].Data, Overlays, Count, Strict, Dtb, &Size);
+  CHECK (mPools == Pools + (EFI_ERROR (Status) ? 0 : 1), "%s: %ld pool buffers leaked", Name, mPools - Pools);
+  CHECK (EFI_ERROR (Status) || (FdtCheckHeader (*Dtb) == 0), "%s: bad tree", Name);
+  for (Index = 0; Index <= Count; Index++) {
+    free ((void *)Blobs[Index].Data);
+  }
+
+  return Status;
+}
+
+STATIC
+void
+TestEntryOverlays (
+  void
+  )
+{
+  static const char  Base[] = "/dts-v1/;\n/ {\n\tsoc: soc { };\n\tfirmware { scm { status = \"disabled\"; }; };\n};\n";
+  static const struct {
+    const char    *Name;
+    const char    *Overlay;
+    EFI_STATUS    Status;
+    const char    *Log;
+  } Refused[] = {
+    { "content without a target",     "/dts-v1/;\n/plugin/;\n/ {\n\tfragment@0 { __overlay__ { z; }; };\n};\n",                                   EFI_NOT_FOUND,        "overlay 0 fragment@0: no target\n"             },
+    { "target of two cells",          "/dts-v1/;\n/plugin/;\n/ {\n\tfragment@0 { target = <1 2>; target-path = \"/soc\"; __overlay__ { z; }; };\n};\n", EFI_NOT_FOUND,  "overlay 0 fragment@0: no target\n"             },
+    { "fixup of a missing fragment",  "/dts-v1/;\n/ {\n\tfragment@0 { target-path = \"/soc\"; __overlay__ { ref = <0xffffffff>; }; };\n\t__fixups__ { soc = \"/fragment@9/__overlay__:ref:0\"; };\n};\n", EFI_COMPROMISED_DATA, "" },
+    { "fixup of a missing property",  "/dts-v1/;\n/ {\n\tfragment@0 { target-path = \"/soc\"; __overlay__ { ref = <0xffffffff>; }; };\n\t__fixups__ { soc = \"/fragment@0/__overlay__:none:0\"; };\n};\n", EFI_COMPROMISED_DATA, "" },
+    { "downstream SCM node",          "/dts-v1/;\n/plugin/;\n/ {\n\tfragment@0 { target-path = \"/firmware/qcom_scm\"; __overlay__ { status = \"okay\"; }; };\n};\n", EFI_NOT_FOUND, "overlay 0 fragment@0: no /firmware/qcom_scm\n" },
+    { "symbol that is not a path",    "/dts-v1/;\n/ {\n\tfragment@0 { target-path = \"/soc\"; __overlay__ { z; }; };\n\t__symbols__ { bad = \"fragment@0/__overlay__\"; };\n};\n", EFI_COMPROMISED_DATA, "" },
+    { "symbol of a missing fragment", "/dts-v1/;\n/ {\n\tfragment@0 { target-path = \"/soc\"; __overlay__ { z; }; };\n\t__symbols__ { bad = \"/fragment@9/__overlay__/z\"; };\n};\n", EFI_COMPROMISED_DATA, "" }
+  };
+  UINT8       *Dtb;
+  UINTN       Index;
+  UINTN       Mode;
+  EFI_STATUS  Status;
+
+  NewRoot ();
+  for (Mode = 0; Mode < 2; Mode++) {
+    Status = ApplySources (
+               "label of a node with a phandle",
+               "/dts-v1/;\n/ {\n\ta: a { deep: deep { }; };\n\tb { ref = <&a &deep>; };\n};\n",
+               "/dts-v1/;\n/plugin/;\n/ {\n"
+               "\tfragment@0 { target-path = \"/\"; __overlay__ { again: a { new; below: deep { }; fresh: fresh { }; }; }; };\n"
+               "\tfragment@1 { target = <&again>; __overlay__ { c { ref = <&again &below &fresh>; }; }; };\n};\n",
+               NULL,
+               Mode == 0,
+               &Dtb
+               );
+    CHECK (!EFI_ERROR (Status), "label of a node with a phandle: %s, log %s", StatusName (Status), mLog);
+    if (!EFI_ERROR (Status)) {
+      CHECK (memcmp (Prop (Dtb, "/b", "ref"), Prop (Dtb, "/a", "phandle"), sizeof (UINT32)) == 0, "label of a node with a phandle: the tree's reference, mode %d", (int)Mode);
+      CHECK (memcmp (Prop (Dtb, "/b", "ref") + sizeof (UINT32), Prop (Dtb, "/a/deep", "phandle"), sizeof (UINT32)) == 0, "label of a node with a phandle: the tree's deep reference, mode %d", (int)Mode);
+      CHECK (memcmp (Prop (Dtb, "/a/c", "ref"), Prop (Dtb, "/b", "ref"), 2 * sizeof (UINT32)) == 0, "label of a node with a phandle: the overlay's references, mode %d", (int)Mode);
+      CHECK (memcmp (Prop (Dtb, "/a/c", "ref") + 2 * sizeof (UINT32), Prop (Dtb, "/a/fresh", "phandle"), sizeof (UINT32)) == 0, "label of a node with a phandle: new node, mode %d", (int)Mode);
+      CHECK (memcmp (Prop (Dtb, "/a", "phandle"), Prop (Dtb, "/a/fresh", "phandle"), sizeof (UINT32)) != 0, "label of a node with a phandle: one phandle for two nodes");
+      CHECK (strcmp (Prop (Dtb, "/a", "new"), "(none)") != 0, "label of a node with a phandle: not applied");
+      gBS->FreePool (Dtb);
+    }
+
+    Status = ApplySources (
+               "target labelled by a later fragment",
+               "/dts-v1/;\n/ {\n\ta: a { deep: deep { }; };\n\tb { ref = <&a &deep>; };\n};\n",
+               "/dts-v1/;\n/plugin/;\n/ {\n"
+               "\tfragment@0 { target = <&again>; __overlay__ { below: deep { x; }; c { ref = <&again &below>; }; }; };\n"
+               "\tfragment@1 { target-path = \"/\"; __overlay__ { again: a { new; }; }; };\n};\n",
+               NULL,
+               Mode == 0,
+               &Dtb
+               );
+    CHECK (!EFI_ERROR (Status), "target labelled by a later fragment: %s, log %s", StatusName (Status), mLog);
+    if (!EFI_ERROR (Status)) {
+      CHECK (memcmp (Prop (Dtb, "/b", "ref"), Prop (Dtb, "/a", "phandle"), sizeof (UINT32)) == 0, "target labelled by a later fragment: the tree's reference, mode %d", (int)Mode);
+      CHECK (memcmp (Prop (Dtb, "/b", "ref") + sizeof (UINT32), Prop (Dtb, "/a/deep", "phandle"), sizeof (UINT32)) == 0, "target labelled by a later fragment: the tree's deep reference, mode %d", (int)Mode);
+      CHECK (memcmp (Prop (Dtb, "/a/c", "ref"), Prop (Dtb, "/b", "ref"), 2 * sizeof (UINT32)) == 0, "target labelled by a later fragment: the overlay's references, mode %d", (int)Mode);
+      CHECK (strcmp (Prop (Dtb, "/a/deep", "x"), "(none)") != 0, "target labelled by a later fragment: not applied");
+      gBS->FreePool (Dtb);
+    }
+  }
+
+  Status = ApplySources (
+             "label of an earlier overlay",
+             Base,
+             "/dts-v1/;\n/plugin/;\n&soc { fresh: fresh { }; };\n",
+             "/dts-v1/;\n/plugin/;\n&fresh { x; };\n/ {\n\tfragment@9 { target-path = \"/\"; __overlay__ { ref = <&fresh>; }; };\n};\n",
+             TRUE,
+             &Dtb
+             );
+  CHECK (!EFI_ERROR (Status), "label of an earlier overlay: %s, log %s", StatusName (Status), mLog);
+  if (!EFI_ERROR (Status)) {
+    CHECK (strcmp (Prop (Dtb, "/soc/fresh", "x"), "(none)") != 0, "label of an earlier overlay: not applied");
+    CHECK (strcmp (Prop (Dtb, "/__symbols__", "fresh"), "/soc/fresh") == 0, "label of an earlier overlay: symbol %s", Prop (Dtb, "/__symbols__", "fresh"));
+    CHECK (strcmp (Prop (Dtb, "/__symbols__", "soc"), "/soc") == 0, "label of an earlier overlay: symbol of the tree %s", Prop (Dtb, "/__symbols__", "soc"));
+    CHECK (memcmp (Prop (Dtb, "/", "ref"), Prop (Dtb, "/soc/fresh", "phandle"), sizeof (UINT32)) == 0, "label of an earlier overlay: reference");
+    gBS->FreePool (Dtb);
+  }
+
+  Status = ApplySources (
+             "labels in a tree without symbols",
+             "/dts-v1/;\n/ {\n\tsoc { };\n};\n",
+             "/dts-v1/;\n/plugin/;\n/ {\n"
+             "\tfragment@0 { target-path = \"/\"; __overlay__ { top: top { deep: deep { }; }; }; };\n"
+             "\tfragment@1 { target-path = \"/soc\"; inner: __overlay__ { leaf: leaf@1 { }; }; };\n"
+             "\tout: fragment@2 { target-path = \"/soc\"; __overlay__ { }; };\n};\n",
+             "/dts-v1/;\n/plugin/;\n&deep { d; };\n&leaf { l; };\n&inner { i; };\n",
+             TRUE,
+             &Dtb
+             );
+  CHECK (!EFI_ERROR (Status), "labels in a tree without symbols: %s, log %s", StatusName (Status), mLog);
+  if (!EFI_ERROR (Status)) {
+    CHECK (strcmp (Prop (Dtb, "/__symbols__", "top"), "/top") == 0, "labels in a tree without symbols: top %s", Prop (Dtb, "/__symbols__", "top"));
+    CHECK (strcmp (Prop (Dtb, "/__symbols__", "deep"), "/top/deep") == 0, "labels in a tree without symbols: deep %s", Prop (Dtb, "/__symbols__", "deep"));
+    CHECK (strcmp (Prop (Dtb, "/__symbols__", "leaf"), "/soc/leaf@1") == 0, "labels in a tree without symbols: leaf %s", Prop (Dtb, "/__symbols__", "leaf"));
+    CHECK (strcmp (Prop (Dtb, "/__symbols__", "inner"), "/soc") == 0, "labels in a tree without symbols: inner %s", Prop (Dtb, "/__symbols__", "inner"));
+    CHECK (strcmp (Prop (Dtb, "/__symbols__", "out"), "(none)") == 0, "labels in a tree without symbols: a fragment's label exported");
+    CHECK (strcmp (Prop (Dtb, "/top/deep", "d"), "(none)") != 0, "labels in a tree without symbols: deep not applied");
+    CHECK (strcmp (Prop (Dtb, "/soc/leaf@1", "l"), "(none)") != 0, "labels in a tree without symbols: leaf not applied");
+    CHECK (strcmp (Prop (Dtb, "/soc", "i"), "(none)") != 0, "labels in a tree without symbols: inner not applied");
+    gBS->FreePool (Dtb);
+  }
+
+  Status = ApplySources (
+             "label of the root",
+             Base,
+             "/dts-v1/;\n/plugin/;\n/ {\n\tfragment@0 { target-path = \"/\"; root: __overlay__ { soc: other { }; }; };\n};\n",
+             "/dts-v1/;\n/plugin/;\n&root { r; };\n&soc { o; };\n",
+             TRUE,
+             &Dtb
+             );
+  CHECK (!EFI_ERROR (Status), "label of the root: %s, log %s", StatusName (Status), mLog);
+  if (!EFI_ERROR (Status)) {
+    CHECK (strcmp (Prop (Dtb, "/__symbols__", "root"), "/") == 0, "label of the root: %s", Prop (Dtb, "/__symbols__", "root"));
+    CHECK (strcmp (Prop (Dtb, "/__symbols__", "soc"), "/other") == 0, "label of the root: replaced label %s", Prop (Dtb, "/__symbols__", "soc"));
+    CHECK ((strcmp (Prop (Dtb, "/", "r"), "(none)") != 0) && (strcmp (Prop (Dtb, "/other", "o"), "(none)") != 0), "label of the root: not applied");
+    gBS->FreePool (Dtb);
+  }
+
+  Status = ApplySources (
+             "target made by an earlier fragment",
+             Base,
+             "/dts-v1/;\n/plugin/;\n/ {\n"
+             "\tfragment@0 { target = <&soc>; __overlay__ { fresh: fresh { }; }; };\n"
+             "\tfragment@1 { target = <&fresh>; __overlay__ { y; }; };\n};\n",
+             NULL,
+             TRUE,
+             &Dtb
+             );
+  CHECK (!EFI_ERROR (Status), "target made by an earlier fragment: %s, log %s", StatusName (Status), mLog);
+  if (!EFI_ERROR (Status)) {
+    CHECK (strcmp (Prop (Dtb, "/soc/fresh", "y"), "(none)") != 0, "target made by an earlier fragment: not applied");
+    gBS->FreePool (Dtb);
+  }
+
+  Status = ApplySources (
+             "nodes that are not fragments",
+             Base,
+             "/dts-v1/;\n/plugin/;\n/ {\n"
+             "\tfragment@0 { target-path = \"/nothing\"; __dormant__ { z; }; };\n"
+             "\tfragment@1 { target = <&soc>; __overlay__ { target: named { }; }; };\n};\n",
+             NULL,
+             TRUE,
+             &Dtb
+             );
+  CHECK (!EFI_ERROR (Status), "nodes that are not fragments: %s, log %s", StatusName (Status), mLog);
+  if (!EFI_ERROR (Status)) {
+    CHECK (strcmp (Prop (Dtb, "/__symbols__", "target"), "/soc/named") == 0, "nodes that are not fragments: symbol %s", Prop (Dtb, "/__symbols__", "target"));
+    gBS->FreePool (Dtb);
+  }
+
+  for (Index = 0; Index < ARRAY_SIZE (Refused); Index++) {
+    Status = ApplySources (Refused[Index].Name, Base, Refused[Index].Overlay, NULL, TRUE, &Dtb);
+    CHECK ((Status == Refused[Index].Status) && (strstr (mLog, Refused[Index].Log) != NULL), "%s: %s, log %s", Refused[Index].Name, StatusName (Status), mLog);
+    if (!EFI_ERROR (Status)) {
+      gBS->FreePool (Dtb);
+    }
+  }
 }
 
 STATIC
@@ -3097,7 +3016,7 @@ TestBoardOptions (
   NewRoot ();
   WriteText ("k", "K");
   WriteEntry ("x", "linux /k\noptions a=1\n");
-  mFakeBoard.Revision = 24;
+  mFakeRevision = 24;
   mFakeBoardStatus    = EFI_SUCCESS;
   mFakeCcicActive     = 1;
   WriteParam ("XAA");
@@ -3109,7 +3028,7 @@ TestBoardOptions (
   NewRoot ();
   WriteText ("k", "K");
   WriteEntry ("x", "linux /k\noptions a=1 sec_qc_hw_param.revision=7 sec-battery.sales_code=ZZZ\n");
-  mFakeBoard.Revision = 24;
+  mFakeRevision = 24;
   mFakeBoardStatus    = EFI_SUCCESS;
   mFakeCcicActive     = 0;
   WriteParam ("XAA");
@@ -3138,7 +3057,7 @@ TestBoardOptions (
   Long[17 + 2040] = '\n';
   Long[17 + 2041] = '\0';
   WriteEntry ("x", Long);
-  mFakeBoard.Revision = 24;
+  mFakeRevision = 24;
   mFakeBoardStatus    = EFI_SUCCESS;
   mFakeCcicActive     = 1;
   Run ("board options no room", &Started);
@@ -3152,7 +3071,7 @@ TestBoardOptions (
   NewRoot ();
   WriteText ("k", "K");
   WriteEntry ("x", "linux /k\noptions a=1 sec_battery.sales_code=ZZZ sec-qc-hw-param.revision=7\n");
-  mFakeBoard.Revision = 24;
+  mFakeRevision = 24;
   mFakeBoardStatus    = EFI_SUCCESS;
   mFakeCcicActive     = 1;
   WriteParam ("XAA");
@@ -3162,7 +3081,7 @@ TestBoardOptions (
   NewRoot ();
   WriteText ("k", "K");
   WriteEntry ("x", "linux /k\noptions a=\"x sec_qc_hw_param.revision=7\" \"common_muic.muic_param_pdic_info=5\"\n");
-  mFakeBoard.Revision = 24;
+  mFakeRevision = 24;
   mFakeBoardStatus    = EFI_SUCCESS;
   mFakeCcicActive     = 1;
   Run ("board options and quotes", &Started);
@@ -3171,7 +3090,7 @@ TestBoardOptions (
   NewRoot ();
   WriteText ("k", "K");
   WriteEntry ("x", "linux /k\noptions a=1 -- sec_qc_hw_param.revision=7 b\n");
-  mFakeBoard.Revision = 24;
+  mFakeRevision = 24;
   mFakeBoardStatus    = EFI_SUCCESS;
   mFakeCcicActive     = 1;
   Run ("board options before --", &Started);
@@ -3180,7 +3099,7 @@ TestBoardOptions (
   NewRoot ();
   WriteText ("k", "K");
   WriteEntry ("x", "linux /k\noptions -- b\n");
-  mFakeBoard.Revision = 24;
+  mFakeRevision = 24;
   mFakeBoardStatus    = EFI_SUCCESS;
   Run ("board options before a leading --", &Started);
   CHECK (Started && (strcmp (mBoots[0].CommandLine, "sec_qc_hw_param.revision=24 -- b") == 0), "board options before a leading --: '%s'", mBoots[0].CommandLine);
@@ -3190,7 +3109,7 @@ TestBoardOptions (
     WriteText ("k", "K");
     snprintf (Long, sizeof (Long), "linux /k\noptions %s\n", KernelCases[Index][0]);
     WriteEntry ("x", Long);
-    mFakeBoard.Revision = 24;
+    mFakeRevision = 24;
     mFakeBoardStatus    = EFI_SUCCESS;
     Run ("board options as the kernel parses them", &Started);
     CHECK (Started && (strcmp (mBoots[0].CommandLine, KernelCases[Index][1]) == 0), "board options as the kernel parses '%s': '%s'", KernelCases[Index][0], mBoots[0].CommandLine);
@@ -3201,7 +3120,7 @@ TestBoardOptions (
     WriteText ("k", "K");
     snprintf (Long, sizeof (Long), "linux /k\noptions %s\n", OpenQuotes[Index]);
     WriteEntry ("x", Long);
-    mFakeBoard.Revision = 24;
+    mFakeRevision = 24;
     mFakeBoardStatus    = EFI_SUCCESS;
     Run ("unterminated quote", &Started);
     CHECK (!Started && (mBootCount == 0) && (strstr (mLog, "entry x: unterminated quote in options") != NULL), "unterminated quote '%s': log %s", OpenQuotes[Index], mLog);
@@ -3210,7 +3129,7 @@ TestBoardOptions (
   NewRoot ();
   WriteText ("k", "K");
   WriteEntry ("x", "linux /k\noptions a=\"b\noptions c\" d\n");
-  mFakeBoard.Revision = 24;
+  mFakeRevision = 24;
   mFakeBoardStatus    = EFI_SUCCESS;
   Run ("quote across options lines", &Started);
   CHECK (Started && (strcmp (mBoots[0].CommandLine, "a=\"b c\" d sec_qc_hw_param.revision=24") == 0), "quote across options lines: '%s'", mBoots[0].CommandLine);
@@ -3313,11 +3232,11 @@ main (
   TestUki ();
   TestPanelOptions ();
   TestDeviceTree ();
-  TestDdrDeviceType ();
+  TestOverlayKey ();
+  TestEntryOverlays ();
   TestBrokenTrees ();
   TestPhandles ();
   TestAliases ();
-  TestSingleDeviceTree ();
   TestFixupProtocol ();
   TestBoardOptions ();
   TestKeyMintOptions ();

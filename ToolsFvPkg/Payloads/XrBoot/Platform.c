@@ -167,7 +167,7 @@ STATIC EFI_GUID  mScmGuid             = SCM_PROTOCOL_GUID;
 STATIC EFI_STATUS  mRootOfTrustStatus = EFI_NOT_STARTED;
 STATIC BOOLEAN     mRootOfTrustSent;
 STATIC EFI_STATUS  mBoardStatus = EFI_NOT_STARTED;
-STATIC BOARD_INFO  mBoard;
+STATIC UINT32      mBoardRevision;
 
 EFI_STATUS
 OpenPartition (
@@ -255,44 +255,63 @@ GetMilliseconds (
   return (Frequency != 0) ? DivU64x64Remainder (MultU64x32 (Count, 1000), Frequency, NULL) : 0;
 }
 
-EFI_STATUS
-GetBoardInfo (
-  OUT BOARD_INFO  *Board
+STATIC
+VOID
+LogChip (
+  VOID
   )
 {
   CHIP_INFO_PROTOCOL      *ChipInfo;
   PLATFORM_INFO_PROTOCOL  *PlatformInfo;
-  SMEM_PROTOCOL           *Smem;
   PLATFORM_INFO           Platform;
-  UINT8                   *Item;
-  UINT32                  ItemSize;
-  EFI_STATUS              Status;
+  UINT32                  ChipId;
+  UINT32                  ChipVersion;
+  EFI_STATUS              ChipStatus;
+  EFI_STATUS              PlatformStatus;
+
+  ChipId      = 0;
+  ChipVersion = 0;
+  ZeroMem (&Platform, sizeof (Platform));
+  ChipStatus = gBS->LocateProtocol (&mChipInfoGuid, NULL, (VOID **)&ChipInfo);
+  if (!EFI_ERROR (ChipStatus)) {
+    ChipStatus = ChipInfo->GetChipId (ChipInfo, &ChipId);
+  }
+
+  if (!EFI_ERROR (ChipStatus)) {
+    ChipStatus = ChipInfo->GetChipVersion (ChipInfo, &ChipVersion);
+  }
+
+  PlatformStatus = gBS->LocateProtocol (&mPlatformInfoGuid, NULL, (VOID **)&PlatformInfo);
+  if (!EFI_ERROR (PlatformStatus)) {
+    PlatformStatus = PlatformInfo->GetPlatformInfo (PlatformInfo, &Platform);
+  }
+
+  Log (
+    "xrboot: chip 0x%x version 0x%x (%r), platform %u subtype %u version 0x%x (%r)\n",
+    ChipId,
+    ChipVersion,
+    ChipStatus,
+    Platform.Platform,
+    Platform.Subtype,
+    Platform.Version,
+    PlatformStatus
+    );
+}
+
+EFI_STATUS
+GetBoardRevision (
+  OUT UINT32  *Revision
+  )
+{
+  SMEM_PROTOCOL  *Smem;
+  UINT8          *Item;
+  UINT32         ItemSize;
+  EFI_STATUS     Status;
 
   if (mBoardStatus == EFI_NOT_STARTED) {
-    ZeroMem (&Platform, sizeof (Platform));
     Item     = NULL;
     ItemSize = 0;
-    Status   = gBS->LocateProtocol (&mChipInfoGuid, NULL, (VOID **)&ChipInfo);
-    if (!EFI_ERROR (Status)) {
-      Status = ChipInfo->GetChipId (ChipInfo, &mBoard.ChipId);
-    }
-
-    if (!EFI_ERROR (Status)) {
-      Status = ChipInfo->GetChipVersion (ChipInfo, &mBoard.ChipVersion);
-    }
-
-    if (!EFI_ERROR (Status)) {
-      Status = gBS->LocateProtocol (&mPlatformInfoGuid, NULL, (VOID **)&PlatformInfo);
-    }
-
-    if (!EFI_ERROR (Status)) {
-      Status = PlatformInfo->GetPlatformInfo (PlatformInfo, &Platform);
-    }
-
-    if (!EFI_ERROR (Status)) {
-      Status = gBS->LocateProtocol (&mSmemGuid, NULL, (VOID **)&Smem);
-    }
-
+    Status   = gBS->LocateProtocol (&mSmemGuid, NULL, (VOID **)&Smem);
     if (!EFI_ERROR (Status)) {
       Status = Smem->GetAddress (BOARD_INFO_ITEM, &ItemSize, (VOID **)&Item);
     }
@@ -302,22 +321,15 @@ GetBoardInfo (
     }
 
     if (!EFI_ERROR (Status)) {
-      mBoard.PlatformType = Platform.Platform;
-      mBoard.Revision     = Item[BOARD_REVISION_BYTE];
+      mBoardRevision = Item[BOARD_REVISION_BYTE];
     }
 
     mBoardStatus = Status;
-    Log (
-      "xrboot: chip 0x%x version 0x%x, platform %u, board revision %u: %r\n",
-      mBoard.ChipId,
-      mBoard.ChipVersion,
-      mBoard.PlatformType,
-      mBoard.Revision,
-      Status
-      );
+    LogChip ();
+    Log ("xrboot: board revision %u: %r\n", mBoardRevision, Status);
   }
 
-  CopyMem (Board, &mBoard, sizeof (*Board));
+  *Revision = mBoardRevision;
   return mBoardStatus;
 }
 

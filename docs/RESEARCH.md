@@ -602,17 +602,22 @@ node: `qcom,resource-manager-rpc@` and its `reg` hold message-queue
 capability IDs that change on every boot. Until history 15 our boots
 had the captured tree's stale ones.
 
-XrBoot builds the tree the same way (`DeviceTree.c`, `Overlay.c`)
-from a directory with the kernel build's base trees and overlays:
+Until 2026-11-18 XrBoot built the tree the same way from a directory
+with the kernel build's base trees and overlays (a `devicetree` key
+naming a directory). The 5.10 kernel now ships a complete tree per
+board revision, and XrBoot only applies Gunyah's overlays to the tree
+it is given (`DeviceTree.c`, `Overlay.c`,
+[XRBOOT_HACKS.md](XRBOOT_HACKS.md#device-tree)). What that flow
+established:
 
 - Choice: ABL scores every tree (`ReadDtbFindMatch`). A base must
   carry the chip's ID in `qcom,msm-id` (low 16 bits, bit 55); the
   exact SoC version beats a lower one, and of the lower ones the
-  highest wins (XrBoot breaks a full tie by the file name). An
+  highest wins (XrBoot broke a full tie by the file name). An
   overlay's `qcom,board-id` must have the platform type (PlatformInfo,
   38 here) in its low byte (bit 54), and its revision byte must not be
   above SMEM 135's; on a tie the higher revision wins
-  (`GetBoardMatchDtb`). XrBoot scores the same fields: ChipInfo
+  (`GetBoardMatchDtb`). XrBoot scored the same fields: ChipInfo
   `GetChipId` +0x18 and `GetChipVersion` +0x08, PlatformInfo
   `GetPlatformInfo` +0x08, SMEM `SmemGetAddr` +0x10 (no `This`).
   Foundry, PMIC, DDR size, OEM ID and the variant version also count
@@ -629,7 +634,9 @@ from a directory with the kernel build's base trees and overlays:
   differs in all three and puts new nodes first, and its flat
   searches made r22 take 2.8 s on the headset. `Overlay.c` parses the
   base and the overlays into nodes once, merges as libufdt does and
-  writes the tree once.
+  writes the tree once. Since the directory flow went it leaves the
+  root properties alone and drops a fragment with an unknown label
+  instead of failing.
 - Paths (`target-path`, `__symbols__` values, fixup locations) go
   through `ufdt_get_node_by_path_len` 0x56D90: names compare whole,
   unit address included; a path without a leading `/` starts with an
@@ -643,14 +650,14 @@ from a directory with the kernel build's base trees and overlays:
   the overlay right behind it at 0x804F2080 with 0xF80 bytes (the
   rest of the page) as its `linux_aarch64[0].dtbo_size`. ABL ignores
   the size; XrBoot skips an overlay whose header claims more.
-- With the headset's own `anorakp` and r22 the merge gives ABL's tree
+- With the headset's own `anorakp` and r22 the merge gave ABL's tree
   node for node and property for property, in the same order, but
   for this boot's resource manager IDs, `/memory` `reg` and what
-  XrBoot leaves out (`kaslr_region`, `/ddr-regions`).
-  With the kernel tree's pair the differences above remain (two
+  XrBoot left out (`kaslr_region`, `/ddr-regions`).
+  With the kernel tree's pair the differences above remained (two
   `qcom,iommu-group`, three phandles) plus the order of `qcom,vidc`
   and `qcom,cvp` in `/soc` and of `__symbols__`, which is the kernel
-  tree's own. All 48 pairs of the kernel build give libfdt's tree.
+  tree's own. All 48 pairs of the kernel build gave libfdt's tree.
 
 ABL's dynamic command-line options come from: `CcicCheckActive`
 (SEC CCIC protocol `BFAB1BE9-…`, +0x10, `(INT32 *Active)`), the sales
@@ -1030,13 +1037,11 @@ ABL's uH setup.
   entry's `devicetree` and its `options` as the command line, plus the
   panel, board and KeyMint options that the entry doesn't set
   ([XRBOOT_HACKS.md](XRBOOT_HACKS.md)), then `BootLinux`
-  (`EfiStub.c`). A `devicetree` file is used as it is (FDT magic and
-  size checked); a directory is assembled like ABL's tree from its
-  `.dtb` and `.dtbo` files ([ABL's device tree](#abls-device-tree)).
-  Any failure there fails the entry, a file in it that isn't a valid
-  tree too (header, size and the structure block, walked as
-  `Overlay.c` parses it): a damaged overlay must not leave the board's
-  tree to a lower revision. An option counts as set when the kernel
+  (`EfiStub.c`). The `devicetree` file (FDT magic and size checked)
+  first gets the entry's `devicetree-overlay` files, in their order:
+  a missing file, an unknown label or a missing target fails the
+  entry. Then it gets Gunyah's overlays, or stays as it is when they
+  can't be applied. An option counts as set when the kernel
   would read its key from the command line: XrBoot splits and
   reads it as `next_arg` does (a quoted value is one word, a leading
   quote is dropped, `-` and `_` alike in the key, nothing after `--`

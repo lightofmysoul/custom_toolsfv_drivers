@@ -219,7 +219,7 @@ ReadDtb (
 
   Status = ReadFile (Root, Name, Dtb, DtbSize);
   if (!EFI_ERROR (Status) &&
-      ((*DtbSize < 8) || (SwapBytes32 (ReadUnaligned32 ((UINT32 *)*Dtb)) != FDT_MAGIC) ||
+      ((*DtbSize < sizeof (FDT_HEADER)) || (SwapBytes32 (ReadUnaligned32 ((UINT32 *)*Dtb)) != FDT_MAGIC) ||
        (SwapBytes32 (ReadUnaligned32 ((UINT32 *)(*Dtb + 4))) > *DtbSize)))
   {
     gBS->FreePool (*Dtb);

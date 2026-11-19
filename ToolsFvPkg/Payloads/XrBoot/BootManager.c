@@ -8,6 +8,7 @@
 #define ARCHITECTURE      "aa64"
 #define MAX_ENTRIES       32
 #define MAX_INITRDS       4
+#define MAX_OVERLAYS      8
 #define MAX_ID            256
 #define MAX_PATH          128
 #define MAX_TEXT          96
@@ -28,6 +29,8 @@ typedef struct {
   CHAR16     Initrd[MAX_INITRDS][MAX_PATH];
   UINTN      InitrdCount;
   CHAR16     Devicetree[MAX_PATH];
+  CHAR16     Overlay[MAX_OVERLAYS][MAX_PATH];
+  UINTN      OverlayCount;
   CHAR16     Uki[MAX_PATH];
   CHAR16     Efi[MAX_PATH];
   CHAR8      Options[MAX_COMMAND_LINE];
@@ -248,6 +251,39 @@ AppendOptions (
 }
 
 STATIC
+BOOLEAN
+AddOverlays (
+  IN OUT BOOT_ENTRY  *Entry,
+  IN     CHAR8       *Value
+  )
+{
+  CHAR8    *End;
+  BOOLEAN  Last;
+
+  for ( ; ; ) {
+    while (IsSpace (*Value)) {
+      Value++;
+    }
+
+    if (*Value == '\0') {
+      return TRUE;
+    }
+
+    for (End = Value; (*End != '\0') && !IsSpace (*End); End++) {
+    }
+
+    Last = (*End == '\0');
+    *End = '\0';
+    if ((Entry->OverlayCount == MAX_OVERLAYS) || !CopyPath (Entry->Overlay[Entry->OverlayCount], Value)) {
+      return FALSE;
+    }
+
+    Entry->OverlayCount++;
+    Value = Last ? End : End + 1;
+  }
+}
+
+STATIC
 EFI_STATUS
 ParseEntry (
   IN     CHAR8       *Text,
@@ -280,6 +316,8 @@ ParseEntry (
       Entry->InitrdCount += Valid ? 1 : 0;
     } else if (AsciiStrCmp (Key, "devicetree") == 0) {
       Valid = CopyPath (Entry->Devicetree, Value);
+    } else if (AsciiStrCmp (Key, "devicetree-overlay") == 0) {
+      Valid = AddOverlays (Entry, Value);
     } else if (AsciiStrCmp (Key, "uki") == 0) {
       Valid = CopyPath (Entry->Uki, Value);
     } else if (AsciiStrCmp (Key, "efi") == 0) {
@@ -304,6 +342,11 @@ ParseEntry (
 
   if ((Entry->Linux[0] != L'\0') && (Entry->Devicetree[0] == L'\0')) {
     Log ("xrboot: entry %a: needs devicetree\n", Entry->Id);
+    return EFI_UNSUPPORTED;
+  }
+
+  if ((Entry->OverlayCount > 0) && (Entry->Devicetree[0] == L'\0')) {
+    Log ("xrboot: entry %a: devicetree-overlay needs devicetree\n", Entry->Id);
     return EFI_UNSUPPORTED;
   }
 
@@ -840,6 +883,43 @@ LoaderFilePath (
 
 STATIC
 EFI_STATUS
+ReadDeviceTree (
+  IN  EFI_FILE_PROTOCOL  *Root,
+  IN  BOOT_ENTRY         *Entry,
+  OUT UINT8              **Dtb,
+  OUT UINTN              *DtbSize
+  )
+{
+  UINT8       *Overlays[MAX_OVERLAYS];
+  UINTN       Size;
+  UINTN       Count;
+  EFI_STATUS  Status;
+
+  Status = EFI_SUCCESS;
+  for (Count = 0; Count < Entry->OverlayCount; Count++) {
+    Status = ReadDtb (Root, Entry->Overlay[Count], &Overlays[Count], &Size);
+    if (EFI_ERROR (Status)) {
+      Log ("xrboot: entry %a: %s: %r\n", Entry->Id, Entry->Overlay[Count], Status);
+      break;
+    }
+  }
+
+  if (!EFI_ERROR (Status)) {
+    Status = LoadDeviceTree (Root, Entry->Devicetree, Overlays, Count, Dtb, DtbSize);
+    if (EFI_ERROR (Status)) {
+      Log ("xrboot: entry %a: %s: %r\n", Entry->Id, Entry->Devicetree, Status);
+    }
+  }
+
+  while (Count > 0) {
+    gBS->FreePool (Overlays[--Count]);
+  }
+
+  return Status;
+}
+
+STATIC
+EFI_STATUS
 StartLinuxEntry (
   IN EFI_HANDLE         ImageHandle,
   IN EFI_FILE_PROTOCOL  *Root,
@@ -872,10 +952,16 @@ StartLinuxEntry (
     goto FreeKernel;
   }
 
-  Status = (Image == Entry->Uki) ? CreateBoardDeviceTree (&Dtb, &DtbSize) :
-           LoadDeviceTree (Root, Entry->Devicetree, &Dtb, &DtbSize);
+  if (Image == Entry->Uki) {
+    Status = CreateBoardDeviceTree (&Dtb, &DtbSize);
+    if (EFI_ERROR (Status)) {
+      Log ("xrboot: entry %a: board device tree: %r\n", Entry->Id, Status);
+    }
+  } else {
+    Status = ReadDeviceTree (Root, Entry, &Dtb, &DtbSize);
+  }
+
   if (EFI_ERROR (Status)) {
-    Log ("xrboot: entry %a: %s: %r\n", Entry->Id, (Image == Entry->Uki) ? L"board device tree" : Entry->Devicetree, Status);
     goto FreeKernel;
   }
 

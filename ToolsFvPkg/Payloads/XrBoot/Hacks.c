@@ -2,25 +2,11 @@
 
 #define PANEL_VARIABLE     L"DisplayPanelConfiguration"
 #define MAX_PANEL_TEXT     256
-#define SPLASH_VARIABLE    L"DisplaySplashBufferInfo"
-#define SPLASH_NODE        "/reserved-memory/splash_region"
-#define UH_HEAP_BASE       0xB0200000
-#define UH_HEAP_SIZE       0x40000
-#define UH_GUEST_BASE      0xB1000000
-#define UH_GUEST_SIZE      0x1E00000
 #define PARAM_PARTITION    L"param"
 #define SALES_CODE_REGION  SIZE_1MB
 #define SALES_CODE_OFFSET  0x1D0
 #define SALES_CODE_SIZE    4
 #define MAX_BOARD_OPTION   64
-#define DDR_DETAILS_SIZE   0xD8
-#define DDR_INFO_MIN_MAJOR 5
-
-typedef struct {
-  UINT32    Version;
-  UINT32    FrameAddress;
-  UINT32    FrameSize;
-} SPLASH_BUFFER_INFO;
 
 typedef
 EFI_STATUS
@@ -34,28 +20,6 @@ typedef struct {
   SEC_CCIC_CHECK_ACTIVE    CheckActive;
 } SEC_CCIC_PROTOCOL;
 
-typedef union {
-  struct {
-    UINT8    ManufacturerId;
-    UINT8    DeviceType;
-  }         Header;
-  UINT64    Raw[DDR_DETAILS_SIZE / sizeof (UINT64)];
-} DDR_DETAILS;
-
-typedef struct _DDR_INFO_PROTOCOL DDR_INFO_PROTOCOL;
-
-typedef
-EFI_STATUS
-(EFIAPI *DDR_INFO_GET_DETAILS)(
-  IN  DDR_INFO_PROTOCOL  *This,
-  OUT DDR_DETAILS        *Details
-  );
-
-struct _DDR_INFO_PROTOCOL {
-  UINT64                  Revision;
-  DDR_INFO_GET_DETAILS    GetDetails;
-};
-
 typedef struct {
   CONST CHAR8    *Text;
   UINTN          Length;
@@ -66,7 +30,6 @@ typedef struct {
 
 STATIC EFI_GUID  mQcomTokenSpaceGuid = QCOM_TOKEN_SPACE_GUID;
 STATIC EFI_GUID  mSecCcicGuid        = SEC_CCIC_PROTOCOL_GUID;
-STATIC EFI_GUID  mDdrInfoGuid        = DDR_INFO_PROTOCOL_GUID;
 
 STATIC
 BOOLEAN
@@ -339,7 +302,7 @@ AddBoardOptions (
   IN     UINTN  Size
   )
 {
-  BOARD_INFO  Board;
+  UINT32      Revision;
   INT32       Active;
   CHAR8       SalesCode[SALES_CODE_SIZE + 1];
   CHAR8       Option[MAX_BOARD_OPTION];
@@ -353,9 +316,9 @@ AddBoardOptions (
   Added       = 0;
   Kept        = 0;
   Room        = TRUE;
-  BoardStatus = GetBoardInfo (&Board);
+  BoardStatus = GetBoardRevision (&Revision);
   if (!EFI_ERROR (BoardStatus)) {
-    AsciiSPrint (Option, sizeof (Option), "sec_qc_hw_param.revision=%u", Board.Revision);
+    AsciiSPrint (Option, sizeof (Option), "sec_qc_hw_param.revision=%u", Revision);
     Room = AddOption (CommandLine, Size, Option, &Added, &Kept);
   }
 
@@ -409,118 +372,4 @@ AddKeyMintOptions (
 
   Log ("xrboot: KeyMint levels: %a\n", (Added != 0) ? "added" : "already in the entry");
   return EFI_SUCCESS;
-}
-
-STATIC
-INT32
-AddReservedRegion (
-  IN OUT VOID         *Fdt,
-  IN     CONST CHAR8  *Name,
-  IN     UINT64       Base,
-  IN     UINT64       Size
-  )
-{
-  UINT64  Reg[2];
-  INT32   Node;
-
-  Node = FdtPathOffset (Fdt, "/reserved-memory");
-  if (Node >= 0) {
-    Node = FdtAddSubnode (Fdt, Node, Name);
-  }
-
-  if (Node == -FDT_ERR_EXISTS) {
-    return 0;
-  }
-
-  if (Node < 0) {
-    return Node;
-  }
-
-  Reg[0] = CpuToFdt64 (Base);
-  Reg[1] = CpuToFdt64 (Size);
-  return FdtSetProp (Fdt, Node, "reg", Reg, sizeof (Reg));
-}
-
-INT32
-AddUhRegions (
-  IN OUT VOID  *Fdt
-  )
-{
-  INT32  Error;
-
-  Error = AddReservedRegion (Fdt, "uh_heap_region", UH_HEAP_BASE, UH_HEAP_SIZE);
-  return (Error != 0) ? Error : AddReservedRegion (Fdt, "uh_guest_region", UH_GUEST_BASE, UH_GUEST_SIZE);
-}
-
-VOID
-UpdateSplashRegion (
-  IN OUT VOID  *Fdt
-  )
-{
-  SPLASH_BUFFER_INFO  Info;
-  UINTN               Size;
-  CONST UINT32        *Reg;
-  UINT32              NewReg[4];
-  INT32               Node;
-  INT32               Length;
-  INT32               Error;
-  EFI_STATUS          Status;
-
-  Size   = sizeof (Info);
-  Status = gRT->GetVariable (SPLASH_VARIABLE, &mQcomTokenSpaceGuid, NULL, &Size, &Info);
-  if (!EFI_ERROR (Status) && (Size != sizeof (Info))) {
-    Status = EFI_BAD_BUFFER_SIZE;
-  }
-
-  Node = FdtPathOffset (Fdt, SPLASH_NODE);
-  Reg  = (Node >= 0) ? FdtGetProp (Fdt, Node, "reg", &Length) : NULL;
-  if (EFI_ERROR (Status) || (Reg == NULL) || (Length != sizeof (NewReg))) {
-    Log ("xrboot: %s: %r, %a: %a\n", SPLASH_VARIABLE, Status, SPLASH_NODE, (Reg == NULL) ? "not found" : "found");
-    return;
-  }
-
-  NewReg[0] = Reg[0];
-  NewReg[1] = CpuToFdt32 (Info.FrameAddress);
-  NewReg[2] = Reg[2];
-  NewReg[3] = CpuToFdt32 (Info.FrameSize);
-  Error     = FdtSetProp (Fdt, Node, "reg", NewReg, sizeof (NewReg));
-  Log (
-    "xrboot: splash region 0x%x, 0x%x bytes: %a\n",
-    Info.FrameAddress,
-    Info.FrameSize,
-    (Error == 0) ? "set" : FdtStrerror (Error)
-    );
-}
-
-VOID
-AddDdrDeviceType (
-  IN OUT VOID  *Fdt
-  )
-{
-  DDR_INFO_PROTOCOL  *DdrInfo;
-  DDR_DETAILS        Details;
-  UINT32             DeviceType;
-  INT32              Node;
-  INT32              Error;
-  EFI_STATUS         Status;
-
-  Status = gBS->LocateProtocol (&mDdrInfoGuid, NULL, (VOID **)&DdrInfo);
-  if (!EFI_ERROR (Status) && ((DdrInfo->Revision >> 16) < DDR_INFO_MIN_MAJOR)) {
-    Status = EFI_UNSUPPORTED;
-  }
-
-  if (!EFI_ERROR (Status)) {
-    ZeroMem (&Details, sizeof (Details));
-    Status = DdrInfo->GetDetails (DdrInfo, &Details);
-  }
-
-  if (EFI_ERROR (Status)) {
-    Log ("xrboot: DDR details: %r, no ddr_device_type\n", Status);
-    return;
-  }
-
-  DeviceType = CpuToFdt32 (Details.Header.DeviceType);
-  Node       = FdtPathOffset (Fdt, "/memory");
-  Error      = (Node >= 0) ? FdtSetProp (Fdt, Node, "ddr_device_type", &DeviceType, sizeof (DeviceType)) : Node;
-  Log ("xrboot: DDR type %u: %a\n", Details.Header.DeviceType, (Error == 0) ? "set" : FdtStrerror (Error));
 }

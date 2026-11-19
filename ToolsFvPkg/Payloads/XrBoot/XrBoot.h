@@ -57,9 +57,6 @@
 #define SEC_CCIC_PROTOCOL_GUID \
   { 0xBFAB1BE9, 0x653F, 0x4624, { 0xAE, 0x2D, 0x7B, 0x7F, 0x00, 0xCC, 0x91, 0xF3 } }
 
-#define DDR_INFO_PROTOCOL_GUID \
-  { 0x1A7C0EB8, 0x5646, 0x45F7, { 0xAB, 0x20, 0xEA, 0xE5, 0xDA, 0x46, 0x40, 0xA2 } }
-
 #define FDT_MAGIC           0xD00DFEED
 #define KM_DIGEST_SIZE      32
 #define SHA256_DIGEST_SIZE  32
@@ -89,13 +86,6 @@ typedef struct {
   UINT64    Base;
   UINT64    AvailableLength;
 } RAM_PARTITION_ENTRY;
-
-typedef struct {
-  UINT32    ChipId;
-  UINT32    ChipVersion;
-  UINT32    PlatformType;
-  UINT32    Revision;
-} BOARD_INFO;
 
 typedef struct {
   CONST VOID    *Data;
@@ -292,8 +282,8 @@ GetMilliseconds (
   );
 
 EFI_STATUS
-GetBoardInfo (
-  OUT BOARD_INFO  *Board
+GetBoardRevision (
+  OUT UINT32  *Revision
   );
 
 EFI_STATUS
@@ -367,6 +357,8 @@ EFI_STATUS
 LoadDeviceTree (
   IN  EFI_FILE_PROTOCOL  *Root,
   IN  CHAR16             *Path,
+  IN  UINT8              **Overlays,
+  IN  UINTN              OverlayCount,
   OUT UINT8              **Dtb,
   OUT UINTN              *DtbSize
   );
@@ -384,17 +376,11 @@ CreateBoardDeviceTree (
   );
 
 EFI_STATUS
-CheckTree (
-  IN UINT8  *Blob
-  );
-
-EFI_STATUS
 ApplyOverlays (
   IN  UINT8    *Base,
   IN  UINT8    **Overlays,
   IN  UINTN    Count,
-  IN  UINTN    ExtraSpace,
-  IN  BOOLEAN  SkipUnresolved,
+  IN  BOOLEAN  Strict,
   OUT UINT8    **Fdt,
   OUT UINTN    *BufferSize
   );
@@ -434,21 +420,6 @@ AddKeyMintOptions (
   IN OUT CHAR8          *CommandLine,
   IN     UINTN          Size,
   IN     CONST KM_ROOT  *Root OPTIONAL
-  );
-
-INT32
-AddUhRegions (
-  IN OUT VOID  *Fdt
-  );
-
-VOID
-UpdateSplashRegion (
-  IN OUT VOID  *Fdt
-  );
-
-VOID
-AddDdrDeviceType (
-  IN OUT VOID  *Fdt
   );
 
 EFI_STATUS
