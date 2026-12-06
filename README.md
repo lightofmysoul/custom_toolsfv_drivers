@@ -44,12 +44,12 @@ Add new modules to `ToolsFvPkg/ToolsFvPkg.dsc`.
 
 ## Build
 
-Requirements: LLVM 23 (clang, lld and the LLVM tools), Python 3,
+Requirements: LLVM 22 or newer (clang, lld and the LLVM tools), Python 3,
 `make` and `git`. Set `CLANGDWARF_BIN` if LLVM is not in
 `/usr/lib/llvm/23/bin/`.
 
 ```
-git submodule update --init tools/edk2 tools/musl tools/dosfstools
+git submodule update --init --depth 1 tools/edk2 tools/musl tools/dosfstools
 git -C tools/edk2 submodule update --init --depth 1 \
     BaseTools/Source/C/BrotliCompress/brotli \
     MdePkg/Library/BaseFdtLib/libfdt \
