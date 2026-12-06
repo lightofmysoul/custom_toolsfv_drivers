@@ -7,6 +7,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-26.04
+    permissions:
+      contents: write
     env:
       CLANGDWARF_BIN: /usr/lib/llvm-22/bin/
     steps:
@@ -38,3 +40,10 @@ jobs:
             build/toolsfv_launcher.img
             build/edk2/RELEASE_CLANGDWARF/AARCH64/*.efi
           if-no-files-found: error
+      - name: Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" build/xrboot --verify-tag \
+            --notes "See [XrBoot]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/XrBoot.md#installation) for how to install and use it."
