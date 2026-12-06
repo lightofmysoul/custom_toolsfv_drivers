@@ -24,6 +24,7 @@
 #define LAUNCHER_BOOTS      3
 
 #define PAYLOAD             "payload.efi"
+#define VERSION_SIZE        12
 #define FREE_RESERVE        (64u << 10)
 
 #define LOADER_LABEL        "XRBOOT"
@@ -109,6 +110,7 @@ struct payload {
   uint64_t  size;
   uint32_t  crc32;
   char      sha256[65];
+  char      version[VERSION_SIZE];
 };
 
 struct state {
@@ -217,6 +219,7 @@ void quest_patch (const uint8_t *old, uint8_t *patched, const uint32_t fields[QU
 const char *quest_state (const uint8_t *block);
 const char *quest_text (const uint8_t *block);
 bool has_fv (const uint8_t *toolsfv, size_t size);
+void payload_version (const uint8_t *data, size_t size, char version[VERSION_SIZE]);
 
 const char *firmware_text (const struct state *state);
 const char *toolsfv_text (enum toolsfv_kind kind);

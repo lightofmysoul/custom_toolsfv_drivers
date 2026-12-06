@@ -424,11 +424,60 @@ test_files (void)
   unlink (path);
 }
 
+static void
+pe_image (uint8_t image[0x100], uint32_t pe, uint32_t major, uint32_t minor)
+{
+  memset (image, 0, 0x100);
+  memcpy (image, "MZ", 2);
+  put32 (image + 0x3C, pe);
+  memcpy (image + pe, "PE", 2);
+  put16 (image + pe + 68, major);
+  put16 (image + pe + 70, minor);
+}
+
+static bool
+version_is (const uint8_t *image, size_t size, const char *expected)
+{
+  uint8_t  *copy = malloc (size ? size : 1);
+  char     version[VERSION_SIZE];
+
+  memcpy (copy, image, size);
+  payload_version (copy, size, version);
+  free (copy);
+  return strcmp (version, expected) == 0;
+}
+
+static void
+test_version (void)
+{
+  uint8_t  image[0x100];
+
+  pe_image (image, 0x80, 1, 0);
+  check (version_is (image, sizeof (image), "1.0"), "image version 1.0");
+  pe_image (image, 0x80, 65535, 65535);
+  check (version_is (image, sizeof (image), "65535.65535"), "largest image version");
+  pe_image (image, 0x80, 0, 0);
+  check (version_is (image, sizeof (image), ""), "image version 0.0 is none");
+  pe_image (image, 0x80, 0, 9);
+  check (version_is (image, 0x80 + 72, "0.9"), "image version at the end");
+  check (version_is (image, 0x80 + 71, ""), "image cut inside its version");
+  check (version_is (image, 0x3F, "") && version_is (image, 0, ""), "image shorter than a DOS header");
+  image[0x81] = 'F';
+  check (version_is (image, sizeof (image), ""), "no PE signature");
+  pe_image (image, 0x80, 0, 9);
+  image[1] = 'M';
+  check (version_is (image, sizeof (image), ""), "no MZ signature");
+  pe_image (image, 0x80, 0, 9);
+  put32 (image + 0x3C, 0xFFFFFFFF);
+  check (version_is (image, sizeof (image), ""), "PE header past the end");
+}
+
 int
 main (void)
 {
   test_hashes ();
   test_quest ();
+  test_version ();
   test_fat ();
   test_root ();
   test_files ();

@@ -129,9 +129,11 @@ usage (int status)
 {
   char  launcher[65];
   char  payload[65];
+  char  version[VERSION_SIZE];
 
   sha256_hex (toolsfv_image, sizeof (toolsfv_image), launcher);
   sha256_hex (payload_image, sizeof (payload_image), payload);
+  payload_version (payload_image, sizeof (payload_image), version);
   fprintf (status ? stderr : stdout,
            "usage: xrboot ACTION [-y] [--dry-run]\n"
            "\n"
@@ -156,7 +158,7 @@ usage (int status)
            "\n"
            "tested firmware    %s\n"
            "toolsfv launcher   sha256 %s\n"
-           "XrBoot bootloader  sha256 %s\n", FIRMWARE, launcher, payload);
+           "XrBoot bootloader  %s, sha256 %s\n", FIRMWARE, launcher, version, payload);
   exit (status);
 }
 

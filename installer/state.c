@@ -28,14 +28,20 @@ payload_text (const struct payload *payload)
   static char  texts[2][256];
   static int   next;
   char         *text = texts[next++ % 2];
+  char         name[64] = "";
 
   if (!payload->present) {
     return "none";
   }
 
-  snprintf (text, sizeof (texts[0]), "%s%llu bytes, sha256 %s, crc32 0x%08X",
-            payload->embedded ? "XrBoot of this xrboot, " : "", (long long unsigned)payload->size, payload->sha256,
-            payload->crc32);
+  if (payload->embedded) {
+    snprintf (name, sizeof (name), "XrBoot %s of this xrboot, ", payload->version);
+  } else if (payload->version[0] != '\0') {
+    snprintf (name, sizeof (name), "version %s, ", payload->version);
+  }
+
+  snprintf (text, sizeof (texts[0]), "%s%llu bytes, sha256 %s, crc32 0x%08X", name,
+            (long long unsigned)payload->size, payload->sha256, payload->crc32);
   return text;
 }
 
@@ -49,6 +55,7 @@ payload_of (const uint8_t *data, size_t size, struct payload *payload)
     payload->size     = size;
     payload->crc32    = crc32 (0, data, size);
     sha256_hex (data, size, payload->sha256);
+    payload_version (data, size, payload->version);
   }
 }
 
@@ -78,6 +85,10 @@ read_payload (const char *directory, struct payload *payload)
 
     if (got < 0) {
       break;
+    }
+
+    if (payload->size == 0) {
+      payload_version (chunk, (size_t)got, payload->version);
     }
 
     payload->embedded = payload->embedded && (payload->size + (size_t)got <= payload_image_size) &&
@@ -368,6 +379,7 @@ void
 show_state (const struct state *state)
 {
   const char  *quest = quest_state (state->quest);
+  char        version[VERSION_SIZE];
   char        expected[65];
   char        hex[65];
 
@@ -383,10 +395,13 @@ show_state (const struct state *state)
   }
 
   sha256_hex (payload_image, payload_image_size, expected);
+  payload_version (payload_image, payload_image_size, version);
   if (state->payload.embedded) {
-    show ("XrBoot bootloader", "OK");
+    show ("XrBoot bootloader", "OK (%s)", version);
   } else if (!state->payload.present) {
     show ("XrBoot bootloader", "NOT INSTALLED");
+  } else if ((state->payload.version[0] != '\0') && (strcmp (state->payload.version, version) != 0)) {
+    show ("XrBoot bootloader", "OTHER VERSION (current %s, expected %s)", state->payload.version, version);
   } else {
     show ("XrBoot bootloader", "BAD CHECKSUM (current %.16s, expected %.16s)", state->payload.sha256, expected);
   }

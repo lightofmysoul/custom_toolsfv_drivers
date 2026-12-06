@@ -61,9 +61,23 @@ def status(out):
     return found
 
 
-def ok_status(xrboot):
-    return {"firmware version": "OK", "toolsfv launcher": "OK", "XrBoot bootloader": "OK",
+def ok_status(xrboot, version):
+    return {"firmware version": "OK", "toolsfv launcher": "OK", "XrBoot bootloader": f"OK ({version})",
             "XRBOOT partition": f"OK ({xrboot})", "quest": "OK"}
+
+
+def version_offset(image):
+    return int.from_bytes(image[0x3C:0x40], "little") + 68
+
+
+def image_version(image):
+    offset = version_offset(image)
+    return ".".join(str(int.from_bytes(image[at:at + 2], "little")) for at in (offset, offset + 2))
+
+
+def with_version(image, major, minor):
+    offset = version_offset(image)
+    return image[:offset] + major.to_bytes(2, "little") + minor.to_bytes(2, "little") + image[offset + 4:]
 
 
 def bad_checksum(current, expected):
@@ -247,6 +261,9 @@ def main():
                          "original_logfs.img other_uefi.elf")
     binary, launcher, payload, stock_toolsfv, stock_logfs, other_uefi = (pathlib.Path(arg).read_bytes()
                                                                           for arg in sys.argv[1:])
+    version = image_version(payload)
+    if version == "0.0":
+        raise SystemExit(f"{sys.argv[3]} has no version")
     os.unshare(os.CLONE_NEWNS)
     subprocess.run(["mount", "--make-rprivate", "/"], check=True)
     for line in reversed(pathlib.Path("/proc/self/mountinfo").read_text().splitlines()):
@@ -315,8 +332,9 @@ def main():
         code, out = rig.run("--bogus")
         expect("unknown option refused", code == 2 and "usage: xrboot" in out, out)
         code, out = rig.run("--help")
-        expect("help shows the embedded checksums", code == 0 and f"toolsfv launcher   sha256 {sha256(launcher)}" in out
-               and f"XrBoot bootloader  sha256 {sha256(payload)}" in out, out)
+        expect("help shows the embedded checksums and the XrBoot version", code == 0
+               and f"toolsfv launcher   sha256 {sha256(launcher)}" in out
+               and f"XrBoot bootloader  {version}, sha256 {sha256(payload)}" in out, out)
         damaged = bytearray(binary)
         damaged[len(damaged) // 2] ^= 1
         for name, data, message in (("damaged", bytes(damaged), "xrboot is damaged"),
@@ -342,7 +360,7 @@ def main():
         expect("check lists the install", code == 0 and all(line in out for line in (
             "blank -> FAT16 labelled XRBOOT", f"XRBOOT {rig.loops['pad']}: loader/loader.conf created",
             "toolsfv: no firmware volume, QcomBds mounts nothing -> the launcher of this xrboot",
-            "payload.efi: none -> XrBoot of this xrboot", "quest_param: disarmed -> armed, 1 quest boot",
+            f"payload.efi: none -> XrBoot {version} of this xrboot", "quest_param: disarmed -> armed, 1 quest boot",
             "check passed")) and not rig.changed(factory), out)
         code, out = rig.run("--install")
         expect("install without a terminal writes nothing",
@@ -366,7 +384,8 @@ def main():
             "toolsfv: no firmware volume, QcomBds mounts nothing -> zeros"] and not rig.changed(factory), out)
 
         code, out = rig.answer("y\n", "--install")
-        expect("install answered y", code == 0 and status(out.split("now:")[-1]) == ok_status(rig.loops["pad"]), out)
+        expect("install answered y",
+               code == 0 and status(out.split("now:")[-1]) == ok_status(rig.loops["pad"], version), out)
         check_installed("install from the factory state")
         expect("install leaves param and uefi alone", not {"param", "uefi"} & set(rig.changed(factory)))
         installed = rig.snapshot()
@@ -375,7 +394,7 @@ def main():
             expect(f"{action} after install: nothing to do",
                    code == 0 and "nothing to do" in out and not rig.changed(installed), out)
         code, out = rig.run("--status")
-        expect("status after install", code == 0 and status(out) == ok_status(rig.loops["pad"]), out)
+        expect("status after install", code == 0 and status(out) == ok_status(rig.loops["pad"], version), out)
 
         for quest, copy in ((armed(3), armed(3)), (armed(2), armed(3)), (armed(1), DISARMED), (armed(3), CONSUMED)):
             rig.set_quest(quest)
@@ -455,14 +474,25 @@ def main():
         expect("--toolsfv again: nothing to do", code == 0 and "nothing to do" in out, out)
 
         old = os.urandom(150000)
-        with rig.mounted("logfs", writable=True) as root:
-            (root / "payload.efi").write_bytes(old)
+        other_version = f"OTHER VERSION (current 0.9, expected {version})"
+        other_bytes = payload[:-1] + bytes([payload[-1] ^ 0xFF])
         rig.set_quest(armed(3))
-        code, out = rig.run("--status")
-        expect("status of another payload",
-               code == 0 and status(out)["XrBoot bootloader"] == bad_checksum(old, payload), out)
+        for name, data, shown, text in (
+                ("XrBoot of another version", with_version(payload, 0, 9), other_version, "version 0.9, "),
+                ("XrBoot with other bytes", other_bytes, bad_checksum(other_bytes, payload), f"version {version}, "),
+                ("another payload", old, bad_checksum(old, payload), "")):
+            with rig.mounted("logfs", writable=True) as root:
+                (root / "payload.efi").write_bytes(data)
+            code, out = rig.run("--status")
+            expect(f"status of {name}", code == 0 and status(out)["XrBoot bootloader"] == shown, out)
+            code, out = rig.run("--check")
+            expect(f"check over {name}", code == 0
+                   and f"payload.efi: {text}{len(data)} bytes, sha256 {sha256(data)}" in out
+                   and f"-> XrBoot {version} of this xrboot, {len(payload)} bytes, sha256 {sha256(payload)}" in out,
+                   out)
         code, out = rig.run("--install", "-y")
-        expect("install over another armed payload replaces it", code == 0 and "-> XrBoot of this xrboot" in out
+        expect("install over another armed payload replaces it", code == 0
+               and f"-> XrBoot {version} of this xrboot" in out
                and "armed, 3 quest boots -> armed, 1 quest boot" in out, out)
         check_installed("payload replaced")
 
@@ -475,9 +505,9 @@ def main():
                "payload.efi is missing: run --payload or --install first" in out and not rig.changed(before), out)
         code, out = rig.run("--payload", "-y")
         expect("--payload writes only payload.efi", code == 0 and [line.split(",")[0] for line in changes(out)] ==
-               ["logfs:\\payload.efi: none -> XrBoot of this xrboot"]
+               [f"logfs:\\payload.efi: none -> XrBoot {version} of this xrboot"]
                and rig.changed(before) == ["logfs"] and rig.files("logfs").get("payload.efi") == payload
-               and fields(rig.quest()) == DISARMED and status(out)["XrBoot bootloader"] == "OK"
+               and fields(rig.quest()) == DISARMED and status(out)["XrBoot bootloader"] == f"OK ({version})"
                and status(out)["quest"] == "NOT ARMED", out)
         code, out = rig.run("--payload", "-y")
         expect("--payload again: nothing to do", code == 0 and "nothing to do" in out, out)
@@ -673,7 +703,7 @@ def main():
         before = rig.snapshot()
         code, out = rig.run("--uninstall", "-y")
         expect("uninstall", code == 0 and all(line in out for line in (
-            "payload.efi: XrBoot of this xrboot", "-> removed", "armed, 3 quest boots -> disarmed",
+            f"payload.efi: XrBoot {version} of this xrboot", "-> removed", "armed, 3 quest boots -> disarmed",
             "toolsfv: the launcher of this xrboot -> zeros")) and status(out.split("now:")[-1]) == {
             "firmware version": "OK", "toolsfv launcher": "NOT INSTALLED", "XrBoot bootloader": "NOT INSTALLED",
             "XRBOOT partition": f"OK ({rig.loops['pad']})", "quest": "NOT ARMED"}, out)

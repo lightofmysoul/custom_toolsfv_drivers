@@ -3,6 +3,9 @@
 
 #include "xrboot.h"
 
+#define PE_POINTER        0x3C
+#define PE_IMAGE_VERSION  (24 + 44)
+
 static const uint32_t     field_offsets[QUEST_FIELDS] = { 0x00, 0x28, 0x30, 0x34, 0x38, 0x3C, 0xE8 };
 static const char *const  field_names[QUEST_FIELDS] = {
   "Version", "CurrStep", "HlosRemainedCount", "QuefiRemainedCount", "SuefiRemainedCount",
@@ -108,4 +111,26 @@ bool
 has_fv (const uint8_t *toolsfv, size_t size)
 {
   return (size >= 0x2C) && (memcmp (toolsfv + 0x28, "_FVH", 4) == 0);
+}
+
+void
+payload_version (const uint8_t *data, size_t size, char version[VERSION_SIZE])
+{
+  uint32_t  pe;
+  uint32_t  fields;
+
+  version[0] = '\0';
+  if ((size < PE_POINTER + 4) || (memcmp (data, "MZ", 2) != 0)) {
+    return;
+  }
+
+  pe = le32 (data + PE_POINTER);
+  if ((pe > size) || (size - pe < PE_IMAGE_VERSION + 4) || (memcmp (data + pe, "PE\0\0", 4) != 0)) {
+    return;
+  }
+
+  fields = le32 (data + pe + PE_IMAGE_VERSION);
+  if (fields != 0) {
+    snprintf (version, VERSION_SIZE, "%u.%u", fields & 0xFFFF, fields >> 16);
+  }
 }
