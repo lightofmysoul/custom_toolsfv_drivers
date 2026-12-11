@@ -3,6 +3,8 @@
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -18,6 +20,19 @@ static const char *const  action_names[] = {
 
 static uint8_t        zeros[TOOLSFV_SIZE];
 static char           note[MAX_NOTE];
+
+static const char *
+pad_text (enum loader_kind kind)
+{
+  switch (kind) {
+    case LOADER_UNFINISHED:
+      return "unfinished format";
+    case LOADER_NOT_EMPTY:
+      return "not empty, its data is erased";
+    default:
+      return "blank";
+  }
+}
 
 static void
 plan_payload (const struct state *state, struct plan *plan)
@@ -83,7 +98,13 @@ plan_changes (enum action action, const struct state *state, struct plan *plan)
       fail ("%s partition: %s", LOADER_LABEL, state->loader_text);
     }
 
-    plan->format      = (state->loader == LOADER_BLANK) || (state->loader == LOADER_UNFINISHED);
+    if (install && (state->loader == LOADER_NOT_EMPTY)) {
+      fail ("%s partition: %s: run --make-xrboot first, it erases the partition and formats it", LOADER_LABEL,
+            state->loader_text);
+    }
+
+    plan->format      = (state->loader == LOADER_BLANK) || (state->loader == LOADER_UNFINISHED) ||
+                        (state->loader == LOADER_NOT_EMPTY);
     plan->loader_conf = state->loader != LOADER_READY;
   }
 
@@ -122,8 +143,7 @@ plan_changes (enum action action, const struct state *state, struct plan *plan)
   plan->erase = (action == ACTION_UNINSTALL) && (memcmp (state->toolsfv, zeros, TOOLSFV_SIZE) != 0);
 
   if (plan->format) {
-    printf ("change: %s: %s -> FAT16 labelled %s\n", partitions[LOADER].path,
-            state->loader == LOADER_UNFINISHED ? "unfinished format" : "blank", LOADER_LABEL);
+    printf ("change: %s: %s -> FAT16 labelled %s\n", partitions[LOADER].path, pad_text (state->loader), LOADER_LABEL);
   }
 
   if (plan->loader_conf) {
@@ -199,14 +219,39 @@ write_toolsfv (const uint8_t *image)
 }
 
 static void
-format_loader (void)
+erase_loader (int fd)
+{
+  const char  *device = partitions[LOADER].path;
+  uint64_t    size = partitions[LOADER].size;
+  uint64_t    done;
+  size_t      length;
+  bool        unfinished;
+
+  for (done = 0; done < size; done += length) {
+    length = size - done < sizeof (zeros) ? (size_t)(size - done) : sizeof (zeros);
+    if (pwrite_full (fd, zeros, length, done) != 0) {
+      fail ("erase %s: %s", device, strerror (errno));
+    }
+  }
+
+  if ((fsync (fd) != 0) || (ioctl (fd, BLKFLSBUF, 0) != 0)) {
+    fail ("erase %s: %s", device, strerror (errno));
+  }
+
+  if (loader_blank (device, size, &unfinished) != 1) {
+    fail ("%s does not read back blank after the erase", device);
+  }
+}
+
+static void
+format_loader (const struct state *state)
 {
   static uint8_t  area[FORMAT_AREA];
   const char      *device = partitions[LOADER].path;
   uint64_t        size = partitions[LOADER].size;
+  char            text[sizeof (state->loader_text)];
   char            path[64];
   uint8_t         marker[FIRST_BLOCK];
-  bool            unfinished;
   int             fd = open (temp_directory (), O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
 
   if ((fd < 0) || (ftruncate (fd, (off_t)size) != 0)) {
@@ -227,12 +272,16 @@ format_loader (void)
     fail ("%s is in use, nothing written: %s", device, strerror (errno));
   }
 
-  if (loader_blank (device, size, &unfinished) != 1) {
+  if ((read_pad (text, sizeof (text)) != state->loader) || (strcmp (text, state->loader_text) != 0)) {
     fail ("%s changed since it was read, nothing written", device);
   }
 
   format_marker (marker);
   written = note;
+  if (state->loader == LOADER_NOT_EMPTY) {
+    erase_loader (fd);
+  }
+
   if ((pwrite_full (fd, marker, FIRST_BLOCK, 0) != 0) || (fsync (fd) != 0) ||
       (pwrite_full (fd, area + FIRST_BLOCK, FORMAT_AREA - FIRST_BLOCK, FIRST_BLOCK) != 0) || (fsync (fd) != 0) ||
       (pwrite_full (fd, area, FIRST_BLOCK, 0) != 0) || (fsync (fd) != 0) || (close (fd) != 0))
@@ -242,7 +291,7 @@ format_loader (void)
 }
 
 static void
-prepare_loader (const struct plan *plan)
+prepare_loader (const struct state *state, const struct plan *plan)
 {
   const char  *device = partitions[LOADER].path;
   char        root[PATH_MAX];
@@ -252,7 +301,7 @@ prepare_loader (const struct plan *plan)
   int         fd;
 
   if (plan->format) {
-    format_loader ();
+    format_loader (state);
   }
 
   if (plan->loader_conf) {
@@ -396,8 +445,9 @@ void
 execute (enum action action, const struct state *state, const struct plan *plan)
 {
   if (plan->format || plan->loader_conf) {
-    snprintf (note, sizeof (note), "!!! %s WAS WRITTEN and may be half done: run --install again.\n", LOADER_LABEL);
-    prepare_loader (plan);
+    snprintf (note, sizeof (note), "!!! %s WAS WRITTEN and may be half done: run --%s again.\n", LOADER_LABEL,
+              action_names[action]);
+    prepare_loader (state, plan);
   }
 
   if (plan->flash) {

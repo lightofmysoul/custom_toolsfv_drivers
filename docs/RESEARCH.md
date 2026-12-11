@@ -924,6 +924,13 @@ ABL's uH setup.
   to a pad after `ConnectController`; the boot manager connects the
   partitions in turn and takes the first FAT volume labelled
   `XRBOOT`, whatever its GPT name.
+  On a second headset, shipped with I610UEU1AYIA, the GPT is the same
+  but `sde45` was not blank: about 58 MiB of images between 33 and
+  210 MiB into it, left by the factory binary I610FAU1AYI1
+  (2025-09-03), which laid LUN 4 out differently (a `devinfo` record,
+  a `logfs` FAT with XBL boot logs, a `uefivarstore` table, `qupfw`,
+  firmware volumes and other signed ELFs). `xrboot --make-xrboot`
+  erases such a pad, `--install` only formats a blank one.
 - Handover: the DTB as the FDT configuration table (the stock UEFI
   installs none), the initrd through `LoadFile2` on the
   `LINUX_EFI_INITRD_MEDIA_GUID` device path, the command line as

@@ -721,24 +721,63 @@ def main():
 
         rig.restore(factory)
         write_device(rig.loops["pad"], b"\x01", 20 << 20)
+        not_empty = f"NOT EMPTY ({rig.loops['pad']} holds data: no FAT the firmware can mount)"
+        erased = [f"{rig.loops['pad']}: not empty, its data is erased -> FAT16 labelled XRBOOT",
+                  f"XRBOOT {rig.loops['pad']}: loader/loader.conf created"]
         code, out = rig.run("--status")
-        expect("status of a pad holding something", code == 0 and status(out)["XRBOOT partition"] ==
-               f"NOT FOUND (no partition is labelled XRBOOT, and {rig.loops['pad']} holds no FAT the firmware can "
-               "mount)", out)
+        expect("status of a pad holding something", code == 0 and status(out)["XRBOOT partition"] == not_empty, out)
         before = rig.snapshot()
-        for action in ("--install", "--make-xrboot"):
+        for action in ("--install", "--check"):
             code, out = rig.run(action, "-y")
-            expect(f"{action} over a pad holding something refused",
-                   code == 1 and "ABORT: XRBOOT partition: NOT FOUND (" in out and not rig.changed(before), out)
-        for name, options, reason in (
-                ("FAT16 labelled OTHER", ("-F", "16", "-s", "1", "-n", "OTHER"), "a FAT labelled OTHER"),
-                ("FAT16 without a label", ("-F", "16", "-s", "1"), "a FAT without a volume label"),
-                ("FAT32 the firmware can't mount", ("-F", "32", "-n", "XRBOOT"), "the firmware needs at least 65525")):
+            expect(f"{action} over a pad holding something refused, --make-xrboot named",
+                   code == 1 and f"ABORT: XRBOOT partition: {not_empty}: run --make-xrboot first" in out
+                   and not rig.changed(before), out)
+        code, out = rig.run("--make-xrboot", "--dry-run")
+        expect("make-xrboot --dry-run over a pad holding something writes nothing",
+               code == 0 and changes(out) == erased and not rig.changed(before), out)
+        code, out = rig.run("--make-xrboot")
+        expect("make-xrboot over a pad holding something without a terminal writes nothing",
+               code == 1 and "no terminal" in out and not rig.changed(before), out)
+        code, out = rig.answer("n\n", "--make-xrboot")
+        expect("make-xrboot over a pad holding something answered n writes nothing",
+               code == 1 and "nothing written" in out and not rig.changed(before), out)
+        started = rig.start("--make-xrboot")
+        rig.mkfs("-F", "16", "-S", "4096", "-s", "1", "-n", "XRBOOT")
+        with rig.mounted("pad", writable=True) as root:
+            (root / "kernel").write_text("kernel")
+        populated = rig.image("pad")
+        code, out = rig.finish(started, "y\n")
+        expect("an XRBOOT made while xrboot waited to erase the pad is kept",
+               code == 1 and f"{rig.loops['pad']} changed since it was read, nothing written" in out
+               and rig.image("pad") == populated, out)
+        rig.restore(before)
+        code, out = rig.answer("y\n", "--make-xrboot")
+        expect("make-xrboot answered y erases and formats a pad holding something",
+               code == 0 and changes(out) == erased and "formatted" in out
+               and status(out.split("now:")[-1])["XRBOOT partition"] == f"OK ({rig.loops['pad']})"
+               and rig.changed(before) == ["pad"] and not any(rig.image("pad")[1 << 20:]), out)
+        check_xrboot("make-xrboot over a pad holding something")
+        for name, options, reason, formats in (
+                ("FAT16 labelled OTHER", ("-F", "16", "-s", "1", "-n", "OTHER"), "holds data: a FAT labelled OTHER",
+                 True),
+                ("FAT16 without a label", ("-F", "16", "-s", "1"), "holds data: a FAT without a volume label", True),
+                ("FAT32 the firmware can't mount", ("-F", "32", "-n", "XRBOOT"), "the firmware needs at least 65525",
+                 False)):
             rig.mkfs(*options)
+            with rig.mounted("pad", writable=True) as root:
+                (root / "data.bin").write_bytes(b"\xff" * (2 << 20))
             before = rig.snapshot()
             code, out = rig.run("--install", "-y")
             expect(f"install over {name} refused",
                    code == 1 and reason in out and "ABORT: XRBOOT partition: " in out and not rig.changed(before), out)
+            code, out = rig.run("--make-xrboot", "-y")
+            if formats:
+                expect(f"make-xrboot erases and formats {name}", code == 0 and reason in out and "formatted" in out
+                       and rig.changed(before) == ["pad"] and not any(rig.image("pad")[1 << 20:]), out)
+                check_xrboot(f"make-xrboot over {name}")
+            else:
+                expect(f"make-xrboot over {name} refused", code == 1 and reason in out
+                       and "ABORT: XRBOOT partition: FAT ERROR (" in out and not rig.changed(before), out)
         rig.restore({"pad": factory["pad"]})
         code, out = rig.run("--make-xrboot", "-y")
         expect("make-xrboot on a blank pad", code == 0 and "formatted" in out and changes(out) == [
@@ -748,9 +787,9 @@ def main():
         formatted = rig.image("pad")
         write_device(rig.loops["pad"], bytes(FIRST_BLOCK))
         before = rig.snapshot()
-        code, out = rig.run("--make-xrboot", "-y")
-        expect("data past the first block without the marker is left alone",
-               code == 1 and "ABORT: XRBOOT partition: NOT FOUND (" in out and not rig.changed(before), out)
+        code, out = rig.run("--install", "-y")
+        expect("install leaves data past a blank first block without the marker alone",
+               code == 1 and "ABORT: XRBOOT partition: NOT EMPTY (" in out and not rig.changed(before), out)
         rig.restore({"pad": factory["pad"]})
         rig.strace(("-o", "/dev/null", "-e", "trace=pwrite64", "-e", "inject=pwrite64:signal=KILL:when=3"),
                    "--make-xrboot", "-y")
@@ -766,7 +805,14 @@ def main():
         before = rig.snapshot()
         code, out = rig.run("--install", "-y")
         expect("install over a lone boot sector refused",
-               code == 1 and "holds a FAT without a volume label" in out and not rig.changed(before), out)
+               code == 1 and "holds data: a FAT without a volume label" in out and not rig.changed(before), out)
+        rig.attach("tiny", bytes(1 << 20))
+        code, out = rig.run("--status", pad=rig.loops["tiny"])
+        expect("status of a pad too small to format", code == 0 and status(out)["XRBOOT partition"] ==
+               f"NOT FOUND (no partition is labelled XRBOOT, and {rig.loops['tiny']} is too small to format)", out)
+        code, out = rig.run("--make-xrboot", "-y", pad=rig.loops["tiny"])
+        expect("make-xrboot on a pad too small to format refused", code == 1 and "is too small to format" in out
+               and not rig.changed(before) and not any(read_device(rig.loops["tiny"], 1 << 20)), out)
 
         rig.mkfs("-F", "32", "-S", "512", "-s", "1", "-n", "XRBOOT", name="pad512")
         with rig.mounted("pad512", writable=True) as root:
@@ -807,8 +853,11 @@ def main():
         expect("install uses the XRBOOT it found and leaves the blank pad alone", code == 0
                and rig.files("pad2") == {"loader": None, "loader/loader.conf": b""} and rig.image("pad") == factory["pad"]
                and "formatted" not in out and status(out)["XRBOOT partition"] == f"OK ({rig.loops['pad2']})", out)
+        write_device(rig.loops["pad"], b"\x01", 20 << 20)
+        before = rig.snapshot()
         code, out = rig.run("--make-xrboot", "-y")
-        expect("make-xrboot after that: nothing to do", code == 0 and "nothing to do" in out, out)
+        expect("make-xrboot after that: nothing to do, a pad holding something is left alone",
+               code == 0 and "nothing to do" in out and not rig.changed(before), out)
         code, out = rig.run("--make-xrboot", "-y", pad=rig.loops["pad512"])
         expect("make-xrboot with XRBOOT on two partitions refused", code == 1 and
                f"ABORT: XRBOOT partition: SEVERAL ({rig.loops['pad512']} and {rig.loops['pad2']}, XrBoot takes "
@@ -895,6 +944,10 @@ def main():
             (root / "payload.efi").write_bytes(old)
         rig.set_quest(DISARMED)
         payload_only = rig.snapshot()
+        rig.restore(factory)
+        for offset in (0, 20 << 20, SIZES["pad"] - 1):
+            write_device(rig.loops["pad"], b"\x01", offset)
+        leftovers = rig.snapshot()
 
         def installed_state():
             files = rig.files("logfs")
@@ -908,6 +961,14 @@ def main():
             files = rig.files("logfs")
             if files.get("payload.efi") != payload or fields(files["quest_param"]) != DISARMED:
                 return f"payload.efi or quest_param {fields(files['quest_param'])}"
+            return None
+
+        def formatted_state():
+            pad = rig.image("pad")
+            if pad[0x36:0x3E] != b"FAT16   " or any(pad[1 << 20:]):
+                return "the pad is not a FAT16 or holds data past its first MiB"
+            if rig.files("pad") != {"loader": None, "loader/loader.conf": b""}:
+                return "XRBOOT holds other files"
             return None
 
         def uninstalled_state():
@@ -932,6 +993,7 @@ def main():
                 ("install from the factory state", factory, "--install", installed_state),
                 ("install over another armed payload", replace, "--install", installed_state),
                 ("--payload over another disarmed payload", payload_only, "--payload", payload_state),
+                ("make-xrboot over a pad holding something", leftovers, "--make-xrboot", formatted_state),
                 ("uninstall", uninstall, "--uninstall", uninstalled_state)):
             trace = work / "trace"
             rig.restore(start)

@@ -80,6 +80,7 @@ enum loader_kind {
   LOADER_NO_CONF,
   LOADER_BLANK,
   LOADER_UNFINISHED,
+  LOADER_NOT_EMPTY,
   LOADER_OTHER,
   LOADER_SEVERAL,
   LOADER_UNKNOWN
@@ -230,6 +231,7 @@ bool read_quest (const char *directory, uint8_t quest[QUEST_SIZE]);
 enum toolsfv_kind classify (const uint8_t *toolsfv);
 bool armed (const uint8_t *quest);
 int loader_blank (const char *path, uint64_t size, bool *unfinished);
+enum loader_kind read_pad (char *text, size_t room);
 void read_state (struct state *state);
 void show_state (const struct state *state);
 

@@ -171,6 +171,41 @@ loader_blank (const char *path, uint64_t size, bool *unfinished)
   return all_zeros (path, start, size - start);
 }
 
+enum loader_kind
+read_pad (char *text, size_t room)
+{
+  const struct partition  *pad = &partitions[LOADER];
+  struct volume           volume;
+  bool                    unfinished = false;
+  int                     blank;
+
+  if (pad->size <= FORMAT_AREA) {
+    snprintf (text, room, "NOT FOUND (no partition is labelled %s, and %.63s is too small to format)", LOADER_LABEL,
+              pad->path);
+    return LOADER_OTHER;
+  }
+
+  read_volume (pad->path, &volume);
+  blank = loader_blank (pad->path, pad->size, &unfinished);
+  if (blank == 1) {
+    snprintf (text, room, "NOT FORMATTED (%.63s %s)", pad->path, unfinished ? "holds an unfinished format" : "is blank");
+    return unfinished ? LOADER_UNFINISHED : LOADER_BLANK;
+  }
+
+  if (blank < 0) {
+    snprintf (text, room, "UNREADABLE (%.63s can't be read: %s)", pad->path, strerror (errno));
+    return LOADER_UNKNOWN;
+  }
+
+  if (volume.problem[0] != '\0') {
+    snprintf (text, room, "NOT EMPTY (%.63s holds data: %s)", pad->path, volume.problem);
+  } else {
+    snprintf (text, room, "NOT EMPTY (%.63s holds data: a FAT labelled %s)", pad->path, volume.label);
+  }
+
+  return LOADER_NOT_EMPTY;
+}
+
 static enum loader_kind
 read_loader (struct state *state)
 {
@@ -186,8 +221,6 @@ read_loader (struct state *state)
   size_t            found[2] = { 0, 0 };
   size_t            count = 0;
   size_t            index;
-  int               blank;
-  bool              unfinished = false;
   bool              temporary;
   bool              present;
 
@@ -264,27 +297,7 @@ read_loader (struct state *state)
     return LOADER_OTHER;
   }
 
-  read_volume (loader->path, &volume);
-  blank = loader_blank (loader->path, loader->size, &unfinished);
-  if (blank == 1) {
-    snprintf (text, room, "NOT FORMATTED (%.63s %s)", loader->path, unfinished ? "holds an unfinished format" : "is blank");
-    return unfinished ? LOADER_UNFINISHED : LOADER_BLANK;
-  }
-
-  if (blank < 0) {
-    snprintf (text, room, "UNREADABLE (%.63s can't be read: %s)", loader->path, strerror (errno));
-    return LOADER_UNKNOWN;
-  }
-
-  if (volume.problem[0] != '\0') {
-    snprintf (text, room, "NOT FOUND (no partition is labelled %s, and %.63s holds %s)", LOADER_LABEL, loader->path,
-              volume.problem);
-  } else {
-    snprintf (text, room, "NOT FOUND (no partition is labelled %s, and %.63s holds a FAT labelled %s)", LOADER_LABEL,
-              loader->path, volume.label);
-  }
-
-  return LOADER_OTHER;
+  return read_pad (text, room);
 }
 
 static void
