@@ -45,5 +45,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          test "$(git describe --tags --always --dirty)" = "$GITHUB_REF_NAME"
           gh release create "$GITHUB_REF_NAME" build/xrboot --verify-tag \
             --notes "See [XrBoot]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/XrBoot.md#installation) for how to install and use it."

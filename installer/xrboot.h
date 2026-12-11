@@ -12,6 +12,10 @@
 #define UEFI_SIZE           (5u << 20)
 #define FIRST_BLOCK         4096
 
+#ifndef INSTALLER_VERSION
+#define INSTALLER_VERSION   "unknown"
+#endif
+
 #define FIRMWARE_UEFI_SIZE  2933048
 #define SIGNER              "SignerVer02"
 #define SIGNER_VERSION      32

@@ -8,6 +8,7 @@ XRBOOT         := ToolsFvPkg/Payloads/XrBoot
 TESTDATA       := testdata/azci
 PAYLOAD        := build/edk2/RELEASE_CLANGDWARF/AARCH64/XrBootPayload.efi
 INSTALLER      := build/xrboot
+INSTALLER_VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo unknown)
 SYSROOT        := build/musl
 LIBC           := $(SYSROOT)/usr/lib/libc.a
 LLVM_PROJECT   := build/llvm-project
@@ -86,6 +87,7 @@ build/dosfstools/fsck.fat.o: DOSFS_CFLAGS += -Dmain=fsck_fat_main
 $(INSTALLER): $(IMAGE) installer/xrboot.h $(INSTALLER_SRC) $(DOSFS_OBJ) $(BUILTINS) $(LIBC)
 	scripts/check_toolsfv.py $(IMAGE) > build/toolsfv_check.txt || { cat build/toolsfv_check.txt; exit 1; }
 	$(AARCH64_CC) -std=c23 -O2 -static -nostdlib -fuse-ld=lld -s -Wall -Wextra -Werror -D_GNU_SOURCE \
+		-DINSTALLER_VERSION='"$(INSTALLER_VERSION)"' \
 		--embed-dir=$(dir $(IMAGE)) --embed-dir=$(dir $(PAYLOAD)) -o $@.unsigned $(SYSROOT)/usr/lib/crt1.o \
 		$(SYSROOT)/usr/lib/crti.o $(INSTALLER_SRC) $(DOSFS_OBJ) $(LIBC) $(BUILTINS) $(SYSROOT)/usr/lib/crtn.o
 	printf 'sha256 %s\n' $$(sha256sum < $@.unsigned | cut -c1-64) | cat $@.unsigned - > $@

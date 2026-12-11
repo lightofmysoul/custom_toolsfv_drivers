@@ -156,10 +156,12 @@ usage (int status)
            "  -y, --yes       write without asking\n"
            "  --dry-run       show the changes, write nothing\n"
            "  -h, --help      show this help\n"
+           "  --version       show the version of this xrboot\n"
            "\n"
+           "xrboot             %s\n"
            "tested firmware    %s\n"
            "toolsfv launcher   sha256 %s\n"
-           "XrBoot bootloader  %s, sha256 %s\n", firmware_names (), launcher, version, payload);
+           "XrBoot bootloader  %s, sha256 %s\n", INSTALLER_VERSION, firmware_names (), launcher, version, payload);
   exit (status);
 }
 
@@ -167,7 +169,7 @@ static void
 parse_options (int argc, char **argv)
 {
   enum {
-    OPTION_DRY_RUN = 256, OPTION_LOGFS, OPTION_PARAM, OPTION_TOOLSFV_DEV, OPTION_UEFI, OPTION_LOADER
+    OPTION_DRY_RUN = 256, OPTION_LOGFS, OPTION_PARAM, OPTION_TOOLSFV_DEV, OPTION_UEFI, OPTION_LOADER, OPTION_VERSION
   };
   static const struct option  options[] = {
     { "status",      no_argument,       NULL, ACTION_STATUS      },
@@ -187,6 +189,7 @@ parse_options (int argc, char **argv)
     { "uefi-dev",    required_argument, NULL, OPTION_UEFI        },
     { "xrboot-dev",  required_argument, NULL, OPTION_LOADER      },
     { "help",        no_argument,       NULL, 'h'                },
+    { "version",     no_argument,       NULL, OPTION_VERSION     },
     { NULL,          0,                 NULL, 0                  }
   };
   int  option;
@@ -199,6 +202,9 @@ parse_options (int argc, char **argv)
       case 'h':
         usage (0);
         break;
+      case OPTION_VERSION:
+        printf ("xrboot %s\n", INSTALLER_VERSION);
+        exit (0);
       case OPTION_DRY_RUN:
         dry_run = true;
         break;

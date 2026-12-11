@@ -12,6 +12,7 @@ output=$3
 dosfs=$repository/tools/dosfstools/src
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+version=$(git -C "$repository" describe --tags --always --dirty 2>/dev/null || echo unknown)
 flags="-std=c23 -O1 -g -fno-omit-frame-pointer -fsanitize=${SANITIZE:-address,undefined} -fno-sanitize-recover=all \
        -D_GNU_SOURCE"
 
@@ -29,6 +30,7 @@ for source in boot charconv check common device_info fat file fsck.fat io lfn mk
       -c "$dosfs/$source.c" -o "$work/$name.o"
 done
 
-gcc $flags -Wall -Wextra -Werror --embed-dir="$images" -o "$work/xrboot" "$repository"/installer/*.c "$work"/*.o
+gcc $flags -Wall -Wextra -Werror -DINSTALLER_VERSION="\"$version\"" --embed-dir="$images" -o "$work/xrboot" \
+    "$repository"/installer/*.c "$work"/*.o
 printf 'sha256 %s\n' "$(sha256sum < "$work/xrboot" | cut -c1-64)" | cat "$work/xrboot" - > "$output"
 chmod +x "$output"

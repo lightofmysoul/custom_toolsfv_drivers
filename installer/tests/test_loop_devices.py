@@ -332,8 +332,11 @@ def main():
         expect("extra argument refused", code == 2 and "usage: xrboot" in out, out)
         code, out = rig.run("--bogus")
         expect("unknown option refused", code == 2 and "usage: xrboot" in out, out)
+        code, out = rig.run("--version")
+        release = out.removeprefix("xrboot ").rstrip("\n")
+        expect("version on one line", code == 0 and out == f"xrboot {release}\n" and release and " " not in release, out)
         code, out = rig.run("--help")
-        expect("help shows the embedded checksums and the XrBoot version", code == 0
+        expect("help shows the versions and the embedded checksums", code == 0 and f"xrboot             {release}" in out
                and f"tested firmware    {TESTED}" in out and f"toolsfv launcher   sha256 {sha256(launcher)}" in out
                and f"XrBoot bootloader  {version}, sha256 {sha256(payload)}" in out, out)
         damaged = bytearray(binary)
