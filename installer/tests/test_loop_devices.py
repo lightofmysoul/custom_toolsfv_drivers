@@ -28,6 +28,7 @@ CLUSTER = 4096
 FIRST_BLOCK = 4096
 BLKFLSBUF = 0x1261
 UDEV_RULE = pathlib.Path("/run/udev/rules.d/00-xrboot-test.rules")
+TESTED = "I610UEU1AYIA or I610UEU2AZCI"
 
 failed = 0
 sanitizer_reports = []
@@ -333,7 +334,7 @@ def main():
         expect("unknown option refused", code == 2 and "usage: xrboot" in out, out)
         code, out = rig.run("--help")
         expect("help shows the embedded checksums and the XrBoot version", code == 0
-               and f"toolsfv launcher   sha256 {sha256(launcher)}" in out
+               and f"tested firmware    {TESTED}" in out and f"toolsfv launcher   sha256 {sha256(launcher)}" in out
                and f"XrBoot bootloader  {version}, sha256 {sha256(payload)}" in out, out)
         damaged = bytearray(binary)
         damaged[len(damaged) // 2] ^= 1
@@ -661,15 +662,19 @@ def main():
 
         code, out = rig.run("--status", uefi=rig.loops["azj2"])
         expect("status on other firmware", code == 0 and
-               status(out)["firmware version"] == "UNTESTED (expected I610UEU2AZCI, current I610UES3AZJ2)", out)
+               status(out)["firmware version"] == f"UNTESTED (expected {TESTED}, current I610UES3AZJ2)", out)
         changed_uefi = bytearray(factory["uefi"])
         changed_uefi[0x1000] ^= 0xFF
         write_device(rig.loops["azj2"], bytes(changed_uefi))
         code, out = rig.run("--status", uefi=rig.loops["azj2"])
         expect("status of an I610UEU2AZCI uefi with other bytes", code == 0 and status(out)["firmware version"] ==
                bad_checksum(bytes(changed_uefi[:2933048]), factory["uefi"][:2933048]), out)
+        write_device(rig.loops["azj2"], bytes(SIZES["uefi"]))
+        code, out = rig.run("--status", uefi=rig.loops["azj2"])
+        expect("status of a uefi without a version", code == 0 and status(out)["firmware version"] ==
+               f"UNTESTED (expected {TESTED}, current unknown)", out)
         write_device(rig.loops["azj2"], other_uefi + bytes(SIZES["uefi"] - len(other_uefi)))
-        warning = "WARNING: firmware version: UNTESTED (expected I610UEU2AZCI, current I610UES3AZJ2)"
+        warning = f"WARNING: firmware version: UNTESTED (expected {TESTED}, current I610UES3AZJ2)"
         rig.set_quest(DISARMED)
         write_device(rig.loops["toolsfv"], stock_toolsfv)
         rig.restore({"pad": factory["pad"]})

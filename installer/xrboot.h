@@ -12,9 +12,7 @@
 #define UEFI_SIZE           (5u << 20)
 #define FIRST_BLOCK         4096
 
-#define FIRMWARE            "I610UEU2AZCI"
 #define FIRMWARE_UEFI_SIZE  2933048
-#define FIRMWARE_UEFI       "3cdc4508e1e6f1a8f8828eed32e5e92203a0e2768074f4fa992603cd4ed48650"
 #define SIGNER              "SignerVer02"
 #define SIGNER_VERSION      32
 
@@ -222,6 +220,7 @@ const char *quest_text (const uint8_t *block);
 bool has_fv (const uint8_t *toolsfv, size_t size);
 void payload_version (const uint8_t *data, size_t size, char version[VERSION_SIZE]);
 
+const char *firmware_names (void);
 const char *firmware_text (const struct state *state);
 const char *toolsfv_text (enum toolsfv_kind kind);
 const char *payload_text (const struct payload *payload);

@@ -159,7 +159,7 @@ usage (int status)
            "\n"
            "tested firmware    %s\n"
            "toolsfv launcher   sha256 %s\n"
-           "XrBoot bootloader  %s, sha256 %s\n", FIRMWARE, launcher, version, payload);
+           "XrBoot bootloader  %s, sha256 %s\n", firmware_names (), launcher, version, payload);
   exit (status);
 }
 

@@ -1106,6 +1106,10 @@ into the firmware RAM log. XrBoot and the launcher were changed
 to use Qualcomm's `SerialPort Lib` directly, which is available on
 both AZCI and AZJ2.
 
+AYIA's `uefi` has 100 modules, 94 of them the same bytes as in AZCI,
+`UsbConfigDxe` among them. The SEC core, `DisplayDxe`, `Ebl`,
+`SecEnvDxe`, `SubPmic` and `SvcLed` differ, and AZCI adds `Fan`.
+
 `scripts/test_boot_manager.c` compiles `Files.c`, `Sha256.c`,
 `Vbmeta.c`, `BootManager.c`, `Hacks.c`, `DeviceTree.c` and `Overlay.c`
 against MdePkg's headers and EDK2's libfdt (`scripts/test_fdt_lib.c`)

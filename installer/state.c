@@ -9,6 +9,14 @@
 
 #include "xrboot.h"
 
+static const struct {
+  const char  *version;
+  const char  *uefi_sha256;
+} firmwares[] = {
+  { "I610UEU1AYIA", "d65cf173868a4a91faeaeff41fb1948944372557cbd07e8d0ac6991cbbf362ee" },
+  { "I610UEU2AZCI", "3cdc4508e1e6f1a8f8828eed32e5e92203a0e2768074f4fa992603cd4ed48650" }
+};
+
 const char *
 toolsfv_text (enum toolsfv_kind kind)
 {
@@ -331,11 +339,15 @@ read_state (struct state *state)
   char            directory[PATH_MAX];
   char            summary[256];
   struct statvfs  info;
+  size_t          index;
 
   memset (state, 0, sizeof (*state));
   read_partition (partitions[UEFI].path, 0, uefi, UEFI_SIZE);
   sha256_hex (uefi, FIRMWARE_UEFI_SIZE, state->uefi_sha256);
-  state->firmware = strcmp (state->uefi_sha256, FIRMWARE_UEFI) == 0;
+  for (index = 0; index < sizeof (firmwares) / sizeof (firmwares[0]); index++) {
+    state->firmware |= strcmp (state->uefi_sha256, firmwares[index].uefi_sha256) == 0;
+  }
+
   firmware_version (uefi, state->version);
   read_partition (partitions[TOOLSFV].path, 0, state->toolsfv, TOOLSFV_SIZE);
   state->kind = classify (state->toolsfv);
@@ -359,20 +371,40 @@ read_state (struct state *state)
 }
 
 const char *
+firmware_names (void)
+{
+  static char  names[64];
+  size_t       index;
+
+  names[0] = '\0';
+  for (index = 0; index < sizeof (firmwares) / sizeof (firmwares[0]); index++) {
+    snprintf (names + strlen (names), sizeof (names) - strlen (names), "%s%s", index > 0 ? " or " : "",
+              firmwares[index].version);
+  }
+
+  return names;
+}
+
+const char *
 firmware_text (const struct state *state)
 {
   static char  text[128];
+  size_t       index;
 
   if (state->firmware) {
     return "OK";
   }
 
-  if ((state->version[0] != '\0') && (strcmp (state->version, FIRMWARE) != 0)) {
-    snprintf (text, sizeof (text), "UNTESTED (expected %s, current %s)", FIRMWARE, state->version);
-  } else {
-    snprintf (text, sizeof (text), "BAD CHECKSUM (current %.16s, expected %.16s)", state->uefi_sha256, FIRMWARE_UEFI);
+  for (index = 0; index < sizeof (firmwares) / sizeof (firmwares[0]); index++) {
+    if (strcmp (state->version, firmwares[index].version) == 0) {
+      snprintf (text, sizeof (text), "BAD CHECKSUM (current %.16s, expected %.16s)", state->uefi_sha256,
+                firmwares[index].uefi_sha256);
+      return text;
+    }
   }
 
+  snprintf (text, sizeof (text), "UNTESTED (expected %s, current %s)", firmware_names (),
+            state->version[0] != '\0' ? state->version : "unknown");
   return text;
 }
 

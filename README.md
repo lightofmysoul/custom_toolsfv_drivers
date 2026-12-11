@@ -3,7 +3,7 @@
 Write your own DXE drivers that run on the Samsung Galaxy XR before
 the firmware's Android Bootloader (ABL) as part of QUEST system.
 
-It was tested only on I610UEU2AZCI firmware.
+It was tested only on I610UEU1AYIA and I610UEU2AZCI firmware.
 
 ## Launcher driver example
 
